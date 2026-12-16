@@ -51,6 +51,16 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无示例邮件" } }
       }
     },
+    "No matching messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未找到匹配的邮件" } }
+      }
+    },
+    "Search messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索邮件" } }
+      }
+    },
     "Offline demo" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "离线演示" } }

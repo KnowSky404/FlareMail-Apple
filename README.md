@@ -8,10 +8,10 @@ An open-source native email client for Apple platforms, built with Swift and Swi
 
 The first native milestone is an offline, read-only demo for iPhone on iOS 18 or later. It uses Swift 6, SwiftUI and a local Swift package with no external dependencies.
 
-- Switch between the sample Inbox, Archive and Sent. Sent is intentionally empty; fixture tests cover loading, failure recovery and switching without stale results.
+- Switch between the sample Inbox, Archive and Sent. Search the selected folder by sender name or address, subject, and plain-text snippet. Clearing the search restores the folder list. Sent is intentionally empty.
 - The inbox opens synthetic messages in a native reader. Both screens identify the demo, and message bodies render as plain text.
 - The interface supports English and Simplified Chinese. Sample messages are in English.
-- Live instance setup, authentication, syncing, search, compose and reply, mailbox changes, HTML, and attachments are deferred. The demo makes no network requests and stores no credentials or user mail.
+- Live instance setup, authentication, syncing, server-side search, compose and reply, mailbox changes, HTML, and attachments are deferred. The demo makes no network requests and stores no credentials or user mail.
 - Dedicated iPad support, macOS, other mail providers, notifications, and distribution are future work.
 
 ## Goals

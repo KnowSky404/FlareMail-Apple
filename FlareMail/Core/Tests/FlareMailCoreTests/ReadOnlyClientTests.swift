@@ -17,6 +17,23 @@ private let origin = URL(string: "https://mail.demo.example")!
     #expect(page.hasMore)
 }
 
+@Test func fixtureArchiveRequestPreservesScopeCursorAndEncodedQuery() async throws {
+    let api = try ReadOnlyClient(origin: origin) { url in
+        #expect(url.absoluteString == "https://mail.demo.example/api/workspace/mailbox?folder=archive&cursor=a%2Bb/c%3D&q=C%2B%2B%20%E9%82%AE%E4%BB%B6%26%23")
+        return .init(status: 200, data: Data(#"{"ok":true,"data":{"page":{"messages":[],"nextCursor":null,"hasMore":false}}}"#.utf8))
+    }
+    let page = try await api.mailbox(.archive, cursor: "a+b/c=", query: " \tC++ 邮件&#\n")
+    #expect(page.messages.isEmpty)
+}
+
+@Test func fixtureMailboxOmitsBlankQuery() async throws {
+    let api = try ReadOnlyClient(origin: origin) { url in
+        #expect(url.absoluteString == "https://mail.demo.example/api/workspace/mailbox?folder=inbox")
+        return .init(status: 200, data: Data(#"{"ok":true,"data":{"page":{"messages":[],"nextCursor":null,"hasMore":false}}}"#.utf8))
+    }
+    _ = try await api.mailbox(.inbox, query: " \n\t ")
+}
+
 @Test func fixtureBodyUsesPlainTextEndpointAndIgnoresAttachmentURL() async throws {
     let api = try ReadOnlyClient(origin: origin) { url in
         #expect(url.path == "/api/workspace/messages/m-1/body")

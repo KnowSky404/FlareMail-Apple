@@ -4,24 +4,32 @@ import SwiftUI
 struct InboxView: View {
     @State private var mailbox = OfflineMailbox()
     @State private var folder: DemoFolder = .inbox
+    @State private var query = ""
     @State private var reload = 0
 
     private struct LoadID: Equatable {
         let folder: DemoFolder
+        let query: String
         let reload: Int
     }
 
     var body: some View {
+        let load = LoadID(folder: folder, query: query, reload: reload)
         NavigationStack {
             List {
                 DemoNotice()
                     .listRowSeparator(.hidden, edges: .top)
-                switch mailbox.folder == folder ? mailbox.state : .loading {
+                switch mailbox.folder == load.folder && mailbox.query == load.query ? mailbox.state : .loading {
                 case .loading:
                     ProgressView("Loading messages")
                 case .empty:
-                    ContentUnavailableView("No sample messages", systemImage: "tray")
-                        .listRowSeparator(.hidden)
+                    if query.allSatisfy(\.isWhitespace) {
+                        ContentUnavailableView("No sample messages", systemImage: "tray")
+                            .listRowSeparator(.hidden)
+                    } else {
+                        ContentUnavailableView("No matching messages", systemImage: "magnifyingglass")
+                            .listRowSeparator(.hidden)
+                    }
                 case .failed:
                     ContentUnavailableView {
                         Label("Could not load messages", systemImage: "exclamationmark.circle")
@@ -40,6 +48,7 @@ struct InboxView: View {
             }
             .listStyle(.plain)
             .navigationTitle(title(for: folder))
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search messages")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -53,8 +62,8 @@ struct InboxView: View {
                     }
                 }
             }
-            .task(id: LoadID(folder: folder, reload: reload)) {
-                await mailbox.load(folder)
+            .task(id: load) {
+                await mailbox.load(load.folder, query: load.query)
             }
         }
     }

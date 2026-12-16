@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 public enum DemoFolder: String, Sendable, CaseIterable, Identifiable {
@@ -24,6 +25,7 @@ public final class OfflineMailbox {
     public typealias Loader = @Sendable (DemoFolder) async throws -> [Message]
     public private(set) var state: State = .loading
     public private(set) var folder: DemoFolder?
+    public private(set) var query = ""
     private let loadMessages: Loader
     @ObservationIgnored private var requestNumber = 0
 
@@ -31,15 +33,24 @@ public final class OfflineMailbox {
         self.loadMessages = loader
     }
 
-    public func load(_ folder: DemoFolder) async {
+    public func load(_ folder: DemoFolder, query: String = "") async {
+        guard !Task.isCancelled else { return }
         requestNumber += 1
         let current = requestNumber
         self.folder = folder
+        self.query = query
         state = .loading
         do {
             let messages = try await loadMessages(folder)
             guard !Task.isCancelled, current == requestNumber else { return }
-            state = messages.isEmpty ? .empty : .messages(Inbox(messages: messages).messages)
+            let terms = query.split(whereSeparator: \.isWhitespace)
+            let matches = terms.isEmpty ? messages : messages.filter { message in
+                let fields = [message.senderName, message.senderAddress, message.subject, message.preview]
+                return terms.allSatisfy { term in
+                    fields.contains { $0.range(of: term, options: .caseInsensitive) != nil }
+                }
+            }
+            state = matches.isEmpty ? .empty : .messages(Inbox(messages: matches).messages)
         } catch {
             guard !Task.isCancelled, current == requestNumber else { return }
             state = .failed

@@ -28,6 +28,6 @@ public struct Message: Identifiable, Sendable {
     }
 
     public var preview: String {
-        body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        String(body.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
     }
 }

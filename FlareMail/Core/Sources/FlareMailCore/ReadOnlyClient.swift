@@ -8,7 +8,7 @@ public struct ReadOnlyClient: Sendable {
     }
 
     public enum Mailbox: String, Sendable {
-        case inbox, sent
+        case inbox, sent, archive
     }
 
     public struct Summary: Decodable, Sendable {
@@ -48,13 +48,17 @@ public struct ReadOnlyClient: Sendable {
         self.get = authorizedGET
     }
 
-    public func mailbox(_ folder: Mailbox, cursor: String? = nil) async throws -> Page {
+    /// Continue with a cursor from the same folder and query.
+    public func mailbox(_ folder: Mailbox, cursor: String? = nil, query: String? = nil) async throws -> Page {
         var request = origin
         request.path = "/api/workspace/mailbox"
         var items = [URLQueryItem(name: "folder", value: folder.rawValue)]
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+            items.append(URLQueryItem(name: "q", value: query))
+        }
         request.queryItems = items
-        // A cursor is opaque; do not let '+' become a form-encoded space.
+        // Preserve literal plus signs when the server decodes the query.
         request.percentEncodedQuery = request.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         let payload: MailboxPayload = try await load(request)
         return payload.page
