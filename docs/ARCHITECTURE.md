@@ -40,3 +40,5 @@ Render untrusted HTML through a restricted WKWebView and verified upstream sanit
 APNs requires device registration, revocation, privacy-safe payloads, retry and verified provider transport. Silent pushes and background refresh are best-effort. For publicly distributed clients, never distribute APNs private keys to self-hosted operators; evaluate a minimal privacy-preserving relay separately. No real delivery or deployment is authorized by this document.
 
 The demo project sets `com.knowsky404.flaremail`, version 0.1.0 and an iOS 18.0 deployment minimum. App Store readiness requires real-device testing, review/demo access, privacy disclosures and independent signing/release authorization.
+
+For the fixture-only mailbox and plain-text HTTP boundary, see [Read-only transport](READ_ONLY_CONTRACT.md).
