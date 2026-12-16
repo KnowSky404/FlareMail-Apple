@@ -1,0 +1,229 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F10000000000000000000101 /* FlareMailApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000201 /* FlareMailApp.swift */; };
+		F10000000000000000000102 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000202 /* InboxView.swift */; };
+		F10000000000000000000103 /* MessageDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000203 /* MessageDetailView.swift */; };
+		F10000000000000000000104 /* DemoNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000204 /* DemoNotice.swift */; };
+		F10000000000000000000105 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000205 /* Localizable.xcstrings */; };
+		F10000000000000000000106 /* FlareMailCore in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000702 /* FlareMailCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		F10000000000000000000201 /* FlareMailApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/FlareMailApp.swift; sourceTree = "<group>"; };
+		F10000000000000000000202 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Mailbox/InboxView.swift; sourceTree = "<group>"; };
+		F10000000000000000000203 /* MessageDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/MessageDetailView.swift; sourceTree = "<group>"; };
+		F10000000000000000000204 /* DemoNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/DemoNotice.swift; sourceTree = "<group>"; };
+		F10000000000000000000205 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Resources/Localizable.xcstrings; sourceTree = "<group>"; };
+		F10000000000000000000206 /* FlareMail.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FlareMail.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F10000000000000000000402 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (F10000000000000000000106 /* FlareMailCore in Frameworks */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		F10000000000000000000301 = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000302 /* FlareMail */,
+				F10000000000000000000303 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F10000000000000000000302 /* FlareMail */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000201 /* FlareMailApp.swift */,
+				F10000000000000000000202 /* InboxView.swift */,
+				F10000000000000000000203 /* MessageDetailView.swift */,
+				F10000000000000000000204 /* DemoNotice.swift */,
+				F10000000000000000000205 /* Localizable.xcstrings */,
+			);
+			path = FlareMail;
+			sourceTree = "<group>";
+		};
+		F10000000000000000000303 /* Products */ = {
+			isa = PBXGroup;
+			children = (F10000000000000000000206 /* FlareMail.app */,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F10000000000000000000502 /* FlareMail */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F10000000000000000000602 /* Build configuration list for PBXNativeTarget "FlareMail" */;
+			buildPhases = (
+				F10000000000000000000401 /* Sources */,
+				F10000000000000000000402 /* Frameworks */,
+				F10000000000000000000403 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = FlareMail;
+			packageProductDependencies = (F10000000000000000000702 /* FlareMailCore */,);
+			productName = FlareMail;
+			productReference = F10000000000000000000206 /* FlareMail.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F10000000000000000000501 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = F10000000000000000000601 /* Build configuration list for PBXProject "FlareMail" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, "zh-Hans");
+			mainGroup = F10000000000000000000301;
+			packageReferences = (F10000000000000000000701 /* XCLocalSwiftPackageReference "FlareMail/Core" */,);
+			productRefGroup = F10000000000000000000303 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (F10000000000000000000502 /* FlareMail */,);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F10000000000000000000403 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (F10000000000000000000105 /* Localizable.xcstrings in Resources */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F10000000000000000000401 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F10000000000000000000101 /* FlareMailApp.swift in Sources */,
+				F10000000000000000000102 /* InboxView.swift in Sources */,
+				F10000000000000000000103 /* MessageDetailView.swift in Sources */,
+				F10000000000000000000104 /* DemoNotice.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		F10000000000000000000611 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		F10000000000000000000612 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		F10000000000000000000621 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.knowsky404.flaremail;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F10000000000000000000622 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.knowsky404.flaremail;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F10000000000000000000601 /* Build configuration list for PBXProject "FlareMail" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F10000000000000000000611 /* Debug */,
+				F10000000000000000000612 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F10000000000000000000602 /* Build configuration list for PBXNativeTarget "FlareMail" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F10000000000000000000621 /* Debug */,
+				F10000000000000000000622 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		F10000000000000000000701 /* XCLocalSwiftPackageReference "FlareMail/Core" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = FlareMail/Core;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F10000000000000000000702 /* FlareMailCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F10000000000000000000701 /* XCLocalSwiftPackageReference "FlareMail/Core" */;
+			productName = FlareMailCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = F10000000000000000000501 /* Project object */;
+}

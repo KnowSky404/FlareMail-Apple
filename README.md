@@ -6,7 +6,12 @@ An open-source native email client for Apple platforms, built with Swift and Swi
 
 ## Status
 
-Repository bootstrap. The native Xcode project and working mail features are not implemented yet. No production build or App Store release is available.
+The first native milestone is an offline, read-only demo for iPhone on iOS 18 or later. It uses Swift 6, SwiftUI and a local Swift package with no external dependencies.
+
+- The inbox opens synthetic messages in a native reader. Both screens identify the demo, and message bodies render as plain text.
+- The interface supports English and Simplified Chinese. Sample messages are in English.
+- Live instance setup, authentication, syncing, search, compose and reply, mailbox changes, HTML, and attachments are deferred. The demo makes no network requests and stores no credentials or user mail.
+- Dedicated iPad support, macOS, other mail providers, notifications, and distribution are future work.
 
 ## Goals
 
@@ -23,6 +28,16 @@ Repository bootstrap. The native Xcode project and working mail features are not
 | Gmail / Outlook | Future; independent provider integrations |
 
 ## Development
+
+Open `FlareMail.xcodeproj` in Xcode, select the shared **FlareMail** scheme and an iPhone simulator running iOS 18 or later, then run.
+
+Run the offline Swift Testing suite with a Swift 6 toolchain:
+
+```sh
+swift test --package-path FlareMail/Core
+```
+
+All five unit tests passed in Debug and Release. Xcode 27.2 built both unsigned simulator configurations, and the offline inbox launched on an iPhone Air simulator running iOS 27.2. Automated UI and physical-device checks remain pending.
 
 See [Development](docs/DEVELOPMENT.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), [Design](DESIGN.md) and [Contribution guidelines](CONTRIBUTING.md). Native builds require macOS and Xcode; Linux development alone cannot validate Apple SDK code.
 
