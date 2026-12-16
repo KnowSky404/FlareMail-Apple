@@ -5,7 +5,7 @@ import SwiftUI
 struct FlareMailApp: App {
     var body: some Scene {
         WindowGroup {
-            InboxView(inbox: .demo)
+            InboxView()
         }
     }
 }

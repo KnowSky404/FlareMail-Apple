@@ -2,19 +2,34 @@ import FlareMailCore
 import SwiftUI
 
 struct InboxView: View {
-    let inbox: Inbox
+    @State private var mailbox = OfflineMailbox()
+    @State private var folder: DemoFolder = .inbox
+    @State private var reload = 0
+
+    private struct LoadID: Equatable {
+        let folder: DemoFolder
+        let reload: Int
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 DemoNotice()
                     .listRowSeparator(.hidden, edges: .top)
-
-                if inbox.messages.isEmpty {
+                switch mailbox.folder == folder ? mailbox.state : .loading {
+                case .loading:
+                    ProgressView("Loading messages")
+                case .empty:
                     ContentUnavailableView("No sample messages", systemImage: "tray")
                         .listRowSeparator(.hidden)
-                } else {
-                    ForEach(inbox.messages) { message in
+                case .failed:
+                    ContentUnavailableView {
+                        Label("Could not load messages", systemImage: "exclamationmark.circle")
+                    } actions: {
+                        Button("Retry") { reload += 1 }
+                    }
+                case .messages(let messages):
+                    ForEach(messages) { message in
                         NavigationLink {
                             MessageDetailView(message: message)
                         } label: {
@@ -24,9 +39,34 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
-            .navigationTitle("Inbox")
+            .navigationTitle(title(for: folder))
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Mailbox", selection: $folder) {
+                            ForEach(DemoFolder.allCases) { option in
+                                Text(title(for: option)).tag(option)
+                            }
+                        }
+                    } label: {
+                        Label("Mailbox", systemImage: "tray.2")
+                    }
+                }
+            }
+            .task(id: LoadID(folder: folder, reload: reload)) {
+                await mailbox.load(folder)
+            }
         }
     }
+
+    private func title(for folder: DemoFolder) -> LocalizedStringKey {
+        switch folder {
+        case .inbox: "Inbox"
+        case .archive: "Archive"
+        case .sent: "Sent"
+        }
+    }
+
 }
 
 private struct MessageRow: View {
