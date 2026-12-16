@@ -8,6 +8,7 @@
 
 首个原生里程碑是面向 iOS 18 及以上 iPhone 的离线只读演示，使用 Swift 6、SwiftUI 和本地 Swift 软件包，无外部依赖。
 
+- 可切换示例收件箱、归档和已发送；已发送保留为空。测试覆盖加载、失败重试及切换时旧请求不会覆盖当前结果。
 - 在收件箱中可打开合成示例邮件。收件箱和阅读页均标明演示状态，正文以纯文本显示。
 - 界面提供英文和简体中文，示例邮件为英文。
 - 实例连接、身份验证、同步、搜索、撰写和回复、邮箱状态修改、HTML 和附件均留待后续实现。演示不会发送网络请求，也不会存储凭据或用户邮件。
@@ -37,7 +38,7 @@
 swift test --package-path FlareMail/Core
 ```
 
-Debug 和 Release 配置均通过 5 项单元测试。使用 Xcode 27.2 完成两个配置的未签名模拟器构建，并在运行 iOS 27.2 的 iPhone Air 模拟器上启动了离线收件箱。自动化 UI 和真机验收仍待验证。
+本地 Swift 单元测试覆盖邮件数据、邮箱状态和只读接口模拟响应。使用 Xcode 27.2 完成两个配置的未签名模拟器构建，并在运行 iOS 27.2 的 iPhone Air 模拟器上启动了离线收件箱。自动化 UI 和真机验收仍待验证。
 
 参阅[开发指南](docs/DEVELOPMENT.md)、[架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md)、[设计规范](DESIGN.md)及[贡献规范](CONTRIBUTING.md)。Apple SDK 构建和真机验收需要 macOS/Xcode，不能以 Linux 上的纯 Swift 测试代替。
 
