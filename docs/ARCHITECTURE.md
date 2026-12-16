@@ -6,6 +6,8 @@ The offline demo is implemented. The server integration and distribution section
 
 The iPhone app uses one SwiftUI navigation stack. [FlareMailCore](../FlareMail/Core/Package.swift) supplies an immutable inbox of bundled synthetic messages, newest-first sorting and plain-text previews. Both screens consume these values directly. The local package has no remote dependencies and owns its Swift Testing suite. The app has no provider, credential storage, network client, mail cache, or HTML renderer.
 
+Search stays within the selected demo folder. Every whitespace-separated term must match a case-insensitive substring of the sender name, sender address, subject, or the plain-text preview of up to 160 characters. Clearing the query restores the unfiltered list in newest-first order. Retry reloads the current folder and query. Only the latest load can publish results.
+
 ## Boundaries
 
 FlareMail-Apple is an independent Swift/SwiftUI application. It communicates with the user's configured FlareMail HTTPS endpoint. The existing Worker owns mail receipt, sending, storage, identity management, AI and authorization. The App does not access D1/R2, Resend, Cloudflare management APIs or MaaS directly. Server repository: [FlareMail](https://github.com/KnowSky404/FlareMail). Upstream API reference: [docs/API.md](https://github.com/KnowSky404/FlareMail/blob/main/docs/API.md).

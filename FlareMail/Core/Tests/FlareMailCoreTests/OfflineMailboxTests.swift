@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import FlareMailCore
 
@@ -10,6 +11,56 @@ import FlareMailCore
     #expect(Set(inbox.map(\.id)).isDisjoint(with: Set(archive.map(\.id))))
     await mailbox.load(.sent)
     guard case .empty = mailbox.state else { Issue.record("Sent is empty in this fixture"); return }
+}
+
+@Test @MainActor func searchMatchesPlainTextTermsInTheSelectedFolder() async {
+    let mailbox = OfflineMailbox()
+    // Sender name, sender address, subject, and a preview term across whitespace.
+    let query = "  MAYA  copperleaf.example\tNOTES\nseed trays  "
+    await mailbox.load(.inbox, query: query)
+    guard case .messages(let inbox) = mailbox.state else { Issue.record("Search should match Inbox"); return }
+    #expect(inbox.map(\.id) == ["garden-notes"])
+
+    await mailbox.load(.archive, query: query)
+    guard case .empty = mailbox.state else { Issue.record("Inbox matches should stay in Inbox"); return }
+    await mailbox.load(.archive, query: "northbank brushes")
+    guard case .messages(let archive) = mailbox.state else { Issue.record("Search should match Archive"); return }
+    #expect(archive.map(\.id) == ["studio-hours"])
+
+    await mailbox.load(.sent, query: "northbank brushes")
+    guard case .empty = mailbox.state else { Issue.record("Sent should have no matches"); return }
+}
+
+@Test @MainActor func searchOmitsRecipientsAndTextBeyondTheDisplayedSnippet() async {
+    let message = Message(
+        id: "sample", senderName: "示例发件人", senderAddress: "sender@demo.example",
+        recipientAddress: "reader@demo.example", subject: "Sample subject",
+        body: "简体中文 " + String(repeating: "filler ", count: 30) + "body-only", receivedAt: Date()
+    )
+    let mailbox = OfflineMailbox { _ in [message] }
+    await mailbox.load(.inbox, query: "示例 中文")
+    guard case .messages(let results) = mailbox.state else { Issue.record("Unicode search should match"); return }
+    #expect(results.map(\.id) == [message.id])
+
+    for query in ["中文 absent", "reader@demo.example", "body-only", "from:sender"] {
+        await mailbox.load(.inbox, query: query)
+        guard case .empty = mailbox.state else { Issue.record("Unexpected match for \(query)"); return }
+    }
+}
+
+@Test @MainActor func clearingSearchRestoresNewestFirstFolderContents() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox, query: "example")
+    guard case .messages(let matches) = mailbox.state else { Issue.record("Expected matching messages"); return }
+    #expect(matches.map(\.id) == ["garden-notes", "library-hold"])
+    await mailbox.load(.inbox, query: "missing")
+    guard case .empty = mailbox.state else { Issue.record("Expected no matches"); return }
+
+    for query in ["", " \t\n "] {
+        await mailbox.load(.inbox, query: query)
+        guard case .messages(let restored) = mailbox.state else { Issue.record("Expected unfiltered messages"); return }
+        #expect(restored.map(\.id) == matches.map(\.id))
+    }
 }
 
 private actor RetryFixture {
@@ -25,18 +76,21 @@ private actor RetryFixture {
 @Test @MainActor func failureCanBeRetried() async {
     let fixture = RetryFixture()
     let mailbox = OfflineMailbox { try await fixture.load($0) }
-    await mailbox.load(.inbox)
+    await mailbox.load(.inbox, query: "juniper")
     guard case .failed = mailbox.state else { Issue.record("Failure is expected"); return }
-    await mailbox.load(.inbox)
+    await mailbox.load(.inbox, query: "juniper")
     guard case .messages(let results) = mailbox.state else { Issue.record("Retry should recover"); return }
-    #expect(!results.isEmpty)
+    #expect(mailbox.query == "juniper")
+    #expect(results.map(\.id) == ["library-hold"])
 }
 
 private actor SlowFixture {
     private var inbox: CheckedContinuation<[Message], Never>?
     private var waiter: CheckedContinuation<Void, Never>?
+    private var delayedInbox = false
     func load(_ folder: DemoFolder) async -> [Message] {
-        guard folder == .inbox else { return DemoFolder.sampleMessages(in: folder) }
+        guard folder == .inbox, !delayedInbox else { return DemoFolder.sampleMessages(in: folder) }
+        delayedInbox = true
         return await withCheckedContinuation { continuation in
             inbox = continuation
             waiter?.resume()
@@ -51,6 +105,20 @@ private actor SlowFixture {
         inbox?.resume(returning: DemoFolder.sampleMessages(in: .inbox))
         inbox = nil
     }
+}
+
+@Test @MainActor func lateResponseCannotReplaceNewerSearchInTheSameFolder() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let earlier = Task { await mailbox.load(.inbox, query: "garden") }
+    await fixture.waitForInbox()
+    await mailbox.load(.inbox, query: "library")
+    await fixture.releaseInbox()
+    await earlier.value
+
+    #expect(mailbox.query == "library")
+    guard case .messages(let results) = mailbox.state else { Issue.record("Expected newer results"); return }
+    #expect(results.map(\.id) == ["library-hold"])
 }
 
 @Test @MainActor func lateResponseCannotReplaceTheSelectedFolder() async {
