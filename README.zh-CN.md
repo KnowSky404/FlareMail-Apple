@@ -6,7 +6,12 @@
 
 ## 项目状态
 
-仓库初始化阶段。尚未建立可运行的 Xcode 工程，也未实现实际邮件功能；没有可用的生产构建或 App Store 版本。
+首个原生里程碑是面向 iOS 18 及以上 iPhone 的离线只读演示，使用 Swift 6、SwiftUI 和本地 Swift 软件包，无外部依赖。
+
+- 在收件箱中可打开合成示例邮件。收件箱和阅读页均标明演示状态，正文以纯文本显示。
+- 界面提供英文和简体中文，示例邮件为英文。
+- 实例连接、身份验证、同步、搜索、撰写和回复、邮箱状态修改、HTML 和附件均留待后续实现。演示不会发送网络请求，也不会存储凭据或用户邮件。
+- iPad 专用界面、macOS、其他邮件供应商、通知及应用分发均为后续工作。
 
 ## 产品目标
 
@@ -23,6 +28,16 @@
 | Gmail / Outlook | 后续独立接入 |
 
 ## 开发与贡献
+
+在 Xcode 中打开 `FlareMail.xcodeproj`，选择共享的 **FlareMail** scheme 和运行 iOS 18 或更高版本的 iPhone 模拟器，然后运行。
+
+使用 Swift 6 工具链运行离线 Swift Testing 测试：
+
+```sh
+swift test --package-path FlareMail/Core
+```
+
+Debug 和 Release 配置均通过 5 项单元测试。使用 Xcode 27.2 完成两个配置的未签名模拟器构建，并在运行 iOS 27.2 的 iPhone Air 模拟器上启动了离线收件箱。自动化 UI 和真机验收仍待验证。
 
 参阅[开发指南](docs/DEVELOPMENT.md)、[架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md)、[设计规范](DESIGN.md)及[贡献规范](CONTRIBUTING.md)。Apple SDK 构建和真机验收需要 macOS/Xcode，不能以 Linux 上的纯 Swift 测试代替。
 

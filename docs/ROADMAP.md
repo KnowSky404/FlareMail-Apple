@@ -1,6 +1,6 @@
 # Roadmap
 
-All milestones below are planned, not released. This document does not authorize deployments or upstream mutations.
+The offline native demo and portable unit tests are implemented. The milestones below describe remaining acceptance and release work. This document does not authorize deployments or upstream mutations.
 
 | Milestone | Scope and acceptance |
 | --- | --- |
@@ -12,10 +12,10 @@ All milestones below are planned, not released. This document does not authorize
 | Native enhancements | APNs, Face ID app lock, sharing, privacy-aware offline sync, adaptive iPad layout, TestFlight and App Store readiness; verify privacy and real device behavior. |
 | Future expansion | Independent Outlook/Gmail adapters and macOS support; assess provider authorization and distribution requirements before starting. |
 
-## First implementation task
+## Native foundation follow-up
 
-1. Create a real Xcode project and demo shell with localized native screens, unit/UI test targets and no production secrets.
-2. Validate unsigned simulator build and tests on macOS; configure reproducible CI.
-3. Inspect pinned upstream routes, authentication and CSRF; document the native API/authorization gap and coordinate a separate server PR before claiming live access.
+1. Verify the inbox-to-reader flow and Simplified Chinese presentation on an iPhone simulator.
+2. Add UI tests and reproducible CI.
+3. For the live client milestone, inspect pinned upstream routes, authentication and CSRF. Document the native API and authorization gaps and coordinate any server changes upstream.
 
 Do not implement third-party providers, remote push infrastructure or a new backend merely to satisfy the first milestone.

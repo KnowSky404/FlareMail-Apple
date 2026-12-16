@@ -1,6 +1,10 @@
 # Architecture
 
-Status: proposed baseline; implementation and upstream compatibility are unverified.
+The offline demo is implemented. The server integration and distribution sections below describe proposed work.
+
+## Offline demo
+
+The iPhone app uses one SwiftUI navigation stack. [FlareMailCore](../FlareMail/Core/Package.swift) supplies an immutable inbox of bundled synthetic messages, newest-first sorting and plain-text previews. Both screens consume these values directly. The local package has no remote dependencies and owns its Swift Testing suite. The app has no provider, credential storage, network client, mail cache, or HTML renderer.
 
 ## Boundaries
 
@@ -16,7 +20,8 @@ Target source layout (create directories when there is real code):
 | FlareMail/Features | Mailbox, reader, composer, identities, settings |
 | FlareMail/Platform | Keychain, WebKit, notifications, sharing |
 | FlareMail/Resources | Localization and approved branding |
-| FlareMailTests / FlareMailUITests | Contract, unit and UI tests |
+| FlareMail/Core/Tests | Portable inbox unit tests |
+| FlareMailTests / FlareMailUITests | Future contract and UI tests |
 
 Keep provider-neutral interfaces small and driven by actual usage; declare capabilities per provider. FlareMail domain management, routing, delivery state, AI and Telegram remain separate typed extensions. Future Gmail and Microsoft Graph adapters need independent OAuth, sync and semantic mapping; do not force every provider into FlareMail's domain model. No placeholder adapters presented as supported.
 
@@ -34,4 +39,4 @@ Render untrusted HTML through a restricted WKWebView and verified upstream sanit
 
 APNs requires device registration, revocation, privacy-safe payloads, retry and verified provider transport. Silent pushes and background refresh are best-effort. For publicly distributed clients, never distribute APNs private keys to self-hosted operators; evaluate a minimal privacy-preserving relay separately. No real delivery or deployment is authorized by this document.
 
-Proposed app identifier: com.knowsky404.flaremail; initial version target 0.1.0; iOS 18.0 minimum candidate. Verify and finalize in the initial Xcode project PR. App Store readiness requires real-device testing, review/demo access, privacy disclosures and independent signing/release authorization.
+The demo project sets `com.knowsky404.flaremail`, version 0.1.0 and an iOS 18.0 deployment minimum. App Store readiness requires real-device testing, review/demo access, privacy disclosures and independent signing/release authorization.
