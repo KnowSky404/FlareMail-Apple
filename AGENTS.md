@@ -21,3 +21,16 @@
 纯文档变更验证链接、差异和事实；代码变更按影响执行 Swift 单测、xcodebuild、模拟器、UI 测试和真机验收。Linux 可以验证可移植 Swift，但不能证明 Apple SDK 构建成功。没有可用 macOS 或真机时明确阻塞；不伪造结果。使用合成数据、mock 服务或明确隔离环境。详见 [开发指南](docs/DEVELOPMENT.md)。
 
 交付报告给出分支、commit/PR、实际变更、已验证/未验证项目与风险。API、设计、配置、用户行为变化同步相关文档及双语 README；规划不得描述为已实现。遵守 Apache-2.0，未经许可证评估不得复制 AGPL 服务端代码或其他项目素材。
+
+## Release and coordination
+
+Use [release policy](docs/RELEASE.md): `VERSION` is authoritative. Check strict
+SemVer, the Apple version projection and candidate history without granting
+release permissions. Treat PRE as acceptance evidence, not a version label.
+
+Assign one accountable lead and classify C0–C3 complexity separately from
+R0–R3 risk. Default to useful, authorized delegation for separable C2/C3 work;
+record sequential fallback without waiving review. Share one versioned spec
+and acceptance IDs, scope writes to one author per file, and have the lead
+verify the integrated evidence. Self-review is not independent. See
+[coordination](docs/COORDINATION.md) for role boundaries and handoff.

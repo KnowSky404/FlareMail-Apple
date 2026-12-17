@@ -22,7 +22,7 @@ xcodebuild -project FlareMail.xcodeproj -scheme FlareMail \
 
 The first command runs the package tests independently of the app. If a managed workspace prevents SwiftPM from starting its nested manifest sandbox, retry with `--disable-sandbox --manifest-cache none` for this local package.
 
-Record the Swift and Xcode versions, simulator OS and candidate SHA when verifying a build. UI test automation, CI, physical-device testing and integration testing are deferred.
+Record the Swift and Xcode versions, simulator OS and candidate SHA when verifying a build. Hosted version checks cover release metadata only; hosted Xcode builds, UI automation, physical-device and integration tests remain deferred.
 
 ## Git workflow
 
@@ -34,7 +34,7 @@ git fetch origin --prune
 git worktree add -b feat/native-foundation ../FlareMail-Apple-native origin/main
 ```
 
-Choose a unique task branch/worktree; preserve any existing work. Follow [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md).
+Choose a unique task branch/worktree; preserve any existing work. Follow [AGENTS.md](../AGENTS.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [coordination](COORDINATION.md) and the [release policy](RELEASE.md).
 
 ## Backend testing
 
