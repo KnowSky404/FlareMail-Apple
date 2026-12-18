@@ -9,7 +9,7 @@ Baseline: [FlareMail Web c655e89](https://github.com/KnowSky404/FlareMail/tree/c
 ## Current implementation
 
 - Offline sample inbox, archive and sent views, plain-text reader, loading, empty and retry states.
-- Fixture-backed package boundary for read-only pages and text. Revalidate against the pinned current Web version before enabling live mode: inbound text uses owned `/:id/detail`; workspace sent text uses `/:id/body`. Validate the exact envelopes, opaque cursor and message identity for both types.
+- The [offline read contract](READ_ONLY_CONTRACT.md) gates fixture mailbox, inbound detail and sent body reads by session and capability. Exact payloads were checked against local Web `9e0dbaa`. Revalidate them against the target revision before live integration.
 - No live authentication, mailbox traffic, mail write, or physical-device acceptance. The offline search increment is separate from live Web search.
 
 ## Delivery order
