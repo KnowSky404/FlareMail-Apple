@@ -248,3 +248,46 @@ private actor SlowFixture {
     await mailbox.load(.inbox, filter: .unread)
     guard case .empty = mailbox.state else { Issue.record("Later reload must project current read status"); return }
 }
+
+@Test @MainActor func sampleIdentityUsesInboundRecipientAndOutboundSender() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.archive, identity: .domain("STUDIO.EXAMPLE"))
+    guard case .messages(let archive) = mailbox.state else { Issue.record("Expected managed recipient domain"); return }
+    #expect(archive.map(\.id) == ["studio-hours"])
+    await mailbox.load(.archive, identity: .address("hello@northbank.example"))
+    guard case .empty = mailbox.state else { Issue.record("Contact is not an inbound identity"); return }
+
+    await mailbox.load(.sent, identity: .address("reader@demo.example"))
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Expected managed sender"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    await mailbox.load(.sent, identity: .domain("juniper.example"))
+    guard case .empty = mailbox.state else { Issue.record("Contact is not an outbound identity"); return }
+
+    await mailbox.load(.inbox, query: "garden", filter: .unread, identity: .domain("demo.example"))
+    guard case .messages(let scoped) = mailbox.state else { Issue.record("Expected intersected scope"); return }
+    #expect(scoped.map(\.id) == ["garden-notes"])
+    await mailbox.load(.inbox, query: "garden", filter: .unread, identity: .domain("example"))
+    guard case .empty = mailbox.state else { Issue.record("Only exact managed domain matches"); return }
+}
+
+@Test @MainActor func aLateIdentityRequestCannotRevealRowsFromTheOldScope() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let earlier = Task { await mailbox.load(.inbox, identity: .domain("demo.example")) }
+    await fixture.waitForInbox()
+    await mailbox.load(.inbox, identity: .domain("studio.example"))
+    await fixture.releaseInbox()
+    await earlier.value
+    #expect(mailbox.identity == .domain("studio.example"))
+    guard case .empty = mailbox.state else { Issue.record("Expected no rows in the current identity"); return }
+}
+
+@Test @MainActor func staleIdentitySelectionDoesNotOpenOrMarkAStillVisibleMessage() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox, filter: .unread)
+    await mailbox.load(.inbox, filter: .unread, identity: .domain("demo.example"))
+    #expect(mailbox.open(id: "garden-notes", in: .inbox, identity: .all) == nil)
+    guard case .messages(let unread) = mailbox.state else { Issue.record("Old selection must not mark read"); return }
+    #expect(unread.first?.isRead == false)
+    #expect(mailbox.open(id: "garden-notes", in: .inbox, identity: .domain("demo.example"))?.isRead == true)
+}
