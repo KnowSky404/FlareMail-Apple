@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import FlareMailCore
 
-@Test @MainActor func demoSwitchesBetweenDistinctFoldersAndEmptySent() async {
+@Test @MainActor func demoSwitchesBetweenDistinctFoldersIncludingSent() async {
     let mailbox = OfflineMailbox()
     await mailbox.load(.inbox)
     guard case .messages(let inbox) = mailbox.state else { Issue.record("Inbox is expected"); return }
@@ -10,7 +10,12 @@ import FlareMailCore
     guard case .messages(let archive) = mailbox.state else { Issue.record("Archive is expected"); return }
     #expect(Set(inbox.map(\.id)).isDisjoint(with: Set(archive.map(\.id))))
     await mailbox.load(.sent)
-    guard case .empty = mailbox.state else { Issue.record("Sent is empty in this fixture"); return }
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Sent is expected"); return }
+    let prior = Set((inbox + archive).map(\.id))
+    #expect(prior.isDisjoint(with: Set(sent.map(\.id))))
+    #expect(sent.first?.senderAddress == "reader@demo.example")
+    #expect(sent.first?.recipientAddress == "desk@juniper.example")
+    #expect(sent.first?.body.contains("Sunday") == true)
 }
 
 @Test @MainActor func searchMatchesPlainTextTermsInTheSelectedFolder() async {
@@ -134,5 +139,112 @@ private actor SlowFixture {
     await mailbox.load(.sent)
     await fixture.releaseInbox()
     await earlier.value
-    guard case .empty = mailbox.state else { Issue.record("The late inbox must not replace Sent"); return }
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Expected Sent"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    #expect(mailbox.folder == .sent)
+}
+
+
+@Test @MainActor func sentSearchMatchesRecipientAndDoesNotMatchTheLocalSender() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.sent, query: "juniper book")
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Expected recipient match"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    await mailbox.load(.sent, query: "reader@demo.example")
+    guard case .empty = mailbox.state else { Issue.record("Local sender must not be a Sent counterpart"); return }
+}
+
+@Test @MainActor func offlineSearchToleratesAccentsAndFullWidthLatinTextOnlyWithinScope() async {
+    let accented = Message(
+        id: "accented", senderName: "Renée", senderAddress: "renee@demo.example",
+        recipientAddress: "reader@demo.example", subject: "Café ABC",
+        body: "A synthetic sample.", receivedAt: Date(timeIntervalSince1970: 0)
+    )
+    let mailbox = OfflineMailbox { folder in folder == .archive ? [accented] : [] }
+    await mailbox.load(.archive, query: "RENEE cafe ＡＢＣ")
+    guard case .messages(let results) = mailbox.state else { Issue.record("Expected tolerant match"); return }
+    #expect(results.map(\.id) == ["accented"])
+    await mailbox.load(.inbox, query: "RENEE cafe ＡＢＣ")
+    guard case .empty = mailbox.state else { Issue.record("Search must remain folder-scoped"); return }
+}
+
+@Test @MainActor func unreadFiltersInboxAndArchiveWithoutHidingSentRows() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox, query: "example", filter: .unread)
+    guard case .messages(let matches) = mailbox.state else { Issue.record("Expected unread messages"); return }
+    #expect(matches.map(\.id) == ["garden-notes"])
+    await mailbox.load(.inbox, query: "library", filter: .unread)
+    guard case .empty = mailbox.state else { Issue.record("Search must combine with the filter"); return }
+    await mailbox.load(.inbox, query: "library", filter: .all)
+    guard case .messages(let read) = mailbox.state else { Issue.record("Clearing filter must retain search"); return }
+    #expect(read.map(\.id) == ["library-hold"])
+    await mailbox.load(.archive, filter: .unread)
+    guard case .empty = mailbox.state else { Issue.record("Read archive rows must stay hidden"); return }
+    await mailbox.load(.sent, filter: .unread)
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Sent must not use unread filtering"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    #expect(mailbox.filter == .all)
+}
+
+@Test @MainActor func lateUnfilteredResultCannotOverwriteAnUnreadRequest() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let original = Task { await mailbox.load(.inbox) }
+    await fixture.waitForInbox()
+    await mailbox.load(.inbox, filter: .unread)
+    await fixture.releaseInbox()
+    await original.value
+    #expect(mailbox.filter == .unread)
+    guard case .messages(let results) = mailbox.state else { Issue.record("Expected newest filter"); return }
+    #expect(results.map(\.id) == ["garden-notes"])
+}
+
+@Test @MainActor func openingAnUnreadFixturePreservesReaderSnapshotAndOnlyChangesThisSession() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox, filter: .unread)
+    let opened = mailbox.open(id: "garden-notes", in: .inbox)
+    #expect(opened?.isRead == true)
+    #expect(opened?.body.contains("greenhouse") == true)
+    guard case .empty = mailbox.state else { Issue.record("Opened row must leave Unread"); return }
+
+    await mailbox.load(.inbox, query: "garden")
+    guard case .messages(let visible) = mailbox.state else { Issue.record("Expected read row"); return }
+    #expect(visible.first?.id == opened?.id)
+    #expect(visible.first?.isRead == true)
+
+    let fresh = OfflineMailbox()
+    await fresh.load(.inbox, filter: .unread)
+    guard case .messages(let freshUnread) = fresh.state else { Issue.record("Expected untouched fixtures"); return }
+    #expect(freshUnread.map(\.id) == ["garden-notes"])
+    #expect(freshUnread.first?.isRead == false)
+}
+
+@Test @MainActor func staleSelectionCannotMarkEquivalentIDInAnotherFolder() async {
+    let fixture = Message(
+        id: "reused", senderName: "Sample", senderAddress: "sender@demo.example",
+        recipientAddress: "reader@demo.example", subject: "Fixture", body: "Synthetic text",
+        receivedAt: Date(timeIntervalSince1970: 0), isRead: false
+    )
+    let mailbox = OfflineMailbox { _ in [fixture] }
+    await mailbox.load(.inbox, filter: .unread)
+    await mailbox.load(.archive, filter: .unread)
+    #expect(mailbox.open(id: "reused", in: .inbox) == nil)
+    #expect(mailbox.open(id: "reused", in: .archive)?.isRead == true)
+    await mailbox.load(.inbox, filter: .unread)
+    guard case .messages(let inbox) = mailbox.state else { Issue.record("Expected untouched Inbox"); return }
+    #expect(inbox.first?.isRead == false)
+}
+
+@Test @MainActor func delayedReloadRetainsTheReadProjection() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let earlier = Task { await mailbox.load(.inbox, filter: .unread) }
+    await fixture.waitForInbox()
+    await mailbox.load(.inbox, filter: .unread)
+    #expect(mailbox.open(id: "garden-notes", in: .inbox)?.isRead == true)
+    await fixture.releaseInbox()
+    await earlier.value
+    guard case .empty = mailbox.state else { Issue.record("Old unread result must not restore its row"); return }
+    await mailbox.load(.inbox, filter: .unread)
+    guard case .empty = mailbox.state else { Issue.record("Later reload must project current read status"); return }
 }

@@ -26,7 +26,8 @@ extension Inbox {
 
             I’ll bring a few extra pots to our next workday.
             """,
-            receivedAt: Date(timeIntervalSince1970: 1_767_360_600)
+            receivedAt: Date(timeIntervalSince1970: 1_767_360_600),
+            isRead: false
         ),
         Message(
             id: "studio-hours",
@@ -40,6 +41,15 @@ extension Inbox {
             Paper and basic tools are available at the front counter.
             """,
             receivedAt: Date(timeIntervalSince1970: 1_767_177_000)
+        )
+    ])
+    static let sentDemo = Inbox(messages: [
+        Message(
+            id: "sent-library-thanks", senderName: "Demo Reader",
+            senderAddress: "reader@demo.example", recipientAddress: "desk@juniper.example",
+            subject: "Thanks for holding the book",
+            body: "Thanks for setting the book aside. I will stop by before Sunday.",
+            receivedAt: Date(timeIntervalSince1970: 1_767_446_400)
         )
     ])
 }

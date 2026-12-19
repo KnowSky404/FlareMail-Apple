@@ -8,7 +8,7 @@ Baseline: [FlareMail Web c655e89](https://github.com/KnowSky404/FlareMail/tree/c
 
 ## Current implementation
 
-- Offline sample inbox, archive and sent views, plain-text reader, loading, empty and retry states.
+- Offline sample inbox, archive and sent views, plain-text reader, loading, empty and retry states. Sent rows show and search the synthetic recipient rather than the local sender. Inbox and Archive support an Unread filter. Opening a synthetic row marks it read for the current app session and keeps its reader open even when the row leaves Unread. No changes persist or touch a mailbox.
 - The [offline read contract](READ_ONLY_CONTRACT.md) gates fixture mailbox, inbound detail and sent body reads by session and capability. Exact payloads were checked against local Web `9e0dbaa`. Revalidate them against the target revision before live integration.
 - No live authentication, mailbox traffic, mail write, or physical-device acceptance. The offline search increment is separate from live Web search.
 
@@ -16,7 +16,7 @@ Baseline: [FlareMail Web c655e89](https://github.com/KnowSky404/FlareMail/tree/c
 
 | Priority / batch | Build | Acceptance |
 | --- | --- | --- |
-| P0 / A. Find mail offline | Native search within the selected sample folder; query/clear/no results/retry; preserve outgoing request scope and reject stale responses. | Reproducible sender, subject and snippet search. No claim of Web full-text or operator parity. |
+| P0 / A. Find mail offline | Native search within the selected sample folder; query/clear/no results/retry; preserve outgoing request scope and reject stale responses. | Reproducible counterpart, subject and snippet search, including accented and full-width input. Clear the query from the no-results state without leaving the folder. No claim of Web full-text or operator parity. |
 | P0 / B. Connect and read one real mailbox | Agree on a narrow native session contract, starting with the owner's Cloudflare Access deployment. Add version/capability checks, session lifecycle, sign-out and a read-only `mailbox → detail` client. Do not make the demo contingent on network access. | On an authorized, isolated environment: sign in, read a fixture page and both inbound/sent text, handle expiry without retry loops, and clear account data on sign-out. On iPhone, no credential sharing with the Web browser and no production fallback. |
 | P0 / C. Find and triage real mail | Add server-side search, query operators, unread counts, domain/address scope and core flags. Add star, read/unread and archive first; then trash/restore, categories/labels and bulk actions. | Side-by-side with Web using identical fixture data. Preserve Owner, address, folder, query and cursor scope; no mutations outside the explicit selection. Test stale requests and sign-in expiry. |
 | P0 / D. Complete the reply loop | Send a plain-text reply from the correct owned identity, then add compose, forward, autosaved drafts, attachments and delivery states. Retain a Web escape hatch for unsupported actions. | Server chooses and validates sender permissions; retries do not send twice; draft changes are not lost on expiry/conflict. `submitted` is not `delivered`. Outbound testing starts with a fake provider and isolated fixtures, not real recipients. |

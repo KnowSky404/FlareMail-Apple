@@ -7,29 +7,57 @@ struct InboxView: View {
     @State private var query = ""
     @State private var reload = 0
     @State private var showsReadDemo = false
+    @State private var filter: DemoReadFilter = .all
+    @State private var reading: ReaderSelection?
+
+    private struct ReaderSelection: Hashable {
+        let id = UUID()
+        let message: Message
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    }
 
     private struct LoadID: Equatable {
         let folder: DemoFolder
         let query: String
+        let filter: DemoReadFilter
         let reload: Int
     }
 
     var body: some View {
-        let load = LoadID(folder: folder, query: query, reload: reload)
+        let load = LoadID(folder: folder, query: query, filter: filter.supported(in: folder), reload: reload)
         NavigationStack {
             List {
                 DemoNotice()
                     .listRowSeparator(.hidden, edges: .top)
-                switch mailbox.folder == load.folder && mailbox.query == load.query ? mailbox.state : .loading {
+                switch mailbox.folder == load.folder && mailbox.query == load.query && mailbox.filter == load.filter
+                    ? mailbox.state : .loading {
                 case .loading:
                     ProgressView("Loading messages")
                 case .empty:
-                    if query.allSatisfy(\.isWhitespace) {
+                    if load.filter == .unread {
+                        ContentUnavailableView {
+                            Label("No matching unread messages", systemImage: "envelope.open")
+                        } actions: {
+                            Button("Show all messages") { filter = .all }
+                            if !query.allSatisfy(\.isWhitespace) {
+                                Button("Clear search") { query = "" }
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                    } else if query.allSatisfy(\.isWhitespace) {
                         ContentUnavailableView("No sample messages", systemImage: "tray")
                             .listRowSeparator(.hidden)
                     } else {
-                        ContentUnavailableView("No matching messages", systemImage: "magnifyingglass")
-                            .listRowSeparator(.hidden)
+                        ContentUnavailableView {
+                            Label("No matching messages", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("Search looks in this mailbox only.")
+                        } actions: {
+                            Button("Clear search") { query = "" }
+                        }
+                        .listRowSeparator(.hidden)
                     }
                 case .failed:
                     ContentUnavailableView {
@@ -39,15 +67,28 @@ struct InboxView: View {
                     }
                 case .messages(let messages):
                     ForEach(messages) { message in
-                        NavigationLink {
-                            MessageDetailView(message: message)
+                        Button {
+                            guard let snapshot = mailbox.open(id: message.id, in: load.folder) else { return }
+                            reading = ReaderSelection(message: snapshot)
                         } label: {
-                            MessageRow(message: message)
+                            HStack {
+                                MessageRow(message: message, showsRecipient: load.folder == .sent)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
             .listStyle(.plain)
+            .navigationDestination(item: $reading) { selection in
+                MessageDetailView(message: selection.message)
+            }
             .navigationTitle(title(for: folder))
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search messages")
             .toolbar {
@@ -56,6 +97,12 @@ struct InboxView: View {
                         Picker("Mailbox", selection: $folder) {
                             ForEach(DemoFolder.allCases) { option in
                                 Text(title(for: option)).tag(option)
+                            }
+                        }
+                        if folder != .sent {
+                            Picker("Read status", selection: $filter) {
+                                Text("All messages").tag(DemoReadFilter.all)
+                                Text("Unread").tag(DemoReadFilter.unread)
                             }
                         }
                         Divider()
@@ -67,7 +114,7 @@ struct InboxView: View {
             }
             .sheet(isPresented: $showsReadDemo) { BundledReadDemoView() }
             .task(id: load) {
-                await mailbox.load(load.folder, query: load.query)
+                await mailbox.load(load.folder, query: load.query, filter: load.filter)
             }
         }
     }
@@ -85,6 +132,7 @@ struct InboxView: View {
 private struct MessageRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let message: Message
+    let showsRecipient: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -93,7 +141,7 @@ private struct MessageRow: View {
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
 
             senderLayout {
-                Text(verbatim: message.senderName)
+                Text(verbatim: showsRecipient ? message.recipientAddress : message.senderName)
                     .font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -103,8 +151,16 @@ private struct MessageRow: View {
                     .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
             }
 
-            Text(verbatim: message.subject)
-                .font(.subheadline.weight(.semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if !showsRecipient && !message.isRead {
+                    Image(systemName: "circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.tint)
+                        .accessibilityLabel("Unread")
+                }
+                Text(verbatim: message.subject)
+                    .font(.subheadline.weight(.semibold))
+            }
             Text(verbatim: message.preview)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
