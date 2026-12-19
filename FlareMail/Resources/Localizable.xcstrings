@@ -101,6 +101,26 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部示例身份" } }
       }
     },
+    "Search scope" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索范围" } }
+      }
+    },
+    "Current folder" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前文件夹" } }
+      }
+    },
+    "All sample folders" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部示例文件夹" } }
+      }
+    },
+    "Search looked in all sample folders." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已搜索全部示例文件夹。" } }
+      }
+    },
     "Retry" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重试" } }
