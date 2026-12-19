@@ -36,6 +36,31 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅在当前邮箱文件夹中搜索。" } }
       }
     },
+    "Try read-only demo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "体验只读演示" } }
+      }
+    },
+    "Read-only demo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "只读演示" } }
+      }
+    },
+    "Demo session ended" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "演示会话已结束" } }
+      }
+    },
+    "End demo session" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "结束演示会话" } }
+      }
+    },
+    "Done" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "完成" } }
+      }
+    },
     "Archive" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "归档" } }
