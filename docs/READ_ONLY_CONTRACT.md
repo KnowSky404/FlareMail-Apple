@@ -71,3 +71,11 @@ endpoint is established by this evidence.
    session state, URL caches, pages, cursors, searches, selections and text
    before switching accounts and after relaunch. Check logs and persistent
    storage for secrets and mail. These integration checks remain pending.
+
+## Offline presentation prototype
+
+The package also has an internal, in-memory presentation coordinator for
+synthetic sessions. It clears previously displayed text on selection or
+folder changes, ignores superseded responses, and clears rows, selection
+and text on sign-out or when a read reports an expired session. A signed-out
+instance is retired. This is package-only, not wired to the app or any executor.
