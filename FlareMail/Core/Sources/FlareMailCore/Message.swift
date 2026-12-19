@@ -8,6 +8,7 @@ public struct Message: Identifiable, Sendable {
     public let subject: String
     public let body: String
     public let receivedAt: Date
+    public let isRead: Bool
 
     public init(
         id: String,
@@ -16,7 +17,8 @@ public struct Message: Identifiable, Sendable {
         recipientAddress: String,
         subject: String,
         body: String,
-        receivedAt: Date
+        receivedAt: Date,
+        isRead: Bool = true
     ) {
         self.id = id
         self.senderName = senderName
@@ -25,6 +27,7 @@ public struct Message: Identifiable, Sendable {
         self.subject = subject
         self.body = body
         self.receivedAt = receivedAt
+        self.isRead = isRead
     }
 
     public var preview: String {

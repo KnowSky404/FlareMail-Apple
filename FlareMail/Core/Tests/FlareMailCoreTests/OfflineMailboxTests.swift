@@ -167,3 +167,34 @@ private actor SlowFixture {
     await mailbox.load(.inbox, query: "RENEE cafe ＡＢＣ")
     guard case .empty = mailbox.state else { Issue.record("Search must remain folder-scoped"); return }
 }
+
+@Test @MainActor func unreadFiltersInboxAndArchiveWithoutHidingSentRows() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox, query: "example", filter: .unread)
+    guard case .messages(let matches) = mailbox.state else { Issue.record("Expected unread messages"); return }
+    #expect(matches.map(\.id) == ["garden-notes"])
+    await mailbox.load(.inbox, query: "library", filter: .unread)
+    guard case .empty = mailbox.state else { Issue.record("Search must combine with the filter"); return }
+    await mailbox.load(.inbox, query: "library", filter: .all)
+    guard case .messages(let read) = mailbox.state else { Issue.record("Clearing filter must retain search"); return }
+    #expect(read.map(\.id) == ["library-hold"])
+    await mailbox.load(.archive, filter: .unread)
+    guard case .empty = mailbox.state else { Issue.record("Read archive rows must stay hidden"); return }
+    await mailbox.load(.sent, filter: .unread)
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Sent must not use unread filtering"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    #expect(mailbox.filter == .all)
+}
+
+@Test @MainActor func lateUnfilteredResultCannotOverwriteAnUnreadRequest() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let original = Task { await mailbox.load(.inbox) }
+    await fixture.waitForInbox()
+    await mailbox.load(.inbox, filter: .unread)
+    await fixture.releaseInbox()
+    await original.value
+    #expect(mailbox.filter == .unread)
+    guard case .messages(let results) = mailbox.state else { Issue.record("Expected newest filter"); return }
+    #expect(results.map(\.id) == ["garden-notes"])
+}

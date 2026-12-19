@@ -26,7 +26,8 @@ extension Inbox {
 
             I’ll bring a few extra pots to our next workday.
             """,
-            receivedAt: Date(timeIntervalSince1970: 1_767_360_600)
+            receivedAt: Date(timeIntervalSince1970: 1_767_360_600),
+            isRead: false
         ),
         Message(
             id: "studio-hours",

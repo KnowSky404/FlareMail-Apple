@@ -6,24 +6,37 @@ struct InboxView: View {
     @State private var folder: DemoFolder = .inbox
     @State private var query = ""
     @State private var reload = 0
+    @State private var filter: DemoReadFilter = .all
 
     private struct LoadID: Equatable {
         let folder: DemoFolder
         let query: String
+        let filter: DemoReadFilter
         let reload: Int
     }
 
     var body: some View {
-        let load = LoadID(folder: folder, query: query, reload: reload)
+        let load = LoadID(folder: folder, query: query, filter: filter.supported(in: folder), reload: reload)
         NavigationStack {
             List {
                 DemoNotice()
                     .listRowSeparator(.hidden, edges: .top)
-                switch mailbox.folder == load.folder && mailbox.query == load.query ? mailbox.state : .loading {
+                switch mailbox.folder == load.folder && mailbox.query == load.query && mailbox.filter == load.filter
+                    ? mailbox.state : .loading {
                 case .loading:
                     ProgressView("Loading messages")
                 case .empty:
-                    if query.allSatisfy(\.isWhitespace) {
+                    if load.filter == .unread {
+                        ContentUnavailableView {
+                            Label("No matching unread messages", systemImage: "envelope.open")
+                        } actions: {
+                            Button("Show all messages") { filter = .all }
+                            if !query.allSatisfy(\.isWhitespace) {
+                                Button("Clear search") { query = "" }
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                    } else if query.allSatisfy(\.isWhitespace) {
                         ContentUnavailableView("No sample messages", systemImage: "tray")
                             .listRowSeparator(.hidden)
                     } else {
@@ -63,13 +76,19 @@ struct InboxView: View {
                                 Text(title(for: option)).tag(option)
                             }
                         }
+                        if folder != .sent {
+                            Picker("Read status", selection: $filter) {
+                                Text("All messages").tag(DemoReadFilter.all)
+                                Text("Unread").tag(DemoReadFilter.unread)
+                            }
+                        }
                     } label: {
                         Label("Mailbox", systemImage: "tray.2")
                     }
                 }
             }
             .task(id: load) {
-                await mailbox.load(load.folder, query: load.query)
+                await mailbox.load(load.folder, query: load.query, filter: load.filter)
             }
         }
     }
@@ -106,8 +125,16 @@ private struct MessageRow: View {
                     .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
             }
 
-            Text(verbatim: message.subject)
-                .font(.subheadline.weight(.semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if !showsRecipient && !message.isRead {
+                    Image(systemName: "circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.tint)
+                        .accessibilityLabel("Unread")
+                }
+                Text(verbatim: message.subject)
+                    .font(.subheadline.weight(.semibold))
+            }
             Text(verbatim: message.preview)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

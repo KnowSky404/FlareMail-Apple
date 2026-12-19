@@ -15,6 +15,14 @@ public enum DemoFolder: String, Sendable, CaseIterable, Identifiable {
     }
 }
 
+public enum DemoReadFilter: Sendable {
+    case all, unread
+
+    public func supported(in folder: DemoFolder) -> Self {
+        folder == .sent ? .all : self
+    }
+}
+
 @MainActor @Observable
 public final class OfflineMailbox {
     public enum State {
@@ -26,6 +34,7 @@ public final class OfflineMailbox {
     public private(set) var state: State = .loading
     public private(set) var folder: DemoFolder?
     public private(set) var query = ""
+    public private(set) var filter: DemoReadFilter = .all
     private let loadMessages: Loader
     @ObservationIgnored private var requestNumber = 0
 
@@ -33,18 +42,21 @@ public final class OfflineMailbox {
         self.loadMessages = loader
     }
 
-    public func load(_ folder: DemoFolder, query: String = "") async {
+    public func load(_ folder: DemoFolder, query: String = "", filter: DemoReadFilter = .all) async {
         guard !Task.isCancelled else { return }
         requestNumber += 1
         let current = requestNumber
         self.folder = folder
         self.query = query
+        let filter = filter.supported(in: folder)
+        self.filter = filter
         state = .loading
         do {
             let messages = try await loadMessages(folder)
             guard !Task.isCancelled, current == requestNumber else { return }
             let terms = query.split(whereSeparator: \.isWhitespace)
-            let matches = terms.isEmpty ? messages : messages.filter { message in
+            let visible = filter == .unread ? messages.filter { !$0.isRead } : messages
+            let matches = terms.isEmpty ? visible : visible.filter { message in
                 let counterparts = folder == .sent
                     ? [message.recipientAddress] : [message.senderName, message.senderAddress]
                 let fields = counterparts + [message.subject, message.preview]
