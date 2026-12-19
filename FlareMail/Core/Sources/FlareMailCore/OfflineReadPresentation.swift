@@ -1,10 +1,10 @@
 import Foundation
+import Observation
 
-/// In-memory presentation prototype for a fixture-backed read client. This is
-/// intentionally not wired into the app and does not provision an executor.
-@MainActor
-final class OfflineReadPresentation {
-    enum State {
+/// In-memory presentation for bundled synthetic read sessions only.
+@MainActor @Observable
+public final class OfflineReadPresentation {
+    public enum State {
         case idle
         case loading
         case ready
@@ -14,20 +14,20 @@ final class OfflineReadPresentation {
 
     private let client: ReadOnlyClient
     private let beforeApply: (@MainActor () async -> Void)?
-    private var request = UUID()
-    private var closed = false
+    @ObservationIgnored private var request = UUID()
+    @ObservationIgnored private var closed = false
 
-    private(set) var state: State = .idle
-    private(set) var page: ReadOnlyClient.Page?
-    private(set) var selection: Int?
-    private(set) var body: String?
+    public private(set) var state: State = .idle
+    public private(set) var page: ReadOnlyClient.Page?
+    public private(set) var selection: Int?
+    public private(set) var body: String?
 
     init(client: ReadOnlyClient, beforeApply: (@MainActor () async -> Void)? = nil) {
         self.client = client
         self.beforeApply = beforeApply
     }
 
-    func load(_ folder: ReadOnlyClient.Mailbox, query: String? = nil) async {
+    public func load(_ folder: ReadOnlyClient.Mailbox, query: String? = nil) async {
         guard !closed, !Task.isCancelled else { return }
         let token = begin()
         page = nil
@@ -43,7 +43,7 @@ final class OfflineReadPresentation {
         }
     }
 
-    func open(row index: Int) async {
+    public func open(row index: Int) async {
         guard !closed, !Task.isCancelled, let page,
               page.messages.indices.contains(index) else { return }
         let token = begin()
@@ -64,7 +64,7 @@ final class OfflineReadPresentation {
         }
     }
 
-    func signOut() async {
+    public func signOut() async {
         guard !closed else { return }
         closed = true
         request = UUID()

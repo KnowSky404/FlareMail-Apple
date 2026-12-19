@@ -74,8 +74,12 @@ endpoint is established by this evidence.
 
 ## Offline presentation prototype
 
-The package also has an internal, in-memory presentation coordinator for
+The package also has an in-memory presentation coordinator for
 synthetic sessions. It clears previously displayed text on selection or
 folder changes, ignores superseded responses, and clears rows, selection
 and text on sign-out or when a read reports an expired session. A signed-out
-instance is retired. This is package-only, not wired to the app or any executor.
+instance is retired. In the existing Inbox's Mailbox menu, **Try read-only
+demo** opens a separate sheet using bundled synthetic Inbox and Sent payloads.
+Opening a row exercises the actual package read contract. **End demo session**
+clears the sheet; close and reopen it to start a new fixture session. The
+original offline mailbox and search are unchanged. No live executor is supplied.

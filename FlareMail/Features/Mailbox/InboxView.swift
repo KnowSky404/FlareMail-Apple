@@ -6,6 +6,7 @@ struct InboxView: View {
     @State private var folder: DemoFolder = .inbox
     @State private var query = ""
     @State private var reload = 0
+    @State private var showsReadDemo = false
 
     private struct LoadID: Equatable {
         let folder: DemoFolder
@@ -57,11 +58,14 @@ struct InboxView: View {
                                 Text(title(for: option)).tag(option)
                             }
                         }
+                        Divider()
+                        Button("Try read-only demo") { showsReadDemo = true }
                     } label: {
                         Label("Mailbox", systemImage: "tray.2")
                     }
                 }
             }
+            .sheet(isPresented: $showsReadDemo) { BundledReadDemoView() }
             .task(id: load) {
                 await mailbox.load(load.folder, query: load.query)
             }
@@ -108,5 +112,68 @@ private struct MessageRow: View {
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
+    }
+}
+
+
+private struct BundledReadDemoView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var session = try? OfflineReadPresentation.bundledDemo()
+    @State private var folder: ReadOnlyClient.Mailbox = .inbox
+
+    var body: some View {
+        NavigationStack {
+            List {
+                DemoNotice()
+                if let session {
+                    if case .signedOut = session.state {
+                        Text("Demo session ended")
+                    } else {
+                        Picker("Mailbox", selection: $folder) {
+                            Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
+                            Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
+                        }
+                        if let page = session.page, page.folder == folder {
+                            ForEach(Array(page.messages.enumerated()), id: \.element.id) { index, row in
+                                Button {
+                                    Task {
+                                        guard session.page?.folder == folder,
+                                              session.page?.messages[safe: index]?.id == row.id else { return }
+                                        await session.open(row: index)
+                                    }
+                                } label: {
+                                    Text(verbatim: row.subject)
+                                }
+                            }
+                            if let body = session.body {
+                                Text(verbatim: body).textSelection(.enabled)
+                            }
+                        }
+                        if case .loading = session.state {
+                            ProgressView("Loading messages")
+                        } else if case .failed = session.state {
+                            Text("Could not load messages")
+                        }
+                        Button("End demo session") { Task { await session.signOut() } }
+                    }
+                } else {
+                    Text("Could not load messages")
+                }
+            }
+            .navigationTitle("Read-only demo")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .task(id: folder) { [folder] in await session?.load(folder) }
+            .onDisappear {
+                if let session { Task { await session.signOut() } }
+            }
+        }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }
