@@ -291,3 +291,52 @@ private actor SlowFixture {
     #expect(unread.first?.isRead == false)
     #expect(mailbox.open(id: "garden-notes", in: .inbox, identity: .domain("demo.example"))?.isRead == true)
 }
+
+@Test @MainActor func allFolderSearchShowsOwnOriginAndRestoresSelectedFolderWhenCleared() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.sent, query: "example", searchScope: .allFolders)
+    guard case .searchHits(let hits) = mailbox.state else { Issue.record("Expected cross-folder matches"); return }
+    #expect(Set(hits.map(\.folder)) == Set(DemoFolder.allCases))
+    #expect(hits.first?.folder == .sent)
+    #expect(hits.first?.message.id == "sent-library-thanks")
+    #expect(mailbox.open(id: "garden-notes", in: .archive, searchScope: .allFolders) == nil)
+
+    await mailbox.load(.sent, query: "  \n", searchScope: .allFolders)
+    #expect(mailbox.searchScope == .currentFolder)
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Expected selected Sent"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+}
+
+@Test @MainActor func globalUnreadSearchRetainsFolderIdentityWhenMessageIDsMatch() async {
+    let mailbox = OfflineMailbox { folder in
+        [Message(id: "shared", senderName: "Synthetic",
+                 senderAddress: "sender@demo.example", recipientAddress: "reader@demo.example",
+                 subject: "Sample \(folder)", body: "Test mailbox.", receivedAt: Date(timeIntervalSince1970: 0),
+                 isRead: false)]
+    }
+    await mailbox.load(.sent, query: "sample", filter: .unread,
+                       identity: .domain("demo.example"), searchScope: .allFolders)
+    guard case .searchHits(let hits) = mailbox.state else { Issue.record("Expected unread results"); return }
+    #expect(hits.map(\.folder) == [.inbox, .archive])
+    #expect(hits[0].id != hits[1].id)
+    #expect(mailbox.open(id: "shared", in: .inbox, identity: .domain("demo.example")) == nil)
+    #expect(mailbox.open(id: "shared", in: .inbox, identity: .domain("demo.example"),
+                         searchScope: .allFolders)?.isRead == true)
+    guard case .searchHits(let updated) = mailbox.state else { Issue.record("Expected archive row"); return }
+    #expect(updated.map(\.folder) == [.archive])
+    #expect(updated.first?.message.isRead == false)
+}
+
+@Test @MainActor func supersededAllFolderSearchDoesNotReplaceNarrowedResults() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let older = Task { await mailbox.load(.sent, query: "example", searchScope: .allFolders) }
+    await fixture.waitForInbox()
+    await mailbox.load(.sent, query: "juniper", searchScope: .currentFolder)
+    await fixture.releaseInbox()
+    await older.value
+
+    #expect(mailbox.searchScope == .currentFolder)
+    guard case .messages(let hit) = mailbox.state else { Issue.record("Expected narrow results"); return }
+    #expect(hit.map(\.id) == ["sent-library-thanks"])
+}

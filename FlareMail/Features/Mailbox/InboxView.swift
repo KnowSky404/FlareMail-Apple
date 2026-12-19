@@ -8,6 +8,7 @@ struct InboxView: View {
     @State private var reload = 0
     @State private var filter: DemoReadFilter = .all
     @State private var identity: DemoIdentityScope = .all
+    @State private var searchScope: DemoSearchScope = .currentFolder
     @State private var reading: ReaderSelection?
 
     private struct ReaderSelection: Hashable {
@@ -23,18 +24,21 @@ struct InboxView: View {
         let query: String
         let filter: DemoReadFilter
         let identity: DemoIdentityScope
+        let searchScope: DemoSearchScope
         let reload: Int
     }
 
     var body: some View {
-        let load = LoadID(folder: folder, query: query, filter: filter.supported(in: folder),
-                          identity: identity, reload: reload)
+        let scope = searchScope.effective(for: query)
+        let load = LoadID(folder: folder, query: query, filter: scope.effectiveFilter(filter, in: folder),
+                          identity: identity, searchScope: scope, reload: reload)
         NavigationStack {
             List {
                 DemoNotice()
                     .listRowSeparator(.hidden, edges: .top)
                 switch mailbox.folder == load.folder && mailbox.query == load.query
                     && mailbox.filter == load.filter && mailbox.identity == load.identity
+                    && mailbox.searchScope == load.searchScope
                     ? mailbox.state : .loading {
                 case .loading:
                     ProgressView("Loading messages")
@@ -69,7 +73,11 @@ struct InboxView: View {
                         ContentUnavailableView {
                             Label("No matching messages", systemImage: "magnifyingglass")
                         } description: {
-                            Text("Search looks in this mailbox only.")
+                            if load.searchScope == .allFolders {
+                                Text("Search looked in all sample folders.")
+                            } else {
+                                Text("Search looks in this mailbox only.")
+                            }
                         } actions: {
                             Button("Clear search") { query = "" }
                         }
@@ -83,24 +91,11 @@ struct InboxView: View {
                     }
                 case .messages(let messages):
                     ForEach(messages) { message in
-                        Button {
-                            guard folder == load.folder, query == load.query, identity == load.identity,
-                                  filter.supported(in: folder) == load.filter,
-                                  let snapshot = mailbox.open(id: message.id, in: load.folder,
-                                                              identity: load.identity) else { return }
-                            reading = ReaderSelection(message: snapshot)
-                        } label: {
-                            HStack {
-                                MessageRow(message: message, showsRecipient: load.folder == .sent)
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .accessibilityHidden(true)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        row(message, source: load.folder, load: load)
+                    }
+                case .searchHits(let hits):
+                    ForEach(hits) { hit in
+                        row(hit.message, source: hit.folder, load: load)
                     }
                 }
             }
@@ -127,7 +122,11 @@ struct InboxView: View {
                                 }
                             }
                         }
-                        if folder != .sent {
+                        Picker("Search scope", selection: $searchScope) {
+                            Text("Current folder").tag(DemoSearchScope.currentFolder)
+                            Text("All sample folders").tag(DemoSearchScope.allFolders)
+                        }
+                        if folder != .sent || load.searchScope == .allFolders {
                             Picker("Read status", selection: $filter) {
                                 Text("All messages").tag(DemoReadFilter.all)
                                 Text("Unread").tag(DemoReadFilter.unread)
@@ -139,9 +138,40 @@ struct InboxView: View {
                 }
             }
             .task(id: load) {
-                await mailbox.load(load.folder, query: load.query, filter: load.filter, identity: load.identity)
+                await mailbox.load(load.folder, query: load.query, filter: load.filter,
+                                   identity: load.identity, searchScope: load.searchScope)
             }
         }
+    }
+
+    private func row(_ message: Message, source: DemoFolder, load: LoadID) -> some View {
+        Button {
+            let currentScope = searchScope.effective(for: query)
+            guard folder == load.folder, query == load.query, identity == load.identity,
+                  currentScope == load.searchScope,
+                  currentScope.effectiveFilter(filter, in: folder) == load.filter,
+                  let snapshot = mailbox.open(id: message.id, in: source, identity: load.identity,
+                                              searchScope: load.searchScope) else { return }
+            reading = ReaderSelection(message: snapshot)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    if load.searchScope == .allFolders {
+                        Text(title(for: source))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    MessageRow(message: message, showsRecipient: source == .sent)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func title(for folder: DemoFolder) -> LocalizedStringKey {

@@ -48,11 +48,35 @@ public enum DemoIdentityScope: Sendable, Hashable {
     }
 }
 
+public enum DemoSearchScope: Sendable {
+    case currentFolder, allFolders
+
+    public func effective(for query: String) -> Self {
+        query.allSatisfy(\.isWhitespace) ? .currentFolder : self
+    }
+
+    public func effectiveFilter(_ filter: DemoReadFilter, in folder: DemoFolder) -> DemoReadFilter {
+        self == .allFolders ? filter : filter.supported(in: folder)
+    }
+}
+
+public struct DemoSearchHit: Sendable, Identifiable {
+    public struct ID: Hashable, Sendable {
+        let folder: DemoFolder
+        let messageID: String
+    }
+
+    public let folder: DemoFolder
+    public let message: Message
+    public var id: ID { ID(folder: folder, messageID: message.id) }
+}
+
 @MainActor @Observable
 public final class OfflineMailbox {
     public enum State {
         case loading, empty, failed
         case messages([Message])
+        case searchHits([DemoSearchHit])
     }
 
     public typealias Loader = @Sendable (DemoFolder) async throws -> [Message]
@@ -61,6 +85,7 @@ public final class OfflineMailbox {
     public private(set) var query = ""
     public private(set) var filter: DemoReadFilter = .all
     public private(set) var identity: DemoIdentityScope = .all
+    public private(set) var searchScope: DemoSearchScope = .currentFolder
     private let loadMessages: Loader
     @ObservationIgnored private var requestNumber = 0
     @ObservationIgnored private var readInSession: Set<ReadIdentity> = []
@@ -76,58 +101,109 @@ public final class OfflineMailbox {
 
     public func load(
         _ folder: DemoFolder, query: String = "", filter: DemoReadFilter = .all,
-        identity: DemoIdentityScope = .all
+        identity: DemoIdentityScope = .all, searchScope: DemoSearchScope = .currentFolder
     ) async {
         guard !Task.isCancelled else { return }
         requestNumber += 1
         let current = requestNumber
         self.folder = folder
         self.query = query
-        let filter = filter.supported(in: folder)
+        let searchScope = searchScope.effective(for: query)
+        let filter = searchScope.effectiveFilter(filter, in: folder)
         self.filter = filter
         self.identity = identity
+        self.searchScope = searchScope
         state = .loading
+        let terms = query.split(whereSeparator: \.isWhitespace)
+        let folders: [DemoFolder] = searchScope == .allFolders
+            ? DemoFolder.allCases.filter { $0 != .sent || filter != .unread } : [folder]
         do {
-            let messages = try await loadMessages(folder)
-            guard !Task.isCancelled, current == requestNumber else { return }
-            let terms = query.split(whereSeparator: \.isWhitespace)
-            let scoped = messages.filter { identity.includes($0, in: folder) }
-            let projected = scoped.map { message in
-                readInSession.contains(.init(folder: folder, id: message.id))
-                    ? message.markingRead() : message
+            var hits: [DemoSearchHit] = []
+            for source in folders {
+                let messages = try await loadMessages(source)
+                guard !Task.isCancelled, current == requestNumber else { return }
+                hits += matching(messages, in: source, terms: terms, filter: filter, identity: identity)
+                    .map { DemoSearchHit(folder: source, message: $0) }
             }
-            let visible = filter == .unread ? projected.filter { !$0.isRead } : projected
-            let matches = terms.isEmpty ? visible : visible.filter { message in
-                let counterparts = folder == .sent
-                    ? [message.recipientAddress] : [message.senderName, message.senderAddress]
-                let fields = counterparts + [message.subject, message.preview]
-                return terms.allSatisfy { term in
-                    fields.contains { $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
-                }
+            if hits.isEmpty { state = .empty }
+            else if searchScope == .currentFolder {
+                state = .messages(Inbox(messages: hits.map(\.message)).messages)
+            } else {
+                state = .searchHits(hits.enumerated().sorted {
+                    if $0.element.message.receivedAt != $1.element.message.receivedAt {
+                        return $0.element.message.receivedAt > $1.element.message.receivedAt
+                    }
+                    return $0.offset < $1.offset
+                }.map(\.element))
             }
-            state = matches.isEmpty ? .empty : .messages(Inbox(messages: matches).messages)
         } catch {
             guard !Task.isCancelled, current == requestNumber else { return }
             state = .failed
         }
     }
 
+    private func matching(
+        _ messages: [Message], in folder: DemoFolder, terms: [Substring],
+        filter: DemoReadFilter, identity: DemoIdentityScope
+    ) -> [Message] {
+        messages.compactMap { message in
+            guard identity.includes(message, in: folder) else { return nil }
+            let visible = readInSession.contains(.init(folder: folder, id: message.id))
+                ? message.markingRead() : message
+            guard filter != .unread || !visible.isRead else { return nil }
+            let counterparts = folder == .sent
+                ? [message.recipientAddress] : [message.senderName, message.senderAddress]
+            let fields = counterparts + [message.subject, message.preview]
+            guard terms.allSatisfy({ term in
+                fields.contains {
+                    $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+                }
+            }) else { return nil }
+            return visible
+        }
+    }
 
     /// Returns a stable reader snapshot only for a currently visible offline
     /// row. Marking read never writes through to a mailbox or a fixture loader.
-    public func open(id: String, in expectedFolder: DemoFolder,
-                     identity expectedIdentity: DemoIdentityScope = .all) -> Message? {
-        guard folder == expectedFolder, identity == expectedIdentity,
-              case .messages(let messages) = state,
-              let message = messages.first(where: { $0.id == id }) else { return nil }
-        guard expectedFolder != .sent, !message.isRead else { return message }
+    public func open(
+        id: String, in expectedFolder: DemoFolder, identity expectedIdentity: DemoIdentityScope = .all,
+        searchScope expectedSearchScope: DemoSearchScope = .currentFolder
+    ) -> Message? {
+        guard identity == expectedIdentity, searchScope == expectedSearchScope else { return nil }
+        let row = ReadIdentity(folder: expectedFolder, id: id)
+        switch state {
+        case .messages(let messages):
+            guard folder == expectedFolder,
+                  let message = messages.first(where: { $0.id == id }) else { return nil }
+            let opened = openedMessage(message, row: row)
+            if opened.isRead != message.isRead {
+                let updated = filter == .unread
+                    ? messages.filter { $0.id != id }
+                    : messages.map { $0.id == id ? opened : $0 }
+                state = updated.isEmpty ? .empty : .messages(updated)
+            }
+            return opened
+        case .searchHits(let hits):
+            guard let index = hits.firstIndex(where: {
+                $0.folder == expectedFolder && $0.message.id == id
+            }) else { return nil }
+            let message = hits[index].message
+            let opened = openedMessage(message, row: row)
+            if opened.isRead != message.isRead {
+                var updated = hits
+                if filter == .unread { updated.remove(at: index) }
+                else { updated[index] = DemoSearchHit(folder: expectedFolder, message: opened) }
+                state = updated.isEmpty ? .empty : .searchHits(updated)
+            }
+            return opened
+        default:
+            return nil
+        }
+    }
 
-        readInSession.insert(.init(folder: expectedFolder, id: id))
-        let opened = message.markingRead()
-        let updated = filter == .unread
-            ? messages.filter { $0.id != id }
-            : messages.map { $0.id == id ? opened : $0 }
-        state = updated.isEmpty ? .empty : .messages(updated)
-        return opened
+    private func openedMessage(_ message: Message, row: ReadIdentity) -> Message {
+        guard row.folder != .sent, !message.isRead else { return message }
+        readInSession.insert(row)
+        return message.markingRead()
     }
 }
