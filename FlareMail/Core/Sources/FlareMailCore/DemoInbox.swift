@@ -33,7 +33,7 @@ extension Inbox {
             id: "studio-hours",
             senderName: "Northbank Studio",
             senderAddress: "hello@northbank.example",
-            recipientAddress: "reader@demo.example",
+            recipientAddress: "reader@studio.example",
             subject: "January studio hours",
             body: """
             The studio will open at 10 in the morning on Saturdays this month. The last hour is reserved for cleaning brushes and putting shared materials away.

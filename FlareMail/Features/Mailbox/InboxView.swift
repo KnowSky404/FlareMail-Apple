@@ -8,6 +8,7 @@ struct InboxView: View {
     @State private var reload = 0
     @State private var showsReadDemo = false
     @State private var filter: DemoReadFilter = .all
+    @State private var identity: DemoIdentityScope = .all
     @State private var reading: ReaderSelection?
 
     private struct ReaderSelection: Hashable {
@@ -22,27 +23,48 @@ struct InboxView: View {
         let folder: DemoFolder
         let query: String
         let filter: DemoReadFilter
+        let identity: DemoIdentityScope
         let reload: Int
     }
 
     var body: some View {
-        let load = LoadID(folder: folder, query: query, filter: filter.supported(in: folder), reload: reload)
+        let load = LoadID(folder: folder, query: query, filter: filter.supported(in: folder),
+                          identity: identity, reload: reload)
         NavigationStack {
             List {
                 DemoNotice()
                     .listRowSeparator(.hidden, edges: .top)
-                switch mailbox.folder == load.folder && mailbox.query == load.query && mailbox.filter == load.filter
+                switch mailbox.folder == load.folder && mailbox.query == load.query
+                    && mailbox.filter == load.filter && mailbox.identity == load.identity
                     ? mailbox.state : .loading {
                 case .loading:
                     ProgressView("Loading messages")
                 case .empty:
-                    if load.filter == .unread {
+                    if load.identity != .all {
+                        ContentUnavailableView {
+                            Label("No matching sample mail for this identity", systemImage: "at")
+                        } actions: {
+                            Button("Show all sample identities") { identity = .all }
+                                .buttonStyle(.borderless)
+                            if !query.allSatisfy(\.isWhitespace) {
+                                Button("Clear search") { query = "" }
+                                    .buttonStyle(.borderless)
+                            }
+                            if load.filter == .unread {
+                                Button("Show all messages") { filter = .all }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                    } else if load.filter == .unread {
                         ContentUnavailableView {
                             Label("No matching unread messages", systemImage: "envelope.open")
                         } actions: {
                             Button("Show all messages") { filter = .all }
+                                .buttonStyle(.borderless)
                             if !query.allSatisfy(\.isWhitespace) {
                                 Button("Clear search") { query = "" }
+                                    .buttonStyle(.borderless)
                             }
                         }
                         .listRowSeparator(.hidden)
@@ -68,7 +90,10 @@ struct InboxView: View {
                 case .messages(let messages):
                     ForEach(messages) { message in
                         Button {
-                            guard let snapshot = mailbox.open(id: message.id, in: load.folder) else { return }
+                            guard folder == load.folder, query == load.query, identity == load.identity,
+                                  filter.supported(in: folder) == load.filter,
+                                  let snapshot = mailbox.open(id: message.id, in: load.folder,
+                                                              identity: load.identity) else { return }
                             reading = ReaderSelection(message: snapshot)
                         } label: {
                             HStack {
@@ -99,6 +124,15 @@ struct InboxView: View {
                                 Text(title(for: option)).tag(option)
                             }
                         }
+                        Picker("Sample identity", selection: $identity) {
+                            ForEach(DemoIdentityScope.demoChoices, id: \.self) { scope in
+                                switch scope {
+                                case .all: Text("All sample identities").tag(scope)
+                                case .domain(let value), .address(let value):
+                                    Text(verbatim: value).tag(scope)
+                                }
+                            }
+                        }
                         if folder != .sent {
                             Picker("Read status", selection: $filter) {
                                 Text("All messages").tag(DemoReadFilter.all)
@@ -114,7 +148,7 @@ struct InboxView: View {
             }
             .sheet(isPresented: $showsReadDemo) { BundledReadDemoView() }
             .task(id: load) {
-                await mailbox.load(load.folder, query: load.query, filter: load.filter)
+                await mailbox.load(load.folder, query: load.query, filter: load.filter, identity: load.identity)
             }
         }
     }

@@ -23,6 +23,31 @@ public enum DemoReadFilter: Sendable {
     }
 }
 
+/// The demo knows its own synthetic delivery identity; this is not a MIME
+/// recipient inference or authorization rule for real messages.
+public enum DemoIdentityScope: Sendable, Hashable {
+    case all
+    case domain(String)
+    case address(String)
+
+    public static let demoChoices: [Self] = [
+        .all, .domain("demo.example"), .domain("studio.example"),
+        .address("reader@demo.example"), .address("reader@studio.example")
+    ]
+
+    fileprivate func includes(_ message: Message, in folder: DemoFolder) -> Bool {
+        let identity = (folder == .sent ? message.senderAddress : message.recipientAddress).lowercased()
+        switch self {
+        case .all: return true
+        case .address(let address): return identity == address.lowercased()
+        case .domain(let domain):
+            let parts = identity.split(separator: "@", omittingEmptySubsequences: false)
+            return parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
+                && parts[1] == domain.lowercased()
+        }
+    }
+}
+
 @MainActor @Observable
 public final class OfflineMailbox {
     public enum State {
@@ -35,6 +60,7 @@ public final class OfflineMailbox {
     public private(set) var folder: DemoFolder?
     public private(set) var query = ""
     public private(set) var filter: DemoReadFilter = .all
+    public private(set) var identity: DemoIdentityScope = .all
     private let loadMessages: Loader
     @ObservationIgnored private var requestNumber = 0
     @ObservationIgnored private var readInSession: Set<ReadIdentity> = []
@@ -48,7 +74,10 @@ public final class OfflineMailbox {
         self.loadMessages = loader
     }
 
-    public func load(_ folder: DemoFolder, query: String = "", filter: DemoReadFilter = .all) async {
+    public func load(
+        _ folder: DemoFolder, query: String = "", filter: DemoReadFilter = .all,
+        identity: DemoIdentityScope = .all
+    ) async {
         guard !Task.isCancelled else { return }
         requestNumber += 1
         let current = requestNumber
@@ -56,12 +85,14 @@ public final class OfflineMailbox {
         self.query = query
         let filter = filter.supported(in: folder)
         self.filter = filter
+        self.identity = identity
         state = .loading
         do {
             let messages = try await loadMessages(folder)
             guard !Task.isCancelled, current == requestNumber else { return }
             let terms = query.split(whereSeparator: \.isWhitespace)
-            let projected = messages.map { message in
+            let scoped = messages.filter { identity.includes($0, in: folder) }
+            let projected = scoped.map { message in
                 readInSession.contains(.init(folder: folder, id: message.id))
                     ? message.markingRead() : message
             }
@@ -84,8 +115,10 @@ public final class OfflineMailbox {
 
     /// Returns a stable reader snapshot only for a currently visible offline
     /// row. Marking read never writes through to a mailbox or a fixture loader.
-    public func open(id: String, in expectedFolder: DemoFolder) -> Message? {
-        guard folder == expectedFolder, case .messages(let messages) = state,
+    public func open(id: String, in expectedFolder: DemoFolder,
+                     identity expectedIdentity: DemoIdentityScope = .all) -> Message? {
+        guard folder == expectedFolder, identity == expectedIdentity,
+              case .messages(let messages) = state,
               let message = messages.first(where: { $0.id == id }) else { return nil }
         guard expectedFolder != .sent, !message.isRead else { return message }
 
