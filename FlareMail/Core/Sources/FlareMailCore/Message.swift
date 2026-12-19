@@ -30,6 +30,13 @@ public struct Message: Identifiable, Sendable {
         self.isRead = isRead
     }
 
+    func markingRead() -> Message {
+        guard !isRead else { return self }
+        return Message(id: id, senderName: senderName, senderAddress: senderAddress,
+                       recipientAddress: recipientAddress, subject: subject, body: body,
+                       receivedAt: receivedAt, isRead: true)
+    }
+
     public var preview: String {
         String(body.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(160))
     }

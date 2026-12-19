@@ -198,3 +198,53 @@ private actor SlowFixture {
     guard case .messages(let results) = mailbox.state else { Issue.record("Expected newest filter"); return }
     #expect(results.map(\.id) == ["garden-notes"])
 }
+
+@Test @MainActor func openingAnUnreadFixturePreservesReaderSnapshotAndOnlyChangesThisSession() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox, filter: .unread)
+    let opened = mailbox.open(id: "garden-notes", in: .inbox)
+    #expect(opened?.isRead == true)
+    #expect(opened?.body.contains("greenhouse") == true)
+    guard case .empty = mailbox.state else { Issue.record("Opened row must leave Unread"); return }
+
+    await mailbox.load(.inbox, query: "garden")
+    guard case .messages(let visible) = mailbox.state else { Issue.record("Expected read row"); return }
+    #expect(visible.first?.id == opened?.id)
+    #expect(visible.first?.isRead == true)
+
+    let fresh = OfflineMailbox()
+    await fresh.load(.inbox, filter: .unread)
+    guard case .messages(let freshUnread) = fresh.state else { Issue.record("Expected untouched fixtures"); return }
+    #expect(freshUnread.map(\.id) == ["garden-notes"])
+    #expect(freshUnread.first?.isRead == false)
+}
+
+@Test @MainActor func staleSelectionCannotMarkEquivalentIDInAnotherFolder() async {
+    let fixture = Message(
+        id: "reused", senderName: "Sample", senderAddress: "sender@demo.example",
+        recipientAddress: "reader@demo.example", subject: "Fixture", body: "Synthetic text",
+        receivedAt: Date(timeIntervalSince1970: 0), isRead: false
+    )
+    let mailbox = OfflineMailbox { _ in [fixture] }
+    await mailbox.load(.inbox, filter: .unread)
+    await mailbox.load(.archive, filter: .unread)
+    #expect(mailbox.open(id: "reused", in: .inbox) == nil)
+    #expect(mailbox.open(id: "reused", in: .archive)?.isRead == true)
+    await mailbox.load(.inbox, filter: .unread)
+    guard case .messages(let inbox) = mailbox.state else { Issue.record("Expected untouched Inbox"); return }
+    #expect(inbox.first?.isRead == false)
+}
+
+@Test @MainActor func delayedReloadRetainsTheReadProjection() async {
+    let fixture = SlowFixture()
+    let mailbox = OfflineMailbox { await fixture.load($0) }
+    let earlier = Task { await mailbox.load(.inbox, filter: .unread) }
+    await fixture.waitForInbox()
+    await mailbox.load(.inbox, filter: .unread)
+    #expect(mailbox.open(id: "garden-notes", in: .inbox)?.isRead == true)
+    await fixture.releaseInbox()
+    await earlier.value
+    guard case .empty = mailbox.state else { Issue.record("Old unread result must not restore its row"); return }
+    await mailbox.load(.inbox, filter: .unread)
+    guard case .empty = mailbox.state else { Issue.record("Later reload must project current read status"); return }
+}

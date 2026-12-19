@@ -7,6 +7,15 @@ struct InboxView: View {
     @State private var query = ""
     @State private var reload = 0
     @State private var filter: DemoReadFilter = .all
+    @State private var reading: ReaderSelection?
+
+    private struct ReaderSelection: Hashable {
+        let id = UUID()
+        let message: Message
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    }
 
     private struct LoadID: Equatable {
         let folder: DemoFolder
@@ -57,15 +66,28 @@ struct InboxView: View {
                     }
                 case .messages(let messages):
                     ForEach(messages) { message in
-                        NavigationLink {
-                            MessageDetailView(message: message)
+                        Button {
+                            guard let snapshot = mailbox.open(id: message.id, in: load.folder) else { return }
+                            reading = ReaderSelection(message: snapshot)
                         } label: {
-                            MessageRow(message: message, showsRecipient: folder == .sent)
+                            HStack {
+                                MessageRow(message: message, showsRecipient: load.folder == .sent)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
             .listStyle(.plain)
+            .navigationDestination(item: $reading) { selection in
+                MessageDetailView(message: selection.message)
+            }
             .navigationTitle(title(for: folder))
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search messages")
             .toolbar {
