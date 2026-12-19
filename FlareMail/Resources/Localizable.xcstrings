@@ -96,6 +96,11 @@
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已搜索全部示例文件夹。" } }
       }
     },
+    "Related sample messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关联示例邮件" } }
+      }
+    },
     "Retry" : {
       "localizations" : {
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重试" } }

@@ -13,7 +13,8 @@ extension Inbox {
 
             We’ll keep it on the hold shelf through Sunday. Bring your library card when you stop by.
             """,
-            receivedAt: Date(timeIntervalSince1970: 1_767_261_600)
+            receivedAt: Date(timeIntervalSince1970: 1_767_261_600),
+            threadID: "sample-library-hold"
         ),
         Message(
             id: "garden-notes",
@@ -49,7 +50,8 @@ extension Inbox {
             senderAddress: "reader@demo.example", recipientAddress: "desk@juniper.example",
             subject: "Thanks for holding the book",
             body: "Thanks for setting the book aside. I will stop by before Sunday.",
-            receivedAt: Date(timeIntervalSince1970: 1_767_446_400)
+            receivedAt: Date(timeIntervalSince1970: 1_767_446_400),
+            threadID: "sample-library-hold"
         )
     ])
 }

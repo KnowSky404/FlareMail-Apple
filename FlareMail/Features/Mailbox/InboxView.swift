@@ -14,6 +14,7 @@ struct InboxView: View {
     private struct ReaderSelection: Hashable {
         let id = UUID()
         let message: Message
+        let related: [DemoSearchHit]
 
         static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -101,7 +102,7 @@ struct InboxView: View {
             }
             .listStyle(.plain)
             .navigationDestination(item: $reading) { selection in
-                MessageDetailView(message: selection.message)
+                MessageDetailView(message: selection.message, related: selection.related)
             }
             .navigationTitle(title(for: folder))
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search messages")
@@ -152,7 +153,8 @@ struct InboxView: View {
                   currentScope.effectiveFilter(filter, in: folder) == load.filter,
                   let snapshot = mailbox.open(id: message.id, in: source, identity: load.identity,
                                               searchScope: load.searchScope) else { return }
-            reading = ReaderSelection(message: snapshot)
+            let related = DemoConversation.related(to: snapshot, in: source, identity: load.identity)
+            reading = ReaderSelection(message: snapshot, related: related)
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {

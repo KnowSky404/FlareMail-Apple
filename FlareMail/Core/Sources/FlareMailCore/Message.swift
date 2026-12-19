@@ -9,6 +9,7 @@ public struct Message: Identifiable, Sendable {
     public let body: String
     public let receivedAt: Date
     public let isRead: Bool
+    public let threadID: String?
 
     public init(
         id: String,
@@ -18,7 +19,8 @@ public struct Message: Identifiable, Sendable {
         subject: String,
         body: String,
         receivedAt: Date,
-        isRead: Bool = true
+        isRead: Bool = true,
+        threadID: String? = nil
     ) {
         self.id = id
         self.senderName = senderName
@@ -28,13 +30,14 @@ public struct Message: Identifiable, Sendable {
         self.body = body
         self.receivedAt = receivedAt
         self.isRead = isRead
+        self.threadID = threadID
     }
 
     func markingRead() -> Message {
         guard !isRead else { return self }
         return Message(id: id, senderName: senderName, senderAddress: senderAddress,
                        recipientAddress: recipientAddress, subject: subject, body: body,
-                       receivedAt: receivedAt, isRead: true)
+                       receivedAt: receivedAt, isRead: true, threadID: threadID)
     }
 
     public var preview: String {
