@@ -41,7 +41,7 @@ struct InboxView: View {
                         NavigationLink {
                             MessageDetailView(message: message)
                         } label: {
-                            MessageRow(message: message)
+                            MessageRow(message: message, showsRecipient: folder == .sent)
                         }
                     }
                 }
@@ -81,6 +81,7 @@ struct InboxView: View {
 private struct MessageRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let message: Message
+    let showsRecipient: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -89,7 +90,7 @@ private struct MessageRow: View {
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
 
             senderLayout {
-                Text(verbatim: message.senderName)
+                Text(verbatim: showsRecipient ? message.recipientAddress : message.senderName)
                     .font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
 

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import FlareMailCore
 
-@Test @MainActor func demoSwitchesBetweenDistinctFoldersAndEmptySent() async {
+@Test @MainActor func demoSwitchesBetweenDistinctFoldersIncludingSent() async {
     let mailbox = OfflineMailbox()
     await mailbox.load(.inbox)
     guard case .messages(let inbox) = mailbox.state else { Issue.record("Inbox is expected"); return }
@@ -10,7 +10,12 @@ import FlareMailCore
     guard case .messages(let archive) = mailbox.state else { Issue.record("Archive is expected"); return }
     #expect(Set(inbox.map(\.id)).isDisjoint(with: Set(archive.map(\.id))))
     await mailbox.load(.sent)
-    guard case .empty = mailbox.state else { Issue.record("Sent is empty in this fixture"); return }
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Sent is expected"); return }
+    let prior = Set((inbox + archive).map(\.id))
+    #expect(prior.isDisjoint(with: Set(sent.map(\.id))))
+    #expect(sent.first?.senderAddress == "reader@demo.example")
+    #expect(sent.first?.recipientAddress == "desk@juniper.example")
+    #expect(sent.first?.body.contains("Sunday") == true)
 }
 
 @Test @MainActor func searchMatchesPlainTextTermsInTheSelectedFolder() async {
@@ -134,5 +139,17 @@ private actor SlowFixture {
     await mailbox.load(.sent)
     await fixture.releaseInbox()
     await earlier.value
-    guard case .empty = mailbox.state else { Issue.record("The late inbox must not replace Sent"); return }
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Expected Sent"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    #expect(mailbox.folder == .sent)
+}
+
+
+@Test @MainActor func sentSearchMatchesRecipientAndDoesNotMatchTheLocalSender() async {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.sent, query: "juniper book")
+    guard case .messages(let sent) = mailbox.state else { Issue.record("Expected recipient match"); return }
+    #expect(sent.map(\.id) == ["sent-library-thanks"])
+    await mailbox.load(.sent, query: "reader@demo.example")
+    guard case .empty = mailbox.state else { Issue.record("Local sender must not be a Sent counterpart"); return }
 }

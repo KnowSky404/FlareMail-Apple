@@ -10,7 +10,7 @@ public enum DemoFolder: String, Sendable, CaseIterable, Identifiable {
         switch folder {
         case .inbox: Array(Inbox.demo.messages.dropLast())
         case .archive: Array(Inbox.demo.messages.suffix(1))
-        case .sent: []
+        case .sent: Inbox.sentDemo.messages
         }
     }
 }
@@ -45,7 +45,9 @@ public final class OfflineMailbox {
             guard !Task.isCancelled, current == requestNumber else { return }
             let terms = query.split(whereSeparator: \.isWhitespace)
             let matches = terms.isEmpty ? messages : messages.filter { message in
-                let fields = [message.senderName, message.senderAddress, message.subject, message.preview]
+                let counterparts = folder == .sent
+                    ? [message.recipientAddress] : [message.senderName, message.senderAddress]
+                let fields = counterparts + [message.subject, message.preview]
                 return terms.allSatisfy { term in
                     fields.contains { $0.range(of: term, options: .caseInsensitive) != nil }
                 }
