@@ -45,11 +45,14 @@ struct InboxView: View {
                             Label("No matching sample mail for this identity", systemImage: "at")
                         } actions: {
                             Button("Show all sample identities") { identity = .all }
+                                .buttonStyle(.borderless)
                             if !query.allSatisfy(\.isWhitespace) {
                                 Button("Clear search") { query = "" }
+                                    .buttonStyle(.borderless)
                             }
                             if load.filter == .unread {
                                 Button("Show all messages") { filter = .all }
+                                    .buttonStyle(.borderless)
                             }
                         }
                         .listRowSeparator(.hidden)
@@ -58,8 +61,10 @@ struct InboxView: View {
                             Label("No matching unread messages", systemImage: "envelope.open")
                         } actions: {
                             Button("Show all messages") { filter = .all }
+                                .buttonStyle(.borderless)
                             if !query.allSatisfy(\.isWhitespace) {
                                 Button("Clear search") { query = "" }
+                                    .buttonStyle(.borderless)
                             }
                         }
                         .listRowSeparator(.hidden)
