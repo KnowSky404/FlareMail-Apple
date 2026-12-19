@@ -28,6 +28,7 @@ Safe HTML and attachment reading can be developed alongside the reply work, but 
 ## Product and test gates
 
 - Product readiness is an end-to-end workflow, not a feature count: **connect → find → read → reply → confirm the result in Web**. Do not label any phase complete on mock results alone when its acceptance includes a real session.
+- The [native read authorization proposal](NATIVE_READ_AUTH_PROPOSAL.md) records the upstream decision and acceptance gates.
 - Web's current workspace routes depend on its existing session, and MCP is a separate read-only integration. Do not reuse a browser cookie, embed Cloudflare/Resend secrets, or broaden the MCP token. A native Cloudflare Access flow is a contract to validate, not an existing capability inferred from those routes.
 - Keep verification levels separate: package fixtures, simulator/UI interactions, isolated integration, physical-device acceptance. Before the first live test, cover expired/revoked session, wrong Owner/instance, and logout cleanup; do not log mail bodies or secrets.
 - Prefer native iPhone interactions, not a dashboard port: compact list/search and reader, explicit sending identity, system document picker/share sheet only where appropriate. Keep admin controls out of the daily mailbox path. Validate full Dynamic Type and accessibility on the shipping path.
