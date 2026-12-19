@@ -107,6 +107,27 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                switch identity {
+                case .all:
+                    EmptyView()
+                case .domain(let value), .address(let value):
+                    Label {
+                        Text(verbatim: value)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                    .font(.subheadline)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Sample identity")
+                    .accessibilityValue(Text(verbatim: value))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
+            }
             .navigationDestination(item: $reading) { selection in
                 MessageDetailView(message: selection.message, related: selection.related)
             }
