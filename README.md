@@ -38,6 +38,8 @@ Run the offline Swift Testing suite with a Swift 6 toolchain:
 swift test --package-path FlareMail/Core
 ```
 
+Choose **Mailbox → Try read-only demo** to open the bundled sample Inbox and Sent messages through the same read-only contract, without an account or network.
+
 The local Swift suite covers message data, mailbox state and [offline session checks and synthetic inbound and sent responses](docs/READ_ONLY_CONTRACT.md). Xcode 27.2 built both unsigned simulator configurations, and the offline inbox launched on an iPhone Air simulator running iOS 27.2. Automated UI and physical-device checks remain pending.
 
 See [Development](docs/DEVELOPMENT.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), [Design](DESIGN.md) and [Contribution guidelines](CONTRIBUTING.md). Native builds require macOS and Xcode; Linux development alone cannot validate Apple SDK code.
