@@ -35,8 +35,12 @@ public enum DemoIdentityScope: Sendable, Hashable {
         .address("reader@demo.example"), .address("reader@studio.example")
     ]
 
+    fileprivate static func address(of message: Message, in folder: DemoFolder) -> String {
+        (folder == .sent ? message.senderAddress : message.recipientAddress).lowercased()
+    }
+
     fileprivate func includes(_ message: Message, in folder: DemoFolder) -> Bool {
-        let identity = (folder == .sent ? message.senderAddress : message.recipientAddress).lowercased()
+        let identity = Self.address(of: message, in: folder)
         switch self {
         case .all: return true
         case .address(let address): return identity == address.lowercased()
@@ -69,6 +73,43 @@ public struct DemoSearchHit: Sendable, Identifiable {
     public let folder: DemoFolder
     public let message: Message
     public var id: ID { ID(folder: folder, messageID: message.id) }
+}
+
+/// A preview of related bundled messages, not an RFC threading algorithm or
+/// a lookup in any account. Thread and sample mailbox identity must both match.
+public enum DemoConversation {
+    public static func related(
+        to message: Message, in folder: DemoFolder, identity: DemoIdentityScope
+    ) -> [DemoSearchHit] {
+        let bundled = DemoFolder.allCases.flatMap { source in
+            DemoFolder.sampleMessages(in: source).map { DemoSearchHit(folder: source, message: $0) }
+        }
+        return related(to: message, in: folder, identity: identity, candidates: bundled)
+    }
+
+    static func related(
+        to message: Message, in folder: DemoFolder,
+        identity: DemoIdentityScope, candidates: [DemoSearchHit]
+    ) -> [DemoSearchHit] {
+        guard let thread = message.threadID, !thread.isEmpty,
+              identity.includes(message, in: folder) else { return [] }
+        let address = DemoIdentityScope.address(of: message, in: folder)
+        guard candidates.contains(where: {
+            $0.folder == folder && $0.message.id == message.id && $0.message.threadID == thread
+                && DemoIdentityScope.address(of: $0.message, in: folder) == address
+        }) else { return [] }
+        return candidates.enumerated().filter { entry in
+            let hit = entry.element
+            return (hit.folder != folder || hit.message.id != message.id)
+                && hit.message.threadID == thread && identity.includes(hit.message, in: hit.folder)
+                && DemoIdentityScope.address(of: hit.message, in: hit.folder) == address
+        }.sorted {
+            if $0.element.message.receivedAt != $1.element.message.receivedAt {
+                return $0.element.message.receivedAt < $1.element.message.receivedAt
+            }
+            return $0.offset < $1.offset
+        }.map(\.element)
+    }
 }
 
 @MainActor @Observable
