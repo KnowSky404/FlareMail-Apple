@@ -27,8 +27,14 @@ struct InboxView: View {
                         ContentUnavailableView("No sample messages", systemImage: "tray")
                             .listRowSeparator(.hidden)
                     } else {
-                        ContentUnavailableView("No matching messages", systemImage: "magnifyingglass")
-                            .listRowSeparator(.hidden)
+                        ContentUnavailableView {
+                            Label("No matching messages", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("Search looks in this mailbox only.")
+                        } actions: {
+                            Button("Clear search") { query = "" }
+                        }
+                        .listRowSeparator(.hidden)
                     }
                 case .failed:
                     ContentUnavailableView {

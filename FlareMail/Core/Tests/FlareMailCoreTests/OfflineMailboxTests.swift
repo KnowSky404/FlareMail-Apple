@@ -153,3 +153,17 @@ private actor SlowFixture {
     await mailbox.load(.sent, query: "reader@demo.example")
     guard case .empty = mailbox.state else { Issue.record("Local sender must not be a Sent counterpart"); return }
 }
+
+@Test @MainActor func offlineSearchToleratesAccentsAndFullWidthLatinTextOnlyWithinScope() async {
+    let accented = Message(
+        id: "accented", senderName: "Renée", senderAddress: "renee@demo.example",
+        recipientAddress: "reader@demo.example", subject: "Café ABC",
+        body: "A synthetic sample.", receivedAt: Date(timeIntervalSince1970: 0)
+    )
+    let mailbox = OfflineMailbox { folder in folder == .archive ? [accented] : [] }
+    await mailbox.load(.archive, query: "RENEE cafe ＡＢＣ")
+    guard case .messages(let results) = mailbox.state else { Issue.record("Expected tolerant match"); return }
+    #expect(results.map(\.id) == ["accented"])
+    await mailbox.load(.inbox, query: "RENEE cafe ＡＢＣ")
+    guard case .empty = mailbox.state else { Issue.record("Search must remain folder-scoped"); return }
+}

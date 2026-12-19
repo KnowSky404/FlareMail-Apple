@@ -49,7 +49,7 @@ public final class OfflineMailbox {
                     ? [message.recipientAddress] : [message.senderName, message.senderAddress]
                 let fields = counterparts + [message.subject, message.preview]
                 return terms.allSatisfy { term in
-                    fields.contains { $0.range(of: term, options: .caseInsensitive) != nil }
+                    fields.contains { $0.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
                 }
             }
             state = matches.isEmpty ? .empty : .messages(Inbox(messages: matches).messages)
