@@ -70,9 +70,18 @@ public actor ReadOnlyClient {
     private let ownerID: String
     private var session: Session
     private let get: AuthorizedGET
+    private let now: @Sendable () -> Date
 
     public init(
         origin: URL, ownerID: String, session: Session, authorizedGET: @escaping AuthorizedGET
+    ) throws(Failure) {
+        try self.init(origin: origin, ownerID: ownerID, session: session,
+                      now: { Date() }, authorizedGET: authorizedGET)
+    }
+
+    init(
+        origin: URL, ownerID: String, session: Session,
+        now: @escaping @Sendable () -> Date, authorizedGET: @escaping AuthorizedGET
     ) throws(Failure) {
         guard let parsed = URLComponents(url: origin, resolvingAgainstBaseURL: false),
               parsed.scheme?.lowercased() == "https", let host = parsed.host, !host.isEmpty,
@@ -84,6 +93,7 @@ public actor ReadOnlyClient {
         self.ownerID = ownerID
         self.session = session
         self.get = authorizedGET
+        self.now = now
     }
 
     /// A new authorization requires a new client, even for the same Owner.
@@ -100,7 +110,7 @@ public actor ReadOnlyClient {
         case let .authorized(instance, owner, capabilities, expiresAt):
             guard instance == origin.url, owner == ownerID,
                   !owner.allSatisfy(\.isWhitespace) else { throw Failure.authorizationDenied }
-            guard expiresAt > Date() else { throw Failure.authorizationRequired }
+            guard expiresAt > now() else { throw Failure.authorizationRequired }
             guard capabilities.contains(capability) else { throw Failure.unsupported }
         }
     }

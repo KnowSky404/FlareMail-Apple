@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import FlareMailCore
+@testable import FlareMailCore
 
 private let origin = URL(string: "https://mail.demo.example")!
 private let owner = "owner-1"
@@ -214,4 +214,41 @@ private let body = response(#"{"ok":true,"data":{"body":"<p>literal</p>","html":
     await api.invalidate()
     release.continuation.finish()
     await #expect(throws: Failure.authorizationRequired) { try await request.value }
+}
+
+// Every access to the mutable fixture time is guarded by this lock.
+private final class FixtureClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: Date
+
+    init(_ time: Date) { self.time = time }
+    func read() -> Date { lock.withLock { time } }
+    func set(_ time: Date) { lock.withLock { self.time = time } }
+}
+
+@Test(arguments: [false, true])
+func inFlightTransportCannotOutliveTheSessionExpiry(transportFails: Bool) async throws {
+    let start = Date(timeIntervalSince1970: 1_000)
+    let deadline = start.addingTimeInterval(1)
+    let clock = FixtureClock(start)
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    let api = try ReadOnlyClient(
+        origin: origin, ownerID: owner, session: authorized(expiresAt: deadline),
+        now: { clock.read() }
+    ) { _ in
+        entered.continuation.yield()
+        for await _ in release.stream { break }
+        if transportFails { throw URLError(.timedOut) }
+        return page(.inbox, id: "email:i", source: "inbound")
+    }
+
+    let request = Task { try await api.mailbox(.inbox) }
+    for await _ in entered.stream { break }
+    clock.set(deadline)
+    release.continuation.finish()
+
+    // An otherwise valid payload or retryable transport error cannot mask expiry.
+    await #expect(throws: Failure.authorizationRequired) { try await request.value }
+    await #expect(throws: Failure.authorizationRequired) { try await api.mailbox(.inbox) }
 }
