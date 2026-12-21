@@ -252,3 +252,41 @@ func inFlightTransportCannotOutliveTheSessionExpiry(transportFails: Bool) async 
     await #expect(throws: Failure.authorizationRequired) { try await request.value }
     await #expect(throws: Failure.authorizationRequired) { try await api.mailbox(.inbox) }
 }
+
+@Test func syntheticReadLifecycleRequiresFreshScopedRowsAfterSignOut() async throws {
+    let signedOut = try client(.signedOut) { _ in
+        Issue.record("Signed-out reads must not reach the fixture")
+        return detail
+    }
+    await #expect(throws: Failure.authorizationRequired) { try await signedOut.mailbox(.inbox) }
+
+    let first = try client { url in
+        switch url.path {
+        case "/api/workspace/mailbox": return page(.inbox, id: "email:m-1", source: "inbound")
+        case "/api/workspace/messages/email:m-1/detail": return detail
+        default:
+            Issue.record("Unexpected fixture path")
+            return .init(status: 404, data: Data())
+        }
+    }
+    let oldRow = try #require(try await first.mailbox(.inbox).messages.first)
+    #expect(try await first.inboundDetail(for: oldRow).body == "Inbound")
+    await first.invalidate()
+    await #expect(throws: Failure.authorizationRequired) { try await first.mailbox(.inbox) }
+    await #expect(throws: Failure.authorizationRequired) { try await first.inboundDetail(for: oldRow) }
+
+    // Even the same owner must get a newly scoped row from a new session.
+    let second = try client { url in
+        switch url.path {
+        case "/api/workspace/mailbox": return page(.inbox, id: "email:m-1", source: "inbound")
+        case "/api/workspace/messages/email:m-1/detail":
+            return response(#"{"ok":true,"data":{"detail":{"body":"Fresh","envelopeRecipient":"alias@demo.example","hasHtml":false}}}"#)
+        default:
+            Issue.record("Unexpected fixture path")
+            return .init(status: 404, data: Data())
+        }
+    }
+    await #expect(throws: Failure.authorizationDenied) { try await second.inboundDetail(for: oldRow) }
+    let freshRow = try #require(try await second.mailbox(.inbox).messages.first)
+    #expect(try await second.inboundDetail(for: freshRow).body == "Fresh")
+}
