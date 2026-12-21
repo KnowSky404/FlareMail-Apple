@@ -176,7 +176,8 @@ struct InboxView: View {
     }
 
     private func row(_ message: Message, source: DemoFolder, load: LoadID) -> some View {
-        Button {
+        let starred = mailbox.isStarred(id: message.id, in: source)
+        return Button {
             let currentScope = searchScope.effective(for: query)
             guard folder == load.folder, query == load.query, identity == load.identity,
                   currentScope == load.searchScope,
@@ -196,6 +197,11 @@ struct InboxView: View {
                     MessageRow(message: message, showsRecipient: source == .sent)
                 }
                 Spacer(minLength: 8)
+                if starred {
+                    Image(systemName: "star.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Starred sample message")
+                }
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -204,6 +210,24 @@ struct InboxView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                let scope = searchScope.effective(for: query)
+                guard folder == load.folder, query == load.query, identity == load.identity,
+                      scope == load.searchScope, scope.effectiveFilter(filter, in: folder) == load.filter,
+                      mailbox.folder == load.folder, mailbox.query == load.query,
+                      mailbox.identity == load.identity, mailbox.searchScope == load.searchScope,
+                      mailbox.filter == load.filter else { return }
+                mailbox.setStarred(!starred, id: message.id, in: source)
+            } label: {
+                Label {
+                    if starred { Text("Unstar sample message") }
+                    else { Text("Star sample message") }
+                } icon: {
+                    Image(systemName: starred ? "star.slash" : "star")
+                }
+            }
+        }
     }
 
     private func title(for folder: DemoFolder) -> LocalizedStringKey {
