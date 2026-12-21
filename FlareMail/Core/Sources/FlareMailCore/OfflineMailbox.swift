@@ -131,6 +131,8 @@ public final class OfflineMailbox {
     @ObservationIgnored private var requestNumber = 0
     @ObservationIgnored private var readInSession: Set<ReadIdentity> = []
 
+    private var starredInSession: Set<ReadIdentity> = []
+
     private struct ReadIdentity: Hashable {
         let folder: DemoFolder
         let id: String
@@ -240,6 +242,29 @@ public final class OfflineMailbox {
         default:
             return nil
         }
+    }
+
+    public func isStarred(id: String, in folder: DemoFolder) -> Bool {
+        starredInSession.contains(.init(folder: folder, id: id))
+    }
+
+    /// Marks a visible sample row only; no persistence or provider writes.
+    @discardableResult
+    public func setStarred(_ starred: Bool, id: String, in source: DemoFolder) -> Bool {
+        let visible: Bool
+        switch state {
+        case .messages(let messages):
+            visible = folder == source && messages.contains { $0.id == id }
+        case .searchHits(let hits):
+            visible = hits.contains { $0.folder == source && $0.message.id == id }
+        default:
+            visible = false
+        }
+        guard visible else { return false }
+        let row = ReadIdentity(folder: source, id: id)
+        if starred { starredInSession.insert(row) }
+        else { starredInSession.remove(row) }
+        return true
     }
 
     private func openedMessage(_ message: Message, row: ReadIdentity) -> Message {

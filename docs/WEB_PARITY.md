@@ -9,6 +9,7 @@ Baseline: [FlareMail Web c655e89](https://github.com/KnowSky404/FlareMail/tree/c
 ## Current implementation
 
 - Offline sample inbox, archive and sent views, plain-text reader, loading, empty and retry states. Sent rows show and search the synthetic recipient rather than the local sender. Inbox and Archive support an Unread filter. Opening a synthetic row marks it read for the current app session and keeps its reader open even when the row leaves Unread. No changes persist or touch a mailbox. The sample identity selector combines exact domain/address scope with folder, search and unread state, using inward delivery identity and outward sending identity rather than the counterpart. The plain-text reader can expand explicitly linked bundled messages from its sample identity, without guessing conversation membership from subject text.
+- A sample row can be starred or unstarred in its context menu; the mark follows the row across compatible in-session searches only. This demonstrates the UI interaction, not the Web starred section, durable state, or live flag mutation.
 - The [offline read contract](READ_ONLY_CONTRACT.md) gates fixture mailbox, inbound detail and sent body reads by session and capability. Exact payloads were checked against local Web `9e0dbaa`. Revalidate them against the target revision before live integration.
 - No live authentication, mailbox traffic, mail write, or physical-device acceptance. The offline search increment is separate from live Web search.
 

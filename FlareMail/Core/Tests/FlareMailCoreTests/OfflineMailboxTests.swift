@@ -340,3 +340,24 @@ private actor SlowFixture {
     guard case .messages(let hit) = mailbox.state else { Issue.record("Expected narrow results"); return }
     #expect(hit.map(\.id) == ["sent-library-thanks"])
 }
+
+@Test @MainActor func demoStarsOnlyVisibleSampleRowsAndRetainsTheMarkForThisSession() async throws {
+    let mailbox = OfflineMailbox()
+    await mailbox.load(.inbox)
+    guard case .messages(let rows) = mailbox.state else {
+        Issue.record("Expected a sample inbox")
+        return
+    }
+    let row = try #require(rows.first)
+    #expect(!mailbox.setStarred(true, id: row.id, in: .sent))
+    #expect(mailbox.setStarred(true, id: row.id, in: .inbox))
+    #expect(mailbox.isStarred(id: row.id, in: .inbox))
+    #expect(!mailbox.isStarred(id: row.id, in: .sent))
+    await mailbox.load(.archive)
+    #expect(!mailbox.setStarred(false, id: row.id, in: .inbox))
+    await mailbox.load(.archive, query: row.subject, searchScope: .allFolders)
+    #expect(mailbox.isStarred(id: row.id, in: .inbox))
+    #expect(mailbox.setStarred(false, id: row.id, in: .inbox))
+    #expect(!mailbox.isStarred(id: row.id, in: .inbox))
+    #expect(!OfflineMailbox().isStarred(id: row.id, in: .inbox))
+}
