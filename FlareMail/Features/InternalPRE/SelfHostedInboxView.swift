@@ -148,11 +148,11 @@ struct SelfHostedInboxView: View {
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
         .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            Button(target.read ? "Mark as unread" : "Mark as read") {
+            Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
                 runFixtureChoice(target.read ? .unread : .read, target: target)
             }
             if let starred = target.starred {
-                Button(starred ? "Remove star" : "Star message") {
+                Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
                     runFixtureChoice(starred ? .unstar : .star, target: target)
                 }
             }
@@ -162,7 +162,7 @@ struct SelfHostedInboxView: View {
             #endif
             Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
             #else
-            Button(target.read ? "Mark test message unread" : "Mark test message read") {
+            Button(target.read ? LocalizedStringKey("Mark test message unread") : LocalizedStringKey("Mark test message read")) {
                 runFixtureChoice(target.read ? .unread : .read, target: target)
             }
             Button("Star test message") { runFixtureChoice(.star, target: target) }
@@ -172,8 +172,8 @@ struct SelfHostedInboxView: View {
             Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
         } message: { target in
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            Text(verbatim: "Server: " + target.model.origin.url.absoluteString + "\nMessage: " +
-                 reviewedSubject(target.subject))
+            Text(verbatim: String(localized: "Server:") + " " + target.model.origin.url.absoluteString +
+                 "\n" + String(localized: "Message:") + " " + reviewedSubject(target.subject))
             #else
             Text("Only this synthetic message can be changed.")
             #endif
@@ -942,10 +942,10 @@ struct SelfHostedInboxView: View {
             default: return scalar
             }
         })).trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty ? "(no subject)" : clean
+        return clean.isEmpty ? String(localized: "(no subject)") : clean
     }
 
-    private var triageDialogTitle: String {
+    private var triageDialogTitle: LocalizedStringKey {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         "Change this Inbox message?"
         #else
@@ -1828,14 +1828,14 @@ private struct OfflineDraftPracticeView: View {
     }
 
     private func recipient(_ title: String, value: Binding<String>) -> some View {
-        TextField(title, text: value)
+        TextField(LocalizedStringKey(title), text: value)
             .keyboardType(.emailAddress)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .accessibilityIdentifier("practice-\(title.lowercased())")
     }
 
-    private func message(_ issue: OfflineComposeDraft.Issue) -> String {
+    private func message(_ issue: OfflineComposeDraft.Issue) -> LocalizedStringKey {
         switch issue {
         case .invalidTo: "Enter valid bare email addresses in To."
         case .invalidCc: "Enter valid bare email addresses in Cc."

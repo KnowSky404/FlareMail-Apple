@@ -307,6 +307,17 @@ unsigned actual-profile build, existing synthetic transport/ledger tests and
 pure presentation tests are local evidence, not real mailbox or delivery
 acceptance. No live endpoint or production account is used.
 
+## Integrated localization polish
+
+The existing triage confirmation title and conditional action labels, exact
+server/message labels, pending/confirmed/unconfirmed update feedback, Sent
+attention filter and its unavailable state, and disposable practice prompts
+now participate in native English/Simplified Chinese localization. Reviewed
+origin and sanitized subject remain verbatim; localized labels do not
+alter selection identity, confirmation, sender authority, filter or dispatch
+semantics. Fixture-only draft field labels and error descriptions remain
+explicit practice, never a claim that mail is saved or sent.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13

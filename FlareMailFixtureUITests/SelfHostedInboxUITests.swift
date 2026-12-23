@@ -221,6 +221,93 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(menu.exists)
     }
 
+    @MainActor func testChineseSyntheticTriageConfirmationAndScope() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let address = app.textFields["HTTPS 服务地址"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://127.0.0.1:44444")
+        app.buttons["核对服务器地址"].tap()
+        let username = app.textFields["用户名"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["密码"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["连接"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let menu = app.buttons["triage-menu-email:demo-inbound"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        let alert = app.alerts["测试邮件操作"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.staticTexts["仅可修改这封合成测试邮件。"].exists)
+        XCTAssertTrue(alert.buttons["将测试邮件标为未读"].exists)
+        XCTAssertTrue(alert.buttons["归档测试邮件"].exists)
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(row.exists)
+        XCTAssertFalse(app.staticTexts["测试邮件已更新。"].exists)
+        menu.tap()
+        XCTAssertTrue(alert.buttons["将测试邮件标为未读"].waitForExistence(timeout: 8))
+        alert.buttons["将测试邮件标为未读"].tap()
+        XCTAssertTrue(app.staticTexts["测试邮件已更新。"].waitForExistence(timeout: 8))
+        menu.tap()
+        XCTAssertTrue(alert.buttons["将测试邮件标为已读"].waitForExistence(timeout: 8))
+        alert.buttons["取消测试邮件星标"].tap()
+        XCTAssertTrue(app.staticTexts["测试邮件已更新。"].waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "邮件筛选", option: "已加星标")
+        XCTAssertTrue(app.staticTexts["没有邮件"].waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "邮件筛选", option: "全部邮件")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        menu.tap()
+        alert.buttons["为测试邮件添加星标"].tap()
+        XCTAssertTrue(app.staticTexts["测试邮件已更新。"].waitForExistence(timeout: 8))
+        menu.tap()
+        alert.buttons["归档测试邮件"].tap()
+        XCTAssertTrue(app.staticTexts["没有邮件"].waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "邮箱", option: "归档")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(menu.exists, "Archived row must not expose Inbox-only actions")
+    }
+
+    @MainActor func testChineseOfflinePracticeFieldFeedbackIsNotASave() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let address = app.textFields["HTTPS 服务地址"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        app.buttons["核对服务器地址"].tap()
+        let username = app.textFields["用户名"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["密码"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["连接"].tap()
+        selectWorkspaceTab(app, "草稿")
+        XCTAssertTrue(app.buttons["练习撰写"].waitForExistence(timeout: 8))
+        app.buttons["练习撰写"].tap()
+        XCTAssertTrue(app.staticTexts["仅使用合成数据练习，不会保存或发送任何内容。"].waitForExistence(timeout: 8))
+        let to = app.textFields["practice-to"]
+        XCTAssertTrue(to.waitForExistence(timeout: 8))
+        to.tap()
+        to.typeText("invalid")
+        app.buttons["检查草稿字段"].tap()
+        XCTAssertTrue(app.staticTexts["请在收件人中输入有效的纯邮箱地址。"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["发送已确认的邮件"].exists)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["丢弃草稿"].waitForExistence(timeout: 8))
+        app.buttons["丢弃草稿"].tap()
+        XCTAssertTrue(app.buttons["练习撰写"].waitForExistence(timeout: 8))
+    }
+
     @MainActor func testSyntheticSaveConflictKeepsTextUntilExplicitReload() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
