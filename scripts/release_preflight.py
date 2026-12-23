@@ -2,9 +2,11 @@
 """Read-only SemVer and native Apple artifact preflight for FlareMail-Apple."""
 
 import argparse
+import os
 import plistlib
 import re
 import subprocess
+import stat
 import sys
 from pathlib import Path
 
@@ -186,18 +188,50 @@ def verify_self_hosted_app(app, market, build, *, private_hosts=(), feature=Fals
     strings = subprocess.check_output(["/usr/bin/strings", "-a", str(binary)], text=True, errors="replace")
     imports = subprocess.check_output(["/usr/bin/nm", "-u", str(binary)], text=True, errors="replace")
     verify_self_hosted_profile(strings, imports, private_hosts=private_hosts, feature=feature, outbound=outbound)
+    verify_privacy_manifest(app, outbound=outbound)
+
+
+def verify_privacy_manifest(app, *, outbound=False):
+    """Require exactly the reason entries used by this build profile."""
     manifest = app / "PrivacyInfo.xcprivacy"
+    if app.is_symlink() or not app.is_dir():
+        raise ValueError("expected a real application bundle directory")
+    # The current native app has no SDK-provided manifests. Require its one
+    # reviewed top-level manifest; do not follow directory symlinks or open
+    # an additional manifest. A future SDK needs explicit artifact review.
+    def walk_error(error):
+        raise error
+
+    manifests = []
+    for root, directories, files in os.walk(app, followlinks=False, onerror=walk_error):
+        manifests.extend(Path(root) / name for name in directories + files
+                         if name.casefold().endswith(".xcprivacy"))
+    if manifests != [manifest] or manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("expected exactly one regular PrivacyInfo.xcprivacy in the application bundle")
+    # The final open must also refuse a symlink, including one substituted
+    # after enumeration. The released Apple artifact is a real regular file.
+    descriptor = os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("expected a regular application privacy manifest")
+        privacy = plistlib.load(stream)
+    reasons = [{
+        "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+        "NSPrivacyAccessedAPITypeReasons": ["CA92.1"],
+    }]
     if outbound:
-        with manifest.open("rb") as stream:
-            privacy = plistlib.load(stream)
-        required_reason = {
+        reasons.append({
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
             "NSPrivacyAccessedAPITypeReasons": ["C617.1"],
-        }
-        if privacy != {"NSPrivacyAccessedAPITypes": [required_reason]}:
-            raise ValueError("unexpected outbound required-reason manifest")
-    elif manifest.exists():
-        raise ValueError("non-outbound profile includes outbound storage privacy manifest")
+        })
+    if privacy != {"NSPrivacyAccessedAPITypes": reasons}:
+        raise ValueError("unexpected required-reason manifest for this build profile")
+
+
+def verify_ordinary_bundle(app, market, build):
+    with (app / "Info.plist").open("rb") as stream:
+        verify_bundle(plistlib.load(stream), market, build)
+    verify_privacy_manifest(app)
 
 
 def main():
@@ -205,6 +239,7 @@ def main():
     parser.add_argument("--candidate-tag", help="proposed tag, not created by this command")
     parser.add_argument("--info-plist", type=Path, help="Info.plist from an actual candidate")
     profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--ordinary-app", type=Path, help="ordinary .app version and required-reason manifest to check")
     profile.add_argument("--self-hosted-app", type=Path, help="unsigned or signed read-only .app to check")
     profile.add_argument("--internal-feature-app", type=Path, help="explicit internal feature .app to check")
     profile.add_argument("--internal-outbound-app", type=Path, help="explicit internal outbound .app to check")
@@ -225,6 +260,9 @@ def main():
         if args.info_plist:
             with args.info_plist.open("rb") as stream:
                 verify_bundle(plistlib.load(stream), market, build)
+        if args.ordinary_app:
+            verify_ordinary_bundle(args.ordinary_app, market, build)
+            print("Ordinary bundle version and required-reason manifest passed (not distribution approval).")
         if args.self_hosted_app or args.internal_feature_app or args.internal_outbound_app:
             private_hosts = load_private_host_denylist(args.private_host_denylist)
         if args.self_hosted_app:

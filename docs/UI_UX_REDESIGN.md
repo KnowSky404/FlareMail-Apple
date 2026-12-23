@@ -208,6 +208,28 @@ The dedicated iPad mini cross-threshold test checks the same route and
 request count during compact → split → compact rotation. Arbitrary physical
 iPad window resizing, VoiceOver and performance acceptance remain separate.
 
+## Device-local appearance slice
+
+System follows the native device appearance by default. A single localized
+Theme picker selects System, Light or Dark in the self-hosted setup and
+authenticated Settings, and in the ordinary offline demo's existing Mailbox
+menu. Both selections use the same app-private preference key; malformed
+or future values resolve to System. Switching appearance changes only the
+root color-scheme preference and the existing adaptive palette. It does not
+recreate mailbox/session state, change an account, or send any preference to
+the server. The selection remains available after sign-out and relaunch.
+
+Use of UserDefaults is restricted to the app-owned theme value. The bundled
+standard privacy manifest declares only the app-local reason `CA92.1`;
+the outbound profile additionally retains its existing file metadata reason
+`C617.1`. Xcode selects exactly one manifest per compile profile. Artifact
+preflight verifies one regular top-level manifest and the exact
+profile-specific entries, not a broad allowlist. An SDK that introduces
+another manifest requires explicit review.
+See [Apple's required-reason reference](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)
+and [release policy](RELEASE.md). These local source and artifact checks do
+not constitute App Store privacy or distribution approval.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13

@@ -152,4 +152,7 @@ of its own interlock file before deletion. Its bundled privacy manifest
 declares file metadata reason `C617.1` per
 [Apple’s required-reason API reference](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype).
 The metadata stays on device; this required-reason entry is not a
-platform data-collection or export-compliance declaration.
+platform data-collection or export-compliance declaration. The outbound
+manifest also contains the same app-private appearance preference reason
+`CA92.1` as the standard profile. Preflight requires the exact reason list
+rather than permitting additional reasons.

@@ -379,6 +379,205 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://second.synthetic.example")
     }
 
+    /// Dedicated simulator must use the light system appearance. This
+    /// exercises actual rendered pixels, not only the picker's stored label.
+    @MainActor func testLocalAppearancePersistsAcrossLoginAndRelaunch() throws {
+        #if targetEnvironment(simulator)
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        assertAppearancePicker(app, selection: "System")
+        assertRenderedAppearance(app, dark: false)
+        chooseAppearance(app, "Dark")
+        assertAppearancePicker(app, selection: "Dark")
+        assertRenderedAppearance(app, dark: true)
+        app.terminate()
+        app.launch()
+        assertAppearancePicker(app, selection: "Dark")
+        assertRenderedAppearance(app, dark: true)
+
+        connectSyntheticAppearanceFixture(app)
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "The book is at the front desk through Sunday.")
+        assertRenderedAppearance(app, dark: true)
+        keepSyntheticScreenshot(app, name: "Local appearance dark reader")
+        selectWorkspaceTab(app, "Settings")
+        assertAppearancePicker(app, selection: "Dark")
+        chooseAppearance(app, "Light")
+        assertAppearancePicker(app, selection: "Light")
+        assertRenderedAppearance(app, dark: false)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "The book is at the front desk through Sunday.")
+        assertRenderedAppearance(app, dark: false)
+        keepSyntheticScreenshot(app, name: "Local appearance light reader")
+        selectWorkspaceTab(app, "Settings")
+        app.buttons["Change server or sign out"].tap()
+        XCTAssertTrue(app.textFields["HTTPS service address"].waitForExistence(timeout: 10))
+        XCTAssertFalse(body.exists)
+        assertAppearancePicker(app, selection: "Light")
+        app.terminate()
+        app.launch()
+        assertAppearancePicker(app, selection: "Light")
+        assertRenderedAppearance(app, dark: false)
+        chooseAppearance(app, "System")
+        assertAppearancePicker(app, selection: "System")
+        assertRenderedAppearance(app, dark: false)
+        #else
+        throw XCTSkip("Appearance screenshot verification requires a dedicated simulator.")
+        #endif
+    }
+
+    /// Dedicated iPad simulator must use the dark system appearance.
+    @MainActor func testLocalAppearanceFollowsDarkSystemOnIPad() throws {
+        #if targetEnvironment(simulator)
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        assertAppearancePicker(app, selection: "System")
+        assertRenderedAppearance(app, dark: true)
+        chooseAppearance(app, "Light")
+        assertAppearancePicker(app, selection: "Light")
+        assertRenderedAppearance(app, dark: false)
+        chooseAppearance(app, "System")
+        assertRenderedAppearance(app, dark: true)
+
+        connectSyntheticAppearanceFixture(app)
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        let content = body.label
+        XCTAssertEqual(content, "The book is at the front desk through Sunday.")
+        assertRenderedAppearance(app, dark: true)
+        keepSyntheticScreenshot(app, name: "System dark iPad reader")
+        selectWorkspaceTab(app, "Settings")
+        chooseAppearance(app, "Light")
+        assertRenderedAppearance(app, dark: false)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, content)
+        assertRenderedAppearance(app, dark: false)
+        keepSyntheticScreenshot(app, name: "Explicit light iPad reader")
+        selectWorkspaceTab(app, "Settings")
+        chooseAppearance(app, "System")
+        assertAppearancePicker(app, selection: "System")
+        assertRenderedAppearance(app, dark: true)
+        #else
+        throw XCTSkip("Appearance screenshot verification requires a dedicated simulator.")
+        #endif
+    }
+
+    /// Use the ordinary unsigned offline demo build, not a self-hosted
+    /// profile. The same local choice is reachable through its native menu.
+    @MainActor func testOrdinaryDemoAppearanceMenu() throws {
+        #if targetEnvironment(simulator)
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Mailbox"].firstMatch.waitForExistence(timeout: 8))
+        assertRenderedAppearance(app, dark: false)
+        chooseOrdinaryAppearance(app, "Dark")
+        assertRenderedAppearance(app, dark: true)
+        app.terminate()
+        app.launch()
+        assertRenderedAppearance(app, dark: true)
+        chooseOrdinaryAppearance(app, "System")
+        assertRenderedAppearance(app, dark: false)
+        #else
+        throw XCTSkip("Appearance screenshot verification requires a dedicated simulator.")
+        #endif
+    }
+
+    @MainActor private func chooseOrdinaryAppearance(_ app: XCUIApplication, _ selection: String) {
+        app.buttons["Mailbox"].firstMatch.tap()
+        let choice = app.buttons[selection].firstMatch
+        if !choice.exists {
+            let submenu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Theme")).firstMatch
+            XCTAssertTrue(submenu.waitForExistence(timeout: 8))
+            submenu.tap()
+        }
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        choice.tap()
+    }
+
+    @MainActor private func connectSyntheticAppearanceFixture(_ app: XCUIApplication) {
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+    }
+
+    @MainActor private func appearancePicker(_ app: XCUIApplication) -> XCUIElement {
+        let picker = app.buttons["appearance-picker"].firstMatch
+        if picker.exists { return picker }
+        return app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Theme,")).firstMatch
+    }
+
+    @MainActor private func assertAppearancePicker(_ app: XCUIApplication, selection: String) {
+        let picker = appearancePicker(app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 8))
+        let displayed = picker.label + " " + (picker.value as? String ?? "")
+        XCTAssertTrue(displayed.contains(selection), "Expected selected appearance: \(selection)")
+    }
+
+    @MainActor private func chooseAppearance(_ app: XCUIApplication, _ selection: String) {
+        let picker = appearancePicker(app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 8))
+        picker.tap()
+        let option = app.buttons[selection].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 8))
+        option.tap()
+    }
+
+    #if targetEnvironment(simulator)
+    @MainActor private func renderedLuminance(_ app: XCUIApplication) -> Double? {
+        guard let source = app.screenshot().image.cgImage else { return nil }
+        let side = 24
+        var rgba = [UInt8](repeating: 0, count: side * side * 4)
+        let success = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: side, height: side,
+                                          bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(source, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard success else { return nil }
+        let total = stride(from: 0, to: rgba.count, by: 4).reduce(0.0) { sum, i in
+            sum + (Double(rgba[i]) * 0.2126 + Double(rgba[i + 1]) * 0.7152 + Double(rgba[i + 2]) * 0.0722) / 255
+        }
+        return total / Double(side * side)
+    }
+
+    @MainActor private func assertRenderedAppearance(_ app: XCUIApplication, dark: Bool) {
+        // Sample the actual rendered screen, dominated by the app's semantic
+        // background. Do not infer appearance from a settings string alone.
+        var last: Double?
+        for _ in 0..<8 {
+            last = renderedLuminance(app)
+            if let value = last, dark ? value < 0.4 : value > 0.65 { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+        XCTFail("Expected \(dark ? "dark" : "light") rendered app; sampled luminance: \(String(describing: last))")
+    }
+    #endif
+
     @MainActor func testLargeMailboxHierarchyAndScrollScope() {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()

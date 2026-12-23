@@ -10,7 +10,7 @@ References: [Apple HIG](https://developer.apple.com/design/human-interface-guide
 
 ## 2. Visual language
 
-One adaptive semantic palette (Asset Catalog or equivalent Swift token layer), one source of truth. System appearance by default; proposed local System / Light / Dark setting. Prefer system colors for native controls; below are reference solid values for custom content, not substitutes for system material.
+One adaptive semantic palette (Asset Catalog or equivalent Swift token layer), one source of truth. System appearance by default; the local System / Light / Dark preference may override it. The preference belongs only to this app, is independent of account/session state, and is never sent to the mail server. Prefer system colors for native controls; below are reference solid values for custom content, not substitutes for system material.
 
 | Role | Light | Dark | Use |
 | --- | --- | --- | --- |

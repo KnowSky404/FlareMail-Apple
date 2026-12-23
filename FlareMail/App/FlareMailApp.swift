@@ -1,4 +1,5 @@
 import FlareMailCore
+import Foundation
 import SwiftUI
 
 #if FLAREMAIL_INTERNAL_OUTBOUND && (!FLAREMAIL_INTERNAL_FEATURE || !FLAREMAIL_SELF_HOSTED)
@@ -31,22 +32,34 @@ import SwiftUI
 struct FlareMailApp: App {
     var body: some Scene {
         WindowGroup {
-            Group {
+            FlareMailRoot()
+        }
+    }
+}
+
+/// One root-owned appearance binding. Applying a preference does not alter
+/// the identity of the mailbox or its session beneath this view.
+private struct FlareMailRoot: View {
+    @AppStorage(AppearancePreference.storageKey, store: UserDefaults.standard)
+    private var storedAppearance = AppearancePreference.system.rawValue
+
+    var body: some View {
+        Group {
 #if FLAREMAIL_SELF_HOSTED || FLAREMAIL_SELF_HOSTED_UI_TEST
             #if FLAREMAIL_OUTBOUND_STORAGE_UI_TEST
             let args = ProcessInfo.processInfo.arguments
             let probeID = args.first(where: { UUID(uuidString: $0) != nil }) ?? ""
             Text(verbatim: OutboundStorageProbe.run(identifier: probeID, verify: args.contains("--verify-storage-probe")))
             #else
-            SelfHostedInboxView()
+            SelfHostedInboxView(appearancePreferenceRaw: $storedAppearance)
             #endif
 #elseif FLAREMAIL_INTERNAL_FIXTURE
             PREInboxFixtureView()
 #else
-            InboxView()
+            InboxView(appearancePreferenceRaw: $storedAppearance)
 #endif
-            }
-            .tint(FlareMailDesign.action)
         }
+        .tint(FlareMailDesign.action)
+        .preferredColorScheme(AppearancePreference.resolve(storedAppearance).colorSchemeOverride)
     }
 }

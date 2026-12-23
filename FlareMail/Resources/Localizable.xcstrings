@@ -1,6 +1,12 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Appearance" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "外观" } } } },
+    "Theme" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "主题" } } } },
+    "System" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "跟随系统" } } } },
+    "Light" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "浅色" } } } },
+    "Dark" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "深色" } } } },
+    "This changes only the app’s appearance, not your mail server." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅改变应用外观，不影响邮件服务器。" } } } },
     "Close message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭邮件" } } } },
     "Select a message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择邮件" } } } },
     "Choose a message from the current mailbox." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "从当前邮箱中选择一封邮件。" } } } },
