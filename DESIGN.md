@@ -47,7 +47,7 @@ Three stable destinations: **Mail, Drafts, Settings**. Mail contains Inbox/Archi
 
 - iPhone: native bottom tabs with labels, per-destination state. Mail title, folder, exact instance/identity scope where available, search and compose. Row pushes full-screen reader. Contextual folder/filter controls reduce overloaded toolbar. Reader and composer have clear back/dismiss and primary permitted action; no redundant global controls covering content.
 - iPad regular: native top tabs, no permanent navigation sidebar. Optional contextual message-list/reader split (content, not global navigation); list approximately 300–360pt, reader comfortable 600–720pt where feasible, flexible proportions. Intentional no-selection reader placeholder.
-- iPad portrait/narrow multiwindow: top tabs if labels and hit regions fit; otherwise native compact tabs and single content pane. No permanent sidebar. Preserve folder/filter/identity/query/selection/scroll anchor/draft when rotating, resizing, opening keyboard, switching tabs and restoring view. Verify actual OS layouts instead of assuming platform behavior.
+- iPad portrait/narrow multiwindow: top tabs if labels and hit regions fit; otherwise native compact tabs and single content pane. No permanent sidebar. At accessibility Dynamic Type sizes, prefer a full-width Mail list and native push reader even on regular iPad; retain global tabs and the same scoped reader route. Preserve folder/filter/identity/query/selection/scroll anchor/draft when rotating, resizing, opening keyboard, switching tabs and restoring view. Verify actual OS layouts instead of assuming platform behavior.
 
 ## 4. Screen and interaction contracts
 

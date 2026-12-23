@@ -97,7 +97,8 @@ struct SelfHostedInboxView: View {
     private func updateMailLayout(width: CGFloat) {
         mailAvailableWidth = width
         let shouldSplit = UIDevice.current.userInterfaceIdiom == .pad &&
-            horizontalSizeClass == .regular && width >= 760
+            horizontalSizeClass == .regular && width >= 760 &&
+            !dynamicTypeSize.isAccessibilitySize
         if splitsMail != shouldSplit {
             // A delayed nil from a compact navigation generation that
             // disappeared during a resize cannot close a current route.
@@ -334,6 +335,9 @@ struct SelfHostedInboxView: View {
         .onChange(of: horizontalSizeClass) { _, _ in
             updateMailLayout(width: mailAvailableWidth)
         }
+        .onChange(of: dynamicTypeSize) { _, _ in
+            updateMailLayout(width: mailAvailableWidth)
+        }
     }
 
     private func mailListStack(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
@@ -369,6 +373,18 @@ struct SelfHostedInboxView: View {
                     Task { @MainActor in
                         await Task.yield()
                         guard splitsMail, workspaceTab == .mail, mailAvailableWidth == width,
+                              readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
+                        proxy.scrollTo(route.rowID, anchor: .center)
+                    }
+                }
+                .onChange(of: dynamicTypeSize) { _, size in
+                    // Reflowing from accessibility single-pane to regular
+                    // split preserves the same root reader and list anchor.
+                    guard !size.isAccessibilitySize, let route = readerRoute,
+                          scopedSummary(route) != nil else { return }
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard splitsMail, workspaceTab == .mail, dynamicTypeSize == size,
                               readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
                         proxy.scrollTo(route.rowID, anchor: .center)
                     }
@@ -1486,6 +1502,14 @@ private struct InternalPlainTextDraftView: View {
                     Text("Server")
                 }
                 .listRowBackground(FlareMailDesign.surface)
+                if state == .retired {
+                    // Recovery stays ahead of potentially long retained text.
+                    // The original local-only Copy action and lifetime are unchanged.
+                    Section {
+                        status
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                }
                 Section {
                     if state == .retired {
                         Text(verbatim: subject).accessibilityIdentifier("retired-draft-subject")
@@ -1525,7 +1549,7 @@ private struct InternalPlainTextDraftView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!editable || state == .saved || state == .conflict || state == .uncertain ||
                               (subject.isEmpty && bodyText.isEmpty) || !size.fits)
-                    status
+                    if state != .retired { status }
                 }
                 .listRowBackground(FlareMailDesign.surface)
             }

@@ -318,6 +318,28 @@ alter selection identity, confirmation, sender authority, filter or dispatch
 semantics. Fixture-only draft field labels and error descriptions remain
 explicit practice, never a claim that mail is saved or sent.
 
+## Accessibility layout and retirement recovery
+
+The integrated baseline exercised the same merged source on native iPhone and
+iPad with maximum accessibility Dynamic Type and Increase Contrast. Regular
+iPad's narrow contextual list pane was readable but unnecessarily crowded at
+these sizes; accessibility sizes now use the full-width native Mail list and
+push reader even on regular-width iPad, retaining the global native top tabs.
+The standard-size 760-point split threshold is unchanged. A live size change
+reuses the existing single scoped reader route and compact generation guard,
+and returning to split repositions the selected row without fetching a body.
+The explicit `scripts/run_live_type_ui_test.sh --dedicated-simulator <UDID>
+<SelfHostedUITest.xctestrun>` harness runs the opt-in same-process synthetic
+reader test, changing only the selected booted iPad simulator's content size and
+restoring its previous value. The test is skipped in ordinary suites unless the
+harness enables it; a skipped result is never live-switch evidence.
+
+After draft retirement the existing warning and explicit, expiring local-only
+copy are presented immediately after the reviewed origin, ahead of potentially
+long retained subject/body. The disabled Save, explicit close prompt, byte
+limits and original text preservation remain unchanged. No automatic copy,
+ordinary text selection, new dispatch or persistence is introduced.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13
