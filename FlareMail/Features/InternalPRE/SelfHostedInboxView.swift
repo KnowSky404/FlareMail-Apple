@@ -141,6 +141,7 @@ struct SelfHostedInboxView: View {
         #if FLAREMAIL_INTERNAL_OUTBOUND
         .sheet(item: $outboundEditor) { editor in
             InternalOutboundEditorView(model: editor.model, reply: editor.reply)
+                .presentationSizing(.page)
         }
         #endif
         #endif
@@ -1172,11 +1173,13 @@ private struct InternalOutboundEditorView: View {
     @State private var subject = ""
     @State private var text = ""
     @State private var review: InternalOutboundReview?
-    @State private var state: State = .editing
+    @State private var state: OutboundEditorPresentationPhase = .editing
     @State private var showClose = false
     @State private var copied = false
+    @State private var loadingSenders = false
+    @FocusState private var focusedField: Field?
 
-    enum State { case editing, reviewing, submitting, accepted, acceptedWithCleanupWarning, uncertain, retired }
+    private enum Field: Hashable { case to, subject, body }
     private var busy: Bool { state == .reviewing || state == .submitting }
     private var canEdit: Bool { state == .editing }
     private var sender: InternalOutboundSender? { choices.first { $0.id == selected } }
@@ -1184,7 +1187,20 @@ private struct InternalOutboundEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Server") { Text(verbatim: model.origin.url.absoluteString) }
+                Section {
+                    Text(verbatim: (review?.origin ?? model.origin.url).absoluteString)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(FlareMailDesign.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("One recipient, plain text only. No CC, BCC or attachments.")
+                        .font(FlareMailDesign.Typography.metadata)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("Server")
+                }
+                .listRowBackground(FlareMailDesign.surface)
+                status
                 if let review {
                     readback(review)
                 } else if state == .retired || state == .uncertain {
@@ -1192,12 +1208,18 @@ private struct InternalOutboundEditorView: View {
                 } else {
                     fields
                 }
-                status
             }
-            .navigationTitle(reply == nil ? "Plain-text message" : "Reply")
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(reply == nil ? Text("Plain-text message") : Text("Reply"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { showClose = true }.disabled(busy)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
                 }
             }
             .alert("Discard this local editor?", isPresented: $showClose) {
@@ -1207,71 +1229,162 @@ private struct InternalOutboundEditorView: View {
             .interactiveDismissDisabled()
             .task { await load() }
             .onChange(of: model.reader != nil) { _, active in
-                if !active && state != .accepted && state != .acceptedWithCleanupWarning { state = .retired; review = nil }
+                if !active && state != .accepted && state != .acceptedWithCleanupWarning {
+                    focusedField = nil
+                    state = .retired
+                    review = nil
+                }
             }
         }
     }
 
     private var fields: some View {
-        Section {
-            Picker("Managed From", selection: $selected) {
-                Text("Choose a sender").tag("")
-                ForEach(choices) { choice in Text(verbatim: choice.email).tag(choice.id) }
+        Group {
+            Section {
+                Picker("Managed From", selection: $selected) {
+                    Text("Choose a sender").tag("")
+                    ForEach(choices) { choice in Text(verbatim: choice.email).tag(choice.id) }
+                }
+                .disabled(!canEdit || reply != nil)
+                TextField("To (one email address)", text: $to)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .keyboardType(.emailAddress).disabled(!canEdit || reply != nil)
+                    .focused($focusedField, equals: .to)
+            } header: {
+                Text("Addresses")
+            } footer: {
+                if reply == nil {
+                    Text("Choose an authorized sender and one recipient.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                } else {
+                    Text("The sender and recipient of this reply are fixed by the verified message.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                }
             }
-            .disabled(!canEdit || reply != nil)
-            TextField("To (one email address)", text: $to)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .keyboardType(.emailAddress).disabled(!canEdit || reply != nil)
-            TextField("Subject", text: $subject).disabled(!canEdit || reply != nil)
-            TextEditor(text: $text).frame(minHeight: 96).disabled(!canEdit)
-                .accessibilityLabel("Message body")
-            Button("Review message before sending", action: prepare)
+            .listRowBackground(FlareMailDesign.surface)
+            Section("Subject") {
+                TextField("Subject", text: $subject).disabled(!canEdit || reply != nil)
+                    .focused($focusedField, equals: .subject)
+            }
+            .listRowBackground(FlareMailDesign.surface)
+            Section("Message body") {
+                TextEditor(text: $text)
+                    .frame(minHeight: 144)
+                    .scrollContentBackground(.hidden)
+                    .disabled(!canEdit)
+                    .focused($focusedField, equals: .body)
+                    .accessibilityLabel("Message body")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+            Section {
+                Button(action: prepare) {
+                    FlareMailPrimaryActionLabel("Review message before sending")
+                }
+                .buttonStyle(.borderedProminent)
                 .disabled(!canEdit || sender == nil || to.isEmpty || subject.isEmpty || text.isEmpty)
+            }
+            .listRowBackground(FlareMailDesign.surface)
+        }
+    }
+
+    private func reviewedValue(_ title: LocalizedStringKey, value: String, identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+            Text(title)
+                .font(FlareMailDesign.Typography.metadata)
+                .foregroundStyle(FlareMailDesign.secondaryText)
+            Text(verbatim: value)
+                .foregroundStyle(FlareMailDesign.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(identifier)
         }
     }
 
     private func readback(_ review: InternalOutboundReview) -> some View {
-        Section("Final message") {
-            LabeledContent("From", value: review.from)
-            LabeledContent("To", value: review.to)
-            LabeledContent("Subject", value: review.subject)
-            Text(verbatim: review.body).textSelection(.enabled)
-            Button("Send confirmed message", role: .destructive) { send(review) }.disabled(state != .reviewing)
-            Button("Back to editing") { abandon() }.disabled(state != .reviewing)
+        Group {
+            Section("Final message") {
+                reviewedValue("From", value: review.from, identifier: "reviewed-outbound-from")
+                reviewedValue("To", value: review.to, identifier: "reviewed-outbound-to")
+                reviewedValue("Subject", value: review.subject, identifier: "reviewed-outbound-subject")
+                Text(verbatim: review.body)
+                    .foregroundStyle(FlareMailDesign.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("reviewed-outbound-body")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+            Section {
+                Button(role: .destructive, action: { send(review) }) {
+                    Label("Send confirmed message", systemImage: "paperplane")
+                        .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .disabled(state != .reviewing)
+                Button("Back to editing") { abandon() }.disabled(state != .reviewing)
+            }
+            .listRowBackground(FlareMailDesign.surface)
         }
     }
 
     private var recovery: some View {
         Section("Original text on this device") {
-            Text(verbatim: subject)
-            Text(verbatim: text)
+            reviewedValue("Subject", value: subject, identifier: "retained-outbound-subject")
+            reviewedValue("Message body", value: text, identifier: "retained-outbound-body")
             Button("Copy message text") {
                 UIPasteboard.general.setItems([["public.utf8-plain-text": subject + "\n\n" + text]],
                     options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
                 copied = true
             }
-            if copied { Text("Copied to this device for five minutes.") }
+            if copied {
+                DraftFeedback("Copied to this device for five minutes.", symbol: "checkmark.circle",
+                              tone: FlareMailDesign.success)
+            }
         }
+        .listRowBackground(FlareMailDesign.surface)
     }
 
     @State private var preflightFailed = false
 
     @ViewBuilder private var status: some View {
-        if preflightFailed { Text("Setup or message check failed. Nothing was submitted.") }
-        switch state {
-        case .editing, .reviewing: EmptyView()
-        case .submitting: Text("Submitting reviewed message…")
-        case .accepted: Text("Server accepted the message. Delivery is not confirmed.")
-        case .acceptedWithCleanupWarning:
-            Text("Server accepted the message. Delivery is not confirmed. Local send bookkeeping could not be verified. Do not send this message again.")
-        case .uncertain:
-            Text("Sending is paused for this server. Check Sent for an earlier submission. Signing in again does not clear an unresolved send, and there is no reset in this build.")
-        case .retired: Text("Session ended. No automatic resend. Copy the original text or discard this editor.")
+        if preflightFailed {
+            Section {
+                DraftFeedback("Setup or message check failed. Nothing was submitted.",
+                              symbol: "exclamationmark.circle", tone: FlareMailDesign.danger)
+            }
+            .listRowBackground(FlareMailDesign.surface)
+        }
+        let feedback = state.feedback(hasFrozenReview: review != nil, loadingSenders: loadingSenders)
+        if feedback != .none {
+            Section("Message status") {
+                switch feedback {
+                case .none: EmptyView()
+                case .loadingSenders: ProgressView("Checking managed senders…")
+                case .checking: ProgressView("Checking message before review…")
+                case .reviewReady:
+                    DraftFeedback("Review the exact message below before confirming. This message has not been submitted.",
+                                  symbol: "checkmark.shield", tone: FlareMailDesign.secondaryText)
+                case .submitting: ProgressView("Submitting reviewed message…")
+                case .accepted:
+                    DraftFeedback("Server accepted the message. Delivery is not confirmed.",
+                                  symbol: "checkmark.circle", tone: FlareMailDesign.success)
+                case .acceptedWithCleanupWarning:
+                    DraftFeedback("Server accepted the message. Delivery is not confirmed. Local send bookkeeping could not be verified. Do not send this message again.",
+                                  symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+                case .uncertain:
+                    DraftFeedback("Sending is paused for this server. Check Sent for an earlier submission. Signing in again does not clear an unresolved send, and there is no reset in this build.",
+                                  symbol: "lock", tone: FlareMailDesign.warning)
+                case .retired:
+                    DraftFeedback("Session ended. No automatic resend. Copy the original text or discard this editor.",
+                                  symbol: "lock", tone: FlareMailDesign.warning)
+                }
+            }
+            .listRowBackground(FlareMailDesign.surface)
         }
     }
 
     private func load() async {
         guard state == .editing, choices.isEmpty else { return }
+        loadingSenders = true
+        defer { loadingSenders = false }
         do {
             let senders = try await model.senderChoices()
             guard model.reader != nil else { state = .retired; return }
@@ -1286,6 +1399,7 @@ private struct InternalOutboundEditorView: View {
 
     private func prepare() {
         guard let sender, canEdit else { return }
+        focusedField = nil
         let snapshot = (to, subject, text)
         state = .reviewing
         preflightFailed = false

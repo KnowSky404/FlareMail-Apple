@@ -282,6 +282,31 @@ expires after five minutes and close still requires confirmation. The
 separate DEBUG save practice shares only visual components and retains
 its in-memory synthetic actions and recovery semantics.
 
+## Outbound review and status slice
+
+The explicitly enabled outbound profile alone uses a native page-sized editor
+with the existing authoritative managed sender picker, one recipient, subject,
+and plain-text body. Reply address and subject remain locked to the verified
+reply plan. The editor and keyboard Done use the same semantic spacing and
+appearance as drafts, without changing field admissibility or permission rules.
+
+Review is a distinct visible stage. Checking a sender/message is not
+submission; after the existing review returns, the UI reads back the exact
+frozen server origin, From, To, subject and body as wrapping values with
+the existing explicit Send/Back controls. Submission never substitutes
+editable values for the frozen confirmation. The existing guard accepts only
+the matching review while in the reviewing phase; the existing transport,
+single POST, idempotency key and durable write-ahead interlock are unchanged.
+Native progress distinguishes lookup/checking/submitting. The UI projects
+accepted versus accepted-with-cleanup-warning, uncertain and retired outcomes
+without treating acceptance as delivery. Uncertainty and retirement keep the
+original text and existing explicit local-only five-minute copy. No new
+sender, recipient, rich text, retry, reset, attachment or send capability is
+introduced. All real outbound interactions remain unverified in this slice:
+unsigned actual-profile build, existing synthetic transport/ledger tests and
+pure presentation tests are local evidence, not real mailbox or delivery
+acceptance. No live endpoint or production account is used.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13
