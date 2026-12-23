@@ -136,6 +136,7 @@ struct SelfHostedInboxView: View {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         .sheet(item: $draftEditor) { editor in
             InternalPlainTextDraftView(model: editor.model, editor: editor.id)
+                .presentationSizing(.page)
         }
         #if FLAREMAIL_INTERNAL_OUTBOUND
         .sheet(item: $outboundEditor) { editor in
@@ -181,6 +182,7 @@ struct SelfHostedInboxView: View {
         .sheet(isPresented: $showPracticeDraft) {
             #if FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
             SaveDraftPracticeView()
+                .presentationSizing(.page)
             #else
             OfflineDraftPracticeView()
             #endif
@@ -257,9 +259,7 @@ struct SelfHostedInboxView: View {
                                 .autocorrectionDisabled()
                             SecureField("Password", text: $password)
                             Button(action: connect) {
-                                Text("Connect")
-                                    .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                                    .contentShape(Rectangle())
+                                FlareMailPrimaryActionLabel("Connect")
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(signingOut || username.isEmpty || password.isEmpty)
@@ -403,9 +403,7 @@ struct SelfHostedInboxView: View {
                                   symbol: "doc.text")
                     if model.mailboxEditsEnabled {
                         Button(action: { openInternalDraft(model) }) {
-                            Text("New plain-text draft")
-                                .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                                .contentShape(Rectangle())
+                            FlareMailPrimaryActionLabel("New plain-text draft")
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(editorPresentationBusy)
@@ -424,9 +422,7 @@ struct SelfHostedInboxView: View {
                     landingHeader("Draft practice", description: "Synthetic draft practice. No real mailbox is modified.",
                                   symbol: "doc.text")
                     Button(action: { showPracticeDraft = true }) {
-                        Text("Practice drafting")
-                            .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                            .contentShape(Rectangle())
+                        FlareMailPrimaryActionLabel("Practice drafting")
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -1350,43 +1346,92 @@ private struct InternalPlainTextDraftView: View {
     @State private var prompt: Prompt?
     @State private var showingPrompt = false
     @State private var copied = false
+    @FocusState private var focusedField: DraftField?
 
-    private enum State { case editing, busy, saved, conflict, rejected, uncertain, retired }
+    private enum DraftField: Hashable { case subject, body }
+    private enum State { case editing, saving, reloading, saved, conflict, rejected, uncertain, retired }
     private enum Prompt { case save, replace, close }
-    private var editable: Bool { state != .busy && state != .retired }
+    private var busy: Bool { state == .saving || state == .reloading }
+    private var editable: Bool { !busy && state != .retired }
+    private var size: DraftInputSizePresentation { .init(subject: subject, body: bodyText) }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Server") {
+                Section {
                     Text(verbatim: model.origin.url.absoluteString)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(FlareMailDesign.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("draft-editor-origin")
                     Text("Plain-text draft only. This does not send mail or add recipients or attachments.")
+                        .font(FlareMailDesign.Typography.metadata)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("Server")
                 }
+                .listRowBackground(FlareMailDesign.surface)
                 Section {
                     if state == .retired {
                         Text(verbatim: subject).accessibilityIdentifier("retired-draft-subject")
-                        Text(verbatim: bodyText).accessibilityIdentifier("retired-draft-body")
                     } else {
                         TextField("Subject", text: $subject).disabled(!editable)
-                        TextEditor(text: $bodyText).frame(minHeight: 96).disabled(!editable)
+                            .focused($focusedField, equals: .subject)
+                    }
+                } header: {
+                    Text("Subject")
+                } footer: {
+                    DraftByteCounter(used: size.subjectBytes, limit: DraftInputSizePresentation.subjectLimit,
+                                     identifier: "draft-subject-byte-count")
+                }
+                .listRowBackground(FlareMailDesign.surface)
+                Section {
+                    if state == .retired {
+                        Text(verbatim: bodyText).accessibilityIdentifier("retired-draft-body")
+                    } else {
+                        TextEditor(text: $bodyText)
+                            .frame(minHeight: 144)
+                            .scrollContentBackground(.hidden)
+                            .disabled(!editable)
+                            .focused($focusedField, equals: .body)
                             .accessibilityLabel("Draft body")
                     }
+                } header: {
+                    Text("Draft body")
+                } footer: {
+                    DraftByteCounter(used: size.bodyBytes, limit: DraftInputSizePresentation.bodyLimit,
+                                     identifier: "draft-body-byte-count")
                 }
+                .listRowBackground(FlareMailDesign.surface)
                 Section {
-                    Button("Save draft") { ask(.save) }
-                        .disabled(!editable || state == .saved || state == .conflict || state == .uncertain ||
-                                  (subject.isEmpty && bodyText.isEmpty) ||
-                                  subject.utf8.count > 998 || bodyText.utf8.count > 2048)
+                    Button(action: { ask(.save) }) {
+                        FlareMailPrimaryActionLabel("Save draft")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!editable || state == .saved || state == .conflict || state == .uncertain ||
+                              (subject.isEmpty && bodyText.isEmpty) || !size.fits)
                     status
                 }
+                .listRowBackground(FlareMailDesign.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Plain-text draft")
             .onChange(of: model.reader != nil) { _, active in
                 if !active { retireEditor() }
             }
             .onChange(of: subject) { if state == .saved || state == .rejected { state = .editing } }
             .onChange(of: bodyText) { if state == .saved || state == .rejected { state = .editing } }
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { ask(.close) }.disabled(state == .busy) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { ask(.close) }.disabled(busy) }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                        .accessibilityIdentifier("draft-keyboard-done")
+                }
+            }
             .alert(title, isPresented: $showingPrompt) {
                 switch prompt {
                 case .save: Button("Save to this server", action: save)
@@ -1410,15 +1455,16 @@ private struct InternalPlainTextDraftView: View {
     @ViewBuilder private var status: some View {
         switch state {
         case .editing: EmptyView()
-        case .busy: ProgressView()
-        case .saved: Text("Draft saved. No mail was sent.")
+        case .saving: ProgressView("Saving draft…")
+        case .reloading: ProgressView("Reloading server draft…")
+        case .saved: DraftFeedback("Draft saved. No mail was sent.", symbol: "checkmark.circle", tone: FlareMailDesign.success)
         case .conflict:
-            Text("A newer draft exists. Your edits remain here.")
+            DraftFeedback("A newer draft exists. Your edits remain here.", symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
             Button("Reload server draft") { ask(.replace) }
-        case .rejected: Text("Check subject and body before saving.")
-        case .uncertain: Text("Save not confirmed. Check the draft on this server before trying again.")
+        case .rejected: DraftFeedback("Check subject and body before saving.", symbol: "exclamationmark.circle", tone: FlareMailDesign.danger)
+        case .uncertain: DraftFeedback("Save not confirmed. Check the draft on this server before trying again.", symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
         case .retired:
-            Text("Session ended. Your text is still here. Copy it or close the editor; this draft cannot be saved again.")
+            DraftFeedback("Session ended. Your text is still here. Copy it or close the editor; this draft cannot be saved again.", symbol: "lock", tone: FlareMailDesign.warning)
             Button("Copy draft text") {
                 UIPasteboard.general.setItems(
                     [["public.utf8-plain-text": subject + "\n\n" + bodyText]],
@@ -1426,11 +1472,11 @@ private struct InternalPlainTextDraftView: View {
                 )
                 copied = true
             }
-            if copied { Text("Copied to this device for five minutes.") }
+            if copied { DraftFeedback("Copied to this device for five minutes.", symbol: "checkmark.circle", tone: FlareMailDesign.success) }
         }
     }
 
-    private var title: String {
+    private var title: LocalizedStringKey {
         switch prompt {
         case .save: "Save draft to this server?"
         case .replace: "Replace your unsaved text with the newer draft?"
@@ -1440,6 +1486,7 @@ private struct InternalPlainTextDraftView: View {
     }
 
     private func retireEditor() {
+        focusedField = nil
         state = .retired
         showingPrompt = false
         prompt = nil
@@ -1449,7 +1496,7 @@ private struct InternalPlainTextDraftView: View {
 
     private func save() {
         let snapshot = (subject, bodyText)
-        state = .busy
+        state = .saving
         Task {
             let outcome = await model.savePlainTextDraft(editor: editor, subject: snapshot.0, body: snapshot.1)
             guard model.reader != nil else { retireEditor(); return }
@@ -1464,7 +1511,7 @@ private struct InternalPlainTextDraftView: View {
     }
 
     private func reload() {
-        state = .busy
+        state = .reloading
         Task {
             do {
                 let draft = try await model.reloadPlainTextDraft(editor: editor)
@@ -1492,13 +1539,18 @@ private struct SaveDraftPracticeView: View {
     @State private var state = State.editing
     @State private var showReload = false
     @State private var showClose = false
+    @FocusState private var focusedField: DraftField?
+    private enum DraftField: Hashable { case subject, body }
     private var busy: Bool { state == .saving || state == .reloading }
+    private var size: DraftInputSizePresentation { .init(subject: subject, body: bodyText) }
 
     private var saveControls: some View {
         Group {
-            Button("Save test draft", action: save)
-                .disabled(busy || state == .saved || state == .conflict || state == .uncertain ||
-                          subject.utf8.count > 998 || bodyText.utf8.count > 2048)
+            Button(action: save) {
+                FlareMailPrimaryActionLabel("Save test draft")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy || state == .saved || state == .conflict || state == .uncertain || !size.fits)
             statusView
         }
     }
@@ -1506,13 +1558,13 @@ private struct SaveDraftPracticeView: View {
     @ViewBuilder private var statusView: some View {
         switch state {
         case .editing: EmptyView()
-        case .saving: Text("Saving test draft…")
-        case .saved: Text("Test draft saved in memory.")
+        case .saving: ProgressView("Saving test draft…")
+        case .saved: DraftFeedback("Test draft saved in memory.", symbol: "checkmark.circle", tone: FlareMailDesign.success)
         case .conflict:
-            Text("A newer test draft exists. Your text is still here.")
+            DraftFeedback("A newer test draft exists. Your text is still here.", symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
             Button("Reload newer test draft") { showReload = true }
-        case .reloading: Text("Reloading test draft…")
-        case .uncertain: Text("Save could not be confirmed. No automatic retry.")
+        case .reloading: ProgressView("Reloading test draft…")
+        case .uncertain: DraftFeedback("Save could not be confirmed. No automatic retry.", symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
         }
     }
 
@@ -1546,19 +1598,47 @@ private struct SaveDraftPracticeView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Synthetic test only. Saves are in memory and never sent.")
-                    TextField("Subject", text: $subject).disabled(busy)
-                    TextField("Draft body", text: $bodyText).disabled(busy)
+                    DraftFeedback("Synthetic test only. Saves are in memory and never sent.",
+                                  symbol: "testtube.2", tone: FlareMailDesign.secondaryText)
                 }
+                .listRowBackground(FlareMailDesign.surface)
+                Section {
+                    TextField("Subject", text: $subject).disabled(busy)
+                        .focused($focusedField, equals: .subject)
+                } header: {
+                    Text("Subject")
+                } footer: {
+                    DraftByteCounter(used: size.subjectBytes, limit: DraftInputSizePresentation.subjectLimit,
+                                     identifier: "draft-subject-byte-count")
+                }
+                .listRowBackground(FlareMailDesign.surface)
+                Section {
+                    TextField("Draft body", text: $bodyText).disabled(busy)
+                        .focused($focusedField, equals: .body)
+                } header: {
+                    Text("Draft body")
+                } footer: {
+                    DraftByteCounter(used: size.bodyBytes, limit: DraftInputSizePresentation.bodyLimit,
+                                     identifier: "draft-body-byte-count")
+                }
+                .listRowBackground(FlareMailDesign.surface)
                 Section { saveControls }
-
+                    .listRowBackground(FlareMailDesign.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Save Draft Practice")
             .onChange(of: subject) { if state == .saved { state = .editing } }
             .onChange(of: bodyText) { if state == .saved { state = .editing } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { showClose = true }.disabled(busy)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                        .accessibilityIdentifier("draft-keyboard-done")
                 }
             }
             .alert("Replace your current text with the newer test draft?", isPresented: $showReload) {

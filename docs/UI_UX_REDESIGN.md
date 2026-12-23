@@ -259,6 +259,29 @@ transport behavior are unchanged. System controls, scalable text, semantic
 surfaces and accessible, labeled actions form the visual hierarchy. Editor
 forms and outbound review/status will be separate slices.
 
+## Draft editor slice
+
+The existing plain-text editor uses native grouped sections for the exact
+reviewed origin, subject and body. Each field displays its raw UTF-8 byte
+count (998 subject / 2048 body), and an explicit non-color warning when
+exceeded. This is the previous editor limit, not a replacement for the
+server-side normalized payload contract. Editing space and Save are
+visually prioritized; the native keyboard Done action explicitly ends
+field focus without saving or discarding text. Native page presentation provides
+more editing space on iPad without changing authorization or dismissal rules.
+The shared native prominent action label uses the semantic on-action text
+color only while enabled (including setup and draft landing); disabled
+controls keep native appearance and their original guards.
+Save retains its prior capability, size, content,
+revision and uncertainty gates and explicit server confirmation. Saving
+and reloading show distinct progress, while success, conflict, rejection,
+uncertainty and retirement use text plus semantic indicators. No recipient,
+attachment or send feature is introduced. Retired content remains visible
+without ordinary text selection; the existing explicit local-only copy
+expires after five minutes and close still requires confirmation. The
+separate DEBUG save practice shares only visual components and retains
+its in-memory synthetic actions and recovery semantics.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13
