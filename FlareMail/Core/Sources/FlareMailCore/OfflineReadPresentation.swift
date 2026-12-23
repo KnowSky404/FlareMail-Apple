@@ -16,24 +16,43 @@ public final class OfflineReadPresentation {
     private let beforeApply: (@MainActor () async -> Void)?
     @ObservationIgnored private var request = UUID()
     @ObservationIgnored private var closed = false
+    @ObservationIgnored private var query: String?
+    @ObservationIgnored private var filter: ReadOnlyClient.MailboxFilter = .all
+    @ObservationIgnored private var consumedCursors = Set<String>()
+    private var stoppedCursor: String?
 
     public private(set) var state: State = .idle
     public private(set) var page: ReadOnlyClient.Page?
     public private(set) var selection: Int?
     public private(set) var body: String?
+    public private(set) var envelopeRecipient: String?
+    public private(set) var attachments: [ReadOnlyClient.InboundAttachment] = []
+    public private(set) var hasOmittedAttachments = false
+
+    public var canLoadMore: Bool {
+        guard let page, page.hasMore, let cursor = page.nextCursor, !cursor.isEmpty else { return false }
+        return cursor != stoppedCursor
+    }
 
     init(client: ReadOnlyClient, beforeApply: (@MainActor () async -> Void)? = nil) {
         self.client = client
         self.beforeApply = beforeApply
     }
 
-    public func load(_ folder: ReadOnlyClient.Mailbox, query: String? = nil) async {
+    public func load(
+        _ folder: ReadOnlyClient.Mailbox, query: String? = nil,
+        filter: ReadOnlyClient.MailboxFilter = .all
+    ) async {
         guard !closed, !Task.isCancelled else { return }
         let token = begin()
+        self.query = query
+        self.filter = filter
+        consumedCursors.removeAll()
+        stoppedCursor = nil
         page = nil
         selection = nil
         do {
-            let result = try await client.mailbox(folder, query: query)
+            let result = try await client.mailbox(folder, query: query, filter: filter)
             if let beforeApply { await beforeApply() }
             guard accept(token) else { return }
             page = result
@@ -43,21 +62,93 @@ public final class OfflineReadPresentation {
         }
     }
 
-    public func open(row index: Int) async {
+    public func loadMore(
+        expectedFolder: ReadOnlyClient.Mailbox? = nil, expectedQuery: String? = nil,
+        expectedCursor: String? = nil, expectedFilter: ReadOnlyClient.MailboxFilter? = nil
+    ) async {
+        guard !closed, !Task.isCancelled, canLoadMore, let page,
+              let cursor = page.nextCursor,
+              expectedFolder == nil || page.folder == expectedFolder,
+              expectedQuery == nil || (query ?? "") == expectedQuery,
+              expectedCursor == nil || cursor == expectedCursor,
+              expectedFilter == nil || filter == expectedFilter,
+              !consumedCursors.contains(cursor) else { return }
+        if case .loading = state { return }
+
+        let token = begin()
+        selection = nil
+        do {
+            let next = try await client.mailbox(page.folder, cursor: cursor, query: query, filter: filter)
+            if let beforeApply { await beforeApply() }
+            guard accept(token) else { return }
+            if next.hasMore {
+                guard let successor = next.nextCursor, !successor.isEmpty,
+                      successor != cursor, !consumedCursors.contains(successor)
+                else {
+                    stoppedCursor = cursor
+                    state = .failed(.invalidResponse)
+                    return
+                }
+            }
+            consumedCursors.insert(cursor)
+            self.page = page.appending(next)
+            state = .ready
+        } catch {
+            await finish(error, token: token)
+        }
+    }
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    public var fixtureTriagePageToken: UUID { request }
+
+    func triageFixture(_ action: ReadOnlyClient.TriageAction, row: ReadOnlyClient.Summary) async throws {
+        try await client.triageExplicitly(action, for: row)
+    }
+    #endif
+
+    #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    func replyPlan(for row: ReadOnlyClient.Summary) async throws -> InternalOutboundReply {
+        try await client.replyPlan(row)
+    }
+    #endif
+
+    public func open(
+        row index: Int, expectedID: String? = nil,
+        expectedFolder: ReadOnlyClient.Mailbox? = nil,
+        expectedFilter: ReadOnlyClient.MailboxFilter? = nil
+    ) async {
         guard !closed, !Task.isCancelled, let page,
-              page.messages.indices.contains(index) else { return }
+              page.messages.indices.contains(index),
+              expectedID == nil || page.messages[index].id == expectedID,
+              expectedFolder == nil || page.folder == expectedFolder,
+              expectedFilter == nil || filter == expectedFilter else { return }
         let token = begin()
         selection = index
         do {
             let row = page.messages[index]
             let text: String
+            let recipient: String?
+            let metadata: [ReadOnlyClient.InboundAttachment]
+            let omittedAttachments: Bool
             switch row.source {
-            case .inbound: text = try await client.inboundDetail(for: row).body
-            case .workspace: text = try await client.sentBody(for: row).body
+            case .inbound:
+                let detail = try await client.inboundDetail(for: row)
+                text = detail.body
+                recipient = detail.envelopeRecipient
+                metadata = detail.attachments
+                omittedAttachments = detail.hasOmittedAttachments
+            case .workspace:
+                text = try await client.sentBody(for: row).body
+                recipient = nil
+                metadata = []
+                omittedAttachments = false
             }
             if let beforeApply { await beforeApply() }
             guard accept(token) else { return }
             body = text
+            envelopeRecipient = recipient
+            attachments = metadata
+            hasOmittedAttachments = omittedAttachments
             state = .ready
         } catch {
             await finish(error, token: token)
@@ -68,9 +159,16 @@ public final class OfflineReadPresentation {
         guard !closed else { return }
         closed = true
         request = UUID()
+        consumedCursors.removeAll()
+        stoppedCursor = nil
+        query = nil
+        filter = .all
         page = nil
         selection = nil
         body = nil
+        envelopeRecipient = nil
+        attachments = []
+        hasOmittedAttachments = false
         state = .signedOut
         await client.invalidate()
     }
@@ -79,6 +177,9 @@ public final class OfflineReadPresentation {
         request = UUID()
         state = .loading
         body = nil
+        envelopeRecipient = nil
+        attachments = []
+        hasOmittedAttachments = false
         return request
     }
 
@@ -105,6 +206,10 @@ public final class OfflineReadPresentation {
             if error == .cancelled || Task.isCancelled {
                 settleCancellation()
             } else {
+                if error == .attentionUnavailable {
+                    page = nil
+                    selection = nil
+                }
                 state = .failed(error)
             }
         }

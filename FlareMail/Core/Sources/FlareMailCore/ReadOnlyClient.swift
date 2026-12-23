@@ -6,6 +6,7 @@ public actor ReadOnlyClient {
     public enum Failure: Error, Equatable {
         case authorizationRequired, authorizationDenied, unsupported, retryableFailure
         case invalidOrigin, invalidMessageID, notFound, unexpectedStatus(Int), invalidResponse
+        case attentionUnavailable
         case cancelled, transportFailure
     }
 
@@ -23,17 +24,33 @@ public actor ReadOnlyClient {
         case inbox, sent, archive
     }
 
+    public enum MailboxFilter: String, Sendable {
+        case all, unread, starred, attention
+
+        func isSupported(in folder: Mailbox) -> Bool {
+            switch (folder, self) {
+            case (.sent, .all), (.sent, .attention), (.inbox, .all), (.inbox, .starred),
+                 (.inbox, .unread), (.archive, .all), (.archive, .starred), (.archive, .unread): true
+            default: false
+            }
+        }
+    }
+
     public struct Summary: Decodable, Sendable {
         public enum Source: String, Decodable, Sendable { case inbound, workspace }
         public let source: Source
         public let folder: Mailbox
         public let id, fromName, fromEmail, toEmail, subject, preview, sentAt: String
         public let read: Bool
+        public let starred: Bool?
 
         // A row can only be opened by the client that returned it.
         fileprivate var clientID: UUID?
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        fileprivate var pageFolder: Mailbox?
+        #endif
         private enum CodingKeys: CodingKey {
-            case source, folder, id, fromName, fromEmail, toEmail, subject, preview, sentAt, read
+            case source, folder, id, fromName, fromEmail, toEmail, subject, preview, sentAt, read, starred
         }
     }
 
@@ -42,11 +59,67 @@ public actor ReadOnlyClient {
         public fileprivate(set) var messages: [Summary]
         public let nextCursor: String?
         public let hasMore: Bool
+
+        func appending(_ next: Self) -> Self {
+            var seen = Set(messages.map(\.id))
+            let fresh = next.messages.filter { seen.insert($0.id).inserted }
+            return Self(folder: folder, messages: messages + fresh,
+                        nextCursor: next.nextCursor, hasMore: next.hasMore)
+        }
+    }
+
+
+
+    public struct InboundAttachment: Sendable, Equatable, Decodable {
+        public let filename: String
+        public let byteCount: Int64
+
+        private enum CodingKeys: String, CodingKey { case filename, size }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let rawName = try fields.decode(String.self, forKey: .filename)
+            let size = try fields.decode(Int64.self, forKey: .size)
+            let name = String(String.UnicodeScalarView(rawName.unicodeScalars.prefix(160).map { scalar in
+                switch scalar.properties.generalCategory {
+                case .control, .format, .lineSeparator, .paragraphSeparator: return "\u{FFFD}"
+                default: return scalar
+                }
+            })).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, size >= 0 else { throw Failure.invalidResponse }
+            filename = name
+            byteCount = size
+        }
     }
 
     public struct InboundDetail: Decodable, Sendable {
         public let body, envelopeRecipient: String
         public let recipientAddressId: String?
+        public let attachments: [InboundAttachment]
+        public let hasOmittedAttachments: Bool
+
+        private enum CodingKeys: String, CodingKey { case body, envelopeRecipient, recipientAddressId, attachments }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            body = try fields.decode(String.self, forKey: .body)
+            envelopeRecipient = try fields.decode(String.self, forKey: .envelopeRecipient)
+            recipientAddressId = try fields.decodeIfPresent(String.self, forKey: .recipientAddressId)
+            var results: [InboundAttachment] = []
+            var omitted = false
+            if var items = try? fields.nestedUnkeyedContainer(forKey: .attachments) {
+                for _ in 0..<32 where !items.isAtEnd {
+                    let item = try items.superDecoder()
+                    if let metadata = try? InboundAttachment(from: item) { results.append(metadata) }
+                    else { omitted = true }
+                }
+                omitted = omitted || !items.isAtEnd
+            } else if fields.contains(.attachments) {
+                omitted = true
+            }
+            attachments = results
+            hasOmittedAttachments = omitted
+        }
     }
 
     public struct SentBody: Decodable, Sendable {
@@ -70,6 +143,7 @@ public actor ReadOnlyClient {
     private let ownerID: String
     private var session: Session
     private let get: AuthorizedGET
+    private let sentGet: AuthorizedGET?
     private let now: @Sendable () -> Date
 
     public init(
@@ -81,7 +155,8 @@ public actor ReadOnlyClient {
 
     init(
         origin: URL, ownerID: String, session: Session,
-        now: @escaping @Sendable () -> Date, authorizedGET: @escaping AuthorizedGET
+        now: @escaping @Sendable () -> Date, authorizedGET: @escaping AuthorizedGET,
+        authorizedSentGET: AuthorizedGET? = nil
     ) throws(Failure) {
         guard let parsed = URLComponents(url: origin, resolvingAgainstBaseURL: false),
               parsed.scheme?.lowercased() == "https", let host = parsed.host, !host.isEmpty,
@@ -93,6 +168,7 @@ public actor ReadOnlyClient {
         self.ownerID = ownerID
         self.session = session
         self.get = authorizedGET
+        self.sentGet = authorizedSentGET
         self.now = now
     }
 
@@ -117,11 +193,14 @@ public actor ReadOnlyClient {
 
     /// Continue with a cursor from the same folder and query.
     public func mailbox(
-        _ folder: Mailbox, cursor: String? = nil, query: String? = nil
+        _ folder: Mailbox, cursor: String? = nil, query: String? = nil,
+        filter: MailboxFilter = .all
     ) async throws(Failure) -> Page {
+        guard filter.isSupported(in: folder) else { throw Failure.unsupported }
         var request = origin
         request.path = "/api/workspace/mailbox"
         var items = [URLQueryItem(name: "folder", value: folder.rawValue)]
+        if filter != .all { items.append(URLQueryItem(name: "filter", value: filter.rawValue)) }
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
         if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
             items.append(URLQueryItem(name: "q", value: query))
@@ -129,15 +208,103 @@ public actor ReadOnlyClient {
         request.queryItems = items
         // Preserve literal plus signs when the server decodes the query.
         request.percentEncodedQuery = request.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        let payload: MailboxPayload = try await load(request, requiring: .mailbox)
+        let payload: MailboxPayload = try await load(request, requiring: .mailbox,
+                                                   reportsUnsupportedAttention: filter == .attention)
         var page = payload.page
         let rowFolder: Mailbox = folder == .archive ? .inbox : folder
-        guard page.folder == folder, page.messages.allSatisfy({ $0.folder == rowFolder }) else {
+        guard page.folder == folder,
+              Set(page.messages.map(\.id)).count == page.messages.count,
+              page.messages.allSatisfy({ $0.folder == rowFolder &&
+                  (folder != .sent || $0.source == .workspace) }) else {
             throw Failure.invalidResponse
         }
-        for index in page.messages.indices { page.messages[index].clientID = clientID }
+        for index in page.messages.indices {
+            page.messages[index].clientID = clientID
+            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+            page.messages[index].pageFolder = folder
+            #endif
+        }
         return page
     }
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    enum TriageFailure: Error, Equatable {
+        case unsupported, denied, rejected, unconfirmed
+    }
+
+    public enum TriageAction: String, Sendable { case read, unread, star, unstar, archive }
+
+    struct TriageSelection: Sendable {
+        let id: String
+        let folder: Mailbox
+        fileprivate init(id: String, folder: Mailbox) { self.id = id; self.folder = folder }
+    }
+
+    private var triageSession: PREPasswordSession?
+
+    #if FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+    static func connectedTriageFixture(origin: URL, session: PREPasswordSession) async throws -> ReadOnlyClient {
+        let owner = "synthetic-loopback-owner"
+        let client = try ReadOnlyClient(origin: origin, ownerID: owner,
+            session: .authorized(origin: origin, ownerID: owner, capabilities: [.mailbox, .inboundDetail],
+                                 expiresAt: .distantFuture),
+            authorizedGET: { try await session.authorizedRead($0) })
+        await client.bindTriageSession(session)
+        return client
+    }
+
+    #endif
+
+    func bindTriageSession(_ session: PREPasswordSession) { triageSession = session }
+
+    func setReadExplicitly(_ read: Bool, for row: Summary) async throws {
+        try await triageExplicitly(read ? .read : .unread, for: row)
+    }
+
+    func triageExplicitly(_ action: TriageAction, for row: Summary) async throws {
+        try require(.mailbox)
+        #if !FLAREMAIL_INTERNAL_FEATURE || !FLAREMAIL_SELF_HOSTED
+        guard origin.host == "127.0.0.1", origin.port != nil else { throw TriageFailure.unsupported }
+        #endif
+        guard row.clientID == clientID, row.pageFolder == .inbox,
+              row.source == .inbound, row.folder == .inbox,
+              row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+              let expectedOrigin = origin.url, let session = triageSession else { throw TriageFailure.unsupported }
+        try await session.performSelectedTriage(
+            action, selection: .init(id: row.id, folder: .inbox), expectedOrigin: expectedOrigin
+        )
+        try require(.mailbox)
+    }
+    #endif
+
+    #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    struct OutboundReplySelection: Sendable {
+        let origin: URL
+        let id: String
+        let from: String
+        let subject: String
+        fileprivate init(origin: URL, id: String, from: String, subject: String) {
+            self.origin = origin
+            self.id = id
+            self.from = from
+            self.subject = subject
+        }
+
+        static func initForRevalidation(origin: URL, id: String, from: String, subject: String) -> Self {
+            .init(origin: origin, id: id, from: from, subject: subject)
+        }
+    }
+
+    func replyPlan(_ row: Summary) async throws -> InternalOutboundReply {
+        try require(.inboundDetail)
+        guard row.clientID == clientID, row.pageFolder == .inbox, row.source == .inbound, row.folder == .inbox,
+              row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+              let origin = origin.url, let session = triageSession else { throw Failure.unsupported }
+        let reply = try await session.ownedReplyPlan(selection: .init(origin: origin, id: row.id, from: row.fromEmail, subject: row.subject))
+        try require(.inboundDetail)
+        return reply
+    }
+    #endif
 
     public func inboundDetail(for message: Summary) async throws(Failure) -> InboundDetail {
         guard message.source == .inbound, message.folder == .inbox else { throw Failure.unsupported }
@@ -176,16 +343,24 @@ public actor ReadOnlyClient {
     private struct MailboxPayload: Decodable { let page: Page }
     private struct DetailPayload: Decodable { let detail: InboundDetail }
 
+    private struct ErrorEnvelope: Decodable {
+        struct Payload: Decodable { let code: String }
+        let ok: Bool
+        let error: Payload
+    }
+
     private func load<T: Decodable>(
-        _ request: URLComponents, requiring capability: Capability
+        _ request: URLComponents, requiring capability: Capability, reportsUnsupportedAttention: Bool = false
     ) async throws(Failure) -> T {
         try require(capability)
         guard let url = request.url else { throw Failure.invalidOrigin }
         let response: Response
         do {
-            response = try await get(url)
+            let fetch = capability == .sentBody ? (sentGet ?? get) : get
+            response = try await fetch(url)
         } catch {
             try require(capability)
+            if let failure = error as? Failure { throw failure }
             if error is CancellationError { throw .cancelled }
             switch (error as? URLError)?.code {
             case .cancelled: throw .cancelled
@@ -200,6 +375,13 @@ public actor ReadOnlyClient {
         case 401:
             invalidate()
             throw Failure.authorizationRequired
+        case 400 where reportsUnsupportedAttention:
+            if response.data.count <= 16_384,
+               let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: response.data),
+               !envelope.ok, envelope.error.code == "INVALID_FILTER" {
+                throw Failure.attentionUnavailable
+            }
+            throw Failure.unexpectedStatus(400)
         case 403: throw Failure.authorizationDenied
         case 404: throw Failure.notFound
         case 408, 429, 500, 502, 503, 504: throw Failure.retryableFailure

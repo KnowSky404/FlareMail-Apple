@@ -1,0 +1,203 @@
+import Foundation
+import Observation
+
+/// Executes the PRE sign-in and inbox UI against an in-memory server.
+/// No URLSession or real credential is accepted or persisted by the fixture.
+@MainActor @Observable
+public final class PREInboxFixture {
+    public enum Status: Equatable { case signedOut, connecting, inbox, denied, failed }
+
+    public private(set) var status: Status = .signedOut
+    public private(set) var reader: OfflineReadPresentation?
+    private var session: PREPasswordSession?
+    private var generation = UUID()
+
+    public init() {}
+
+    public func login(username: String, password: String) async {
+        guard status != .connecting, status != .inbox else { return }
+        status = .connecting
+        let current = UUID()
+        generation = current
+        let service = FixtureService()
+        let origin = URL(string: "https://read-demo.example")!
+        do {
+            let auth = try PREPasswordSession(origin: origin) { try await service.exchange($0) }
+            session = auth
+            try await auth.signIn(username: username, password: password)
+            let owner = "internal-test-fixture"
+            let core = try ReadOnlyClient(
+                origin: origin, ownerID: owner,
+                session: .authorized(origin: origin, ownerID: owner,
+                                     capabilities: [.mailbox, .inboundDetail], expiresAt: .distantFuture)
+            ) { try await service.get($0) }
+            let candidate = OfflineReadPresentation(client: core)
+            await candidate.load(.inbox)
+            guard current == generation else {
+                await candidate.signOut()
+                return
+            }
+            guard case .ready = candidate.state else {
+                await candidate.signOut()
+                try? await auth.signOut()
+                guard current == generation else { return }
+                session = nil
+                status = .failed
+                return
+            }
+            reader = candidate
+            status = .inbox
+        } catch {
+            guard current == generation else { return }
+            reader = nil
+            session = nil
+            status = (error as? PREPasswordSession.Failure) == .denied ? .denied : .failed
+        }
+    }
+
+    public func logout() async {
+        generation = UUID()
+        let retiringReader = reader
+        let retiringSession = session
+        reader = nil
+        session = nil
+        status = .signedOut
+        await retiringReader?.signOut()
+        try? await retiringSession?.signOut()
+    }
+}
+
+private actor FixtureService {
+    private var active = false
+    private let origin: SelfHostedOrigin
+    private let paginated: Bool
+
+    init(origin: SelfHostedOrigin = try! SelfHostedOrigin("https://read-demo.example"), paginated: Bool = false) {
+        self.origin = origin
+        self.paginated = paginated
+    }
+
+    func exchange(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        guard let url = request.url, acceptsOrigin(url), url.path == "/api/workspace/session"
+        else { return .init(status: 404, body: Data()) }
+        switch request.httpMethod {
+        case "GET": break
+        case "POST":
+            guard let data = request.httpBody,
+                  let login = try? JSONDecoder().decode(Login.self, from: data),
+                  login.username == "fixture", login.password == "synthetic-only", !login.remember
+            else { return .init(status: 401, body: Data()) }
+            active = true
+        case "DELETE": active = false
+        default: return .init(status: 405, body: Data())
+        }
+        let payload = Data("""
+            {"ok":true,"data":{"authenticated":\(active),"authMode":"local","authConfigured":true}}
+            """.utf8)
+        return .init(status: 200, body: payload)
+    }
+
+    func get(_ url: URL) throws -> ReadOnlyClient.Response {
+        guard active, acceptsOrigin(url) else { return .init(status: 401, data: Data()) }
+        #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+        if origin.url.host == "127.0.0.1", url.path == "/api/workspace/mailbox" {
+            return try BundledReadDemo.triagePage(url, read: targetRead, starred: starred, archived: archived)
+        }
+        #endif
+        return try BundledReadDemo.response(for: url, paginated: paginated)
+    }
+
+    #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+    private var targetRead = true
+    private var starred = true
+    private var archived = false
+
+    func mutate(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        guard active, !archived, let url = request.url, acceptsOrigin(url),
+              request.httpMethod == "POST", url.path == "/api/workspace/mailbox/mutate",
+              request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
+              let body = request.httpBody,
+              let payload = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              payload["ids"] as? [String] == ["email:demo-inbound"],
+              let scope = payload["scope"] as? [String: Any],
+              scope["section"] as? String == "inbox", scope["threadScope"] as? String == "selected",
+              scope["identityFilter"] is NSNull,
+              let command = payload["action"] as? String else { return .init(status: 404, body: Data()) }
+        switch command {
+        case "read": targetRead = true
+        case "unread": targetRead = false
+        case "star": starred = true
+        case "unstar": starred = false
+        case "archive": archived = true
+        default: return .init(status: 400, body: Data())
+        }
+        let movement: [[String: String]] = archived ? [["id": "email:demo-inbound", "from": "inbox", "to": "archive"]] : []
+        let item: [String: Any] = ["id": "email:demo-inbound", "folder": "inbox", "source": "inbound",
+            "read": targetRead, "starred": starred, "archivedAt": archived ? "2026-12-22T00:00:00Z" as Any : NSNull()]
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: [
+            "ok": true, "data": ["result": ["summaries": [item], "movement": movement]]
+        ]))
+    }
+    #endif
+
+    private func acceptsOrigin(_ url: URL) -> Bool {
+        origin.contains(url)
+    }
+
+    private struct Login: Decodable {
+        let username: String
+        let password: String
+        let remember: Bool
+    }
+}
+
+
+#if FLAREMAIL_SELF_HOSTED_UI_TEST
+extension SelfHostedInbox {
+    public static func fixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
+        var allowed = ["first.synthetic.example", "second.synthetic.example"]
+        #if FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+        if origin.url.port != nil { allowed.append("127.0.0.1") }
+        #endif
+        guard let host = origin.url.host, allowed.contains(host) else {
+            throw SelfHostedOrigin.Failure.invalidServiceURL
+        }
+        let service = FixtureService(origin: origin, paginated: true)
+        let session = try PREPasswordSession(origin: origin.url) { request in
+            if request.url?.path == "/api/workspace/session" { return try await service.exchange(request) }
+            #if FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+            if origin.url.host == "127.0.0.1", request.url?.path == "/api/workspace/mailbox/mutate" {
+                return try await service.mutate(request)
+            }
+            #endif
+            guard request.httpMethod == "GET", let url = request.url else {
+                return .init(status: 405, body: Data())
+            }
+            let response = try await service.get(url)
+            return .init(status: response.status, body: response.data)
+        }
+        return SelfHostedInbox(origin: origin, session: session, allowsSentText: true)
+    }
+}
+#endif
+
+#if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+extension SelfHostedInbox {
+    public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
+        guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
+        else { throw SelfHostedOrigin.Failure.invalidServiceURL }
+        let fixture = FixtureService(origin: origin, paginated: true)
+        let session = try PREPasswordSession(origin: origin.url) { request in
+            guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
+            if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if url.path == "/api/workspace/drafts", request.httpMethod == "POST" {
+                return .init(status: 401, body: Data())
+            }
+            guard request.httpMethod == "GET" else { return .init(status: 405, body: Data()) }
+            let response = try await fixture.get(url)
+            return .init(status: response.status, body: response.data)
+        }
+        return SelfHostedInbox(origin: origin, session: session)
+    }
+}
+#endif

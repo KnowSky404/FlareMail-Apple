@@ -1,0 +1,3 @@
+// Deliberate internal candidate. Default is read-only until enabled per session.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) FLAREMAIL_SELF_HOSTED FLAREMAIL_INTERNAL_FEATURE
+OTHER_SWIFT_FLAGS = $(inherited) -DFLAREMAIL_SELF_HOSTED -DFLAREMAIL_INTERNAL_FEATURE

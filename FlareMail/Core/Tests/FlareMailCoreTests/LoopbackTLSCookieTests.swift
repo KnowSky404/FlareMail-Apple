@@ -1,0 +1,404 @@
+#if FLAREMAIL_LOOPBACK_TLS_TEST && DEBUG
+import Foundation
+import Security
+import Testing
+@testable import FlareMailCore
+
+@Test(.timeLimit(.minutes(1))) @MainActor
+func loopbackTLSVerifiesFreshCookieJarsSessionReadbackAndRevocation() async throws {
+    let originString = try #require(ProcessInfo.processInfo.environment["FLAREMAIL_LOOPBACK_TEST_ORIGIN"])
+    let certificatePath = try #require(ProcessInfo.processInfo.environment["FLAREMAIL_LOOPBACK_TEST_CERT"])
+    let origin = try SelfHostedOrigin(originString)
+    let bytes = try Data(contentsOf: URL(fileURLWithPath: certificatePath))
+    let certificate = try #require(SecCertificateCreateWithData(nil, bytes as CFData))
+
+    func session() throws -> PREPasswordSession {
+        try PREPasswordSession.loopbackFixture(origin: origin.url, delegate: TestAnchoredLoopback(certificate))
+    }
+
+    let first = try session()
+    let firstInbox = SelfHostedInbox(origin: origin, session: first)
+    await firstInbox.signIn(username: "fixture", password: "synthetic-only")
+    #expect(firstInbox.status == .ready)
+    let firstReader = try #require(firstInbox.reader)
+    #expect(firstReader.page?.messages.first?.id == "email:loopback")
+    await firstInbox.open(messageID: "email:loopback", in: .inbox)
+    #expect(firstReader.body == "Synthetic TLS body")
+    #expect(firstReader.envelopeRecipient == "fixture@example.test")
+
+    // A second connection to the exact same origin must not inherit the
+    // first jar; signIn probes a fresh unauthenticated session first.
+    let second = try session()
+    let secondInbox = SelfHostedInbox(origin: origin, session: second)
+    await secondInbox.signIn(username: "fixture", password: "synthetic-only")
+    #expect(secondInbox.status == .ready)
+    await firstInbox.signOut()
+    #expect(firstInbox.reader == nil)
+    #expect(firstReader.body == nil)
+    #expect(firstInbox.status == .disconnected)
+    await secondInbox.open(messageID: "email:loopback", in: .inbox)
+    #expect(secondInbox.reader?.body == "Synthetic TLS body")
+    await secondInbox.signOut()
+
+    let rejected = try session()
+    await #expect(throws: PREPasswordSession.Failure.invalidResponse) {
+        try await rejected.signIn(username: "redirect-fixture", password: "synthetic-only")
+    }
+    _ = try? await rejected.signOut()
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_REAL_LOOPBACK_ORIGIN"] != nil),
+      .timeLimit(.minutes(1))) @MainActor
+func actualWorkerLoopbackValidatesReadOnlyNativeLifecycle() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let originString = try #require(environment["FLAREMAIL_REAL_LOOPBACK_ORIGIN"])
+    let certificatePath = try #require(environment["FLAREMAIL_REAL_LOOPBACK_CERT"])
+    let origin = try SelfHostedOrigin(originString)
+    try #require(origin.url.host == "127.0.0.1")
+    let certificateBytes = try Data(contentsOf: URL(fileURLWithPath: certificatePath))
+    let certificate = try #require(SecCertificateCreateWithData(nil, certificateBytes as CFData))
+    let audit = LoopbackRequestAudit()
+    let session = try PREPasswordSession.loopbackFixture(origin: origin.url,
+        delegate: TestAnchoredLoopback(certificate, host: "127.0.0.1", audit: audit))
+    let inbox = SelfHostedInbox(origin: origin, session: session)
+    // These values belong only to the checkout's local public E2E fixture.
+    await inbox.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    #expect(inbox.status == .ready)
+    let reader = try #require(inbox.reader)
+    await inbox.search("E2E HTML Safety", in: .inbox)
+    let messageID = "email:e2e-html-inbox-message"
+    let row = try #require(reader.page?.messages.first(where: { $0.id == messageID }))
+    #expect(!row.read)
+    await inbox.open(messageID: messageID, in: .inbox)
+    #expect(reader.body == "Safe HTML fixture text fallback.")
+    #expect(reader.envelopeRecipient == "e2e-admin@flaremail.test")
+    #expect(reader.attachments.map(\.filename) == ["logo.png"])
+    #expect(reader.attachments.first?.byteCount == 68)
+    await inbox.search("", in: .inbox)
+    await inbox.search("E2E HTML Safety", in: .inbox)
+    #expect(reader.page?.messages.first(where: { $0.id == messageID })?.read == false)
+    await inbox.signOut()
+    #expect(inbox.status == .disconnected)
+    #expect(inbox.reader == nil && reader.page == nil && reader.body == nil && reader.attachments.isEmpty)
+    let sessionRoute = "/api/workspace/session"
+    let inboxRoute = "GET /api/workspace/mailbox"
+    let expectedRequests = ["GET " + sessionRoute, "POST " + sessionRoute, "GET " + sessionRoute,
+        inboxRoute, inboxRoute, "GET /api/workspace/messages/email:e2e-html-inbox-message/detail",
+        inboxRoute, inboxRoute, "DELETE " + sessionRoute]
+    // The URLSession delegate is delivered separately from the async response.
+    for _ in 0..<20 where audit.snapshot().count < expectedRequests.count {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(audit.snapshot() == expectedRequests)
+}
+
+#if FLAREMAIL_LOOPBACK_DRAFT_TEST && !FLAREMAIL_SELF_HOSTED
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_DRAFT_WORKER_ORIGIN"] != nil),
+      .timeLimit(.minutes(1)))
+func actualWorkerDraftConflictRetainsNewerOwnedText() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let origin = try SelfHostedOrigin(try #require(environment["FLAREMAIL_DRAFT_WORKER_ORIGIN"]))
+    try #require(origin.url.host == "127.0.0.1")
+    let certificatePath = try #require(environment["FLAREMAIL_DRAFT_WORKER_CERT"])
+    let data = try Data(contentsOf: URL(fileURLWithPath: certificatePath))
+    let certificate = try #require(SecCertificateCreateWithData(nil, data as CFData))
+    let audit = LoopbackRequestAudit()
+    let first = try PREPasswordSession.loopbackFixture(origin: origin.url,
+        delegate: TestAnchoredLoopback(certificate, host: "127.0.0.1", audit: audit))
+    let second = try PREPasswordSession.loopbackFixture(origin: origin.url,
+        delegate: TestAnchoredLoopback(certificate, host: "127.0.0.1", audit: audit))
+    try await first.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    try await second.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    let original = try await first.saveDraftExplicitly(subject: "Synthetic native contract", body: "version one")
+    let owned = try await second.readOwnedInlineDraft(original.id, beginEditing: true)
+    #expect(owned.sentAt == original.sentAt && owned.body == "version one")
+    let next = try await second.saveDraftExplicitly(subject: "Synthetic native contract", body: "version two")
+    #expect(next.id == original.id && next.sentAt > original.sentAt)
+    await #expect(throws: PREPasswordSession.DraftSaveFailure.conflict) {
+        try await first.saveDraftExplicitly(subject: "Synthetic native contract", body: "stale version")
+    }
+    await #expect(throws: PREPasswordSession.DraftSaveFailure.indeterminate) {
+        try await first.saveDraftExplicitly(subject: "Synthetic native contract", body: "cannot retry")
+    }
+    let readback = try await first.readOwnedInlineDraft(original.id)
+    #expect(readback.sentAt == next.sentAt && readback.body == "version two")
+    try await first.signOut()
+    try await second.signOut()
+    let expected = ["GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
+                    "GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
+                    "POST /api/workspace/drafts", "GET /api/workspace/drafts/" + original.id,
+                    "POST /api/workspace/drafts", "POST /api/workspace/drafts",
+                    "GET /api/workspace/drafts/" + original.id,
+                    "DELETE /api/workspace/session", "DELETE /api/workspace/session"]
+    for _ in 0..<20 where audit.snapshot().count < expected.count {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(audit.snapshot() == expected)
+}
+#endif
+
+#if FLAREMAIL_LOOPBACK_TRIAGE_TEST && !FLAREMAIL_SELF_HOSTED
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_TRIAGE_WORKER_ORIGIN"] != nil),
+      .timeLimit(.minutes(1)))
+func actualWorkerExplicitReadAndUnreadUseOwnedInboxRows() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let originText = try #require(environment["FLAREMAIL_TRIAGE_WORKER_ORIGIN"])
+    let configured = try SelfHostedOrigin(originText)
+    let origin = configured.url
+    try #require(origin.host == "127.0.0.1")
+    let certPath = try #require(environment["FLAREMAIL_TRIAGE_WORKER_CERT"])
+    let bytes = try Data(contentsOf: URL(fileURLWithPath: certPath))
+    let cert = try #require(SecCertificateCreateWithData(nil, bytes as CFData))
+    let audit = LoopbackRequestAudit()
+    let session = try PREPasswordSession.loopbackFixture(origin: origin,
+        delegate: TestAnchoredLoopback(cert, host: "127.0.0.1", audit: audit))
+    try await session.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    let client = try await ReadOnlyClient.connectedTriageFixture(origin: origin, session: session)
+    let secondClient = try await ReadOnlyClient.connectedTriageFixture(origin: origin, session: session)
+    let subject = "E2E HTML Safety"
+    let target = "email:e2e-html-inbox-message"
+    let firstPage = try await client.mailbox(.inbox, query: subject)
+    let row = try #require(firstPage.messages.first { $0.id == target })
+    #expect(!row.read)
+    await #expect(throws: ReadOnlyClient.TriageFailure.unsupported) {
+        try await secondClient.setReadExplicitly(true, for: row)
+    }
+    try await client.setReadExplicitly(true, for: row)
+    let secondPage = try await client.mailbox(.inbox, query: subject)
+    let readRow = try #require(secondPage.messages.first { $0.id == target })
+    #expect(readRow.read)
+    try await client.setReadExplicitly(false, for: readRow)
+    let finalPage = try await client.mailbox(.inbox, query: subject)
+    #expect(finalPage.messages.first { $0.id == target }?.read == false)
+    try await session.signOut()
+    await #expect(throws: ReadOnlyClient.TriageFailure.denied) {
+        try await client.setReadExplicitly(true, for: row)
+    }
+    let expected = ["GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
+                    "GET /api/workspace/mailbox", "POST /api/workspace/mailbox/mutate",
+                    "GET /api/workspace/mailbox", "POST /api/workspace/mailbox/mutate",
+                    "GET /api/workspace/mailbox", "DELETE /api/workspace/session"]
+    for _ in 0..<20 where audit.snapshot().count < expected.count {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(audit.snapshot() == expected)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_STAR_WORKER_ORIGIN"] != nil),
+      .timeLimit(.minutes(1)))
+func actualWorkerExplicitStarUnstarArchiveUseOwnedInboxRows() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let origin = try SelfHostedOrigin(try #require(environment["FLAREMAIL_STAR_WORKER_ORIGIN"])).url
+    try #require(origin.host == "127.0.0.1")
+    let certificatePath = try #require(environment["FLAREMAIL_STAR_WORKER_CERT"])
+    let bytes = try Data(contentsOf: URL(fileURLWithPath: certificatePath))
+    let cert = try #require(SecCertificateCreateWithData(nil, bytes as CFData))
+    let audit = LoopbackRequestAudit()
+    let session = try PREPasswordSession.loopbackFixture(
+        origin: origin, delegate: TestAnchoredLoopback(cert, host: "127.0.0.1", audit: audit))
+    try await session.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    let client = try await ReadOnlyClient.connectedTriageFixture(origin: origin, session: session)
+    let otherClient = try await ReadOnlyClient.connectedTriageFixture(origin: origin, session: session)
+    let subject = "E2E HTML Safety"
+    let target = "email:e2e-html-inbox-message"
+    let first = try await client.mailbox(.inbox, query: subject)
+    let row = try #require(first.messages.first { $0.id == target && !$0.read })
+    await #expect(throws: ReadOnlyClient.TriageFailure.unsupported) {
+        try await otherClient.triageExplicitly(.archive, for: row)
+    }
+    try await client.triageExplicitly(.star, for: row)
+    let starred = try await client.mailbox(.inbox, query: subject, filter: .starred)
+    let starredRow = try #require(starred.messages.first { $0.id == target && !$0.read })
+    try await client.triageExplicitly(.unstar, for: starredRow)
+    let unstarred = try await client.mailbox(.inbox, query: subject, filter: .starred)
+    #expect(unstarred.messages.isEmpty)
+    let inbox = try await client.mailbox(.inbox, query: subject)
+    try await client.triageExplicitly(.archive, for: try #require(inbox.messages.first { $0.id == target }))
+    let after = try await client.mailbox(.inbox)
+    #expect(after.messages.allSatisfy { $0.id != target })
+    let archive = try await client.mailbox(.archive, query: subject)
+    let archivedRow = try #require(archive.messages.first { $0.id == target && !$0.read })
+    await #expect(throws: ReadOnlyClient.TriageFailure.unsupported) {
+        try await client.triageExplicitly(.star, for: archivedRow)
+    }
+    await #expect(throws: ReadOnlyClient.TriageFailure.rejected) {
+        try await client.triageExplicitly(.star, for: row)
+    }
+    try await session.signOut()
+    await #expect(throws: ReadOnlyClient.TriageFailure.denied) {
+        try await client.triageExplicitly(.star, for: row)
+    }
+    let post = "POST /api/workspace/mailbox/mutate", get = "GET /api/workspace/mailbox"
+    let expected = ["GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
+                    get, post, get, post, get, get, post, get, get, post, "DELETE /api/workspace/session"]
+    for _ in 0..<20 where audit.snapshot().count < expected.count {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(audit.snapshot() == expected)
+}
+#endif
+
+#if FLAREMAIL_LOOPBACK_DELIVERY_TEST && !FLAREMAIL_SELF_HOSTED
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_SEND_WORKER_ORIGIN"] != nil),
+      .timeLimit(.minutes(1)))
+func actualWorkerFakeComposeYieldsOneReceiptForExplicitReplay() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let originText = try #require(environment["FLAREMAIL_SEND_WORKER_ORIGIN"])
+    let origin = try SelfHostedOrigin(originText).url
+    try #require(origin.host == "127.0.0.1")
+    let path = try #require(environment["FLAREMAIL_SEND_WORKER_CERT"])
+    let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
+    let cert = try #require(SecCertificateCreateWithData(nil, bytes as CFData))
+    let audit = LoopbackRequestAudit()
+    let session = try PREPasswordSession.loopbackFixture(origin: origin,
+        delegate: TestAnchoredLoopback(cert, host: "127.0.0.1", audit: audit))
+    try await session.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    await #expect(throws: PREPasswordSession.FakeDeliveryFailure.invalidSelection) {
+        try await session.submitSyntheticComposeExplicitly(replaySameSubmission: true)
+    }
+    let first = try await session.submitSyntheticComposeExplicitly()
+    await #expect(throws: PREPasswordSession.FakeDeliveryFailure.invalidSelection) {
+        try await session.submitSyntheticComposeExplicitly()
+    }
+    let same = try await session.submitSyntheticComposeExplicitly(replaySameSubmission: true)
+    #expect(same == first)
+    try await session.signOut()
+    await #expect(throws: PREPasswordSession.FakeDeliveryFailure.unavailable) {
+        try await session.submitSyntheticComposeExplicitly(replaySameSubmission: true)
+    }
+    let expected = ["GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
+        "GET /__native_fake_delivery/test", "POST /api/send",
+        "GET /__native_fake_delivery/test", "POST /api/send", "DELETE /api/workspace/session"]
+    for _ in 0..<20 where audit.snapshot().count < expected.count {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(audit.snapshot() == expected)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_REPLY_WORKER_ORIGIN"] != nil),
+      .timeLimit(.minutes(1)))
+func actualWorkerFakeReplyUsesOwnedEnvelopeAndThread() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let originText = try #require(environment["FLAREMAIL_REPLY_WORKER_ORIGIN"])
+    let origin = try SelfHostedOrigin(originText).url
+    try #require(origin.host == "127.0.0.1")
+    let path = try #require(environment["FLAREMAIL_REPLY_WORKER_CERT"])
+    let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
+    let cert = try #require(SecCertificateCreateWithData(nil, bytes as CFData))
+    let audit = LoopbackRequestAudit()
+    let session = try PREPasswordSession.loopbackFixture(origin: origin,
+        delegate: TestAnchoredLoopback(cert, host: "127.0.0.1", audit: audit))
+    try await session.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    let reply = try await session.submitSyntheticComposeExplicitly(replyToOwnedFixture: true)
+    #expect(reply.data.message.toEmail == "support@flaremail.test")
+    #expect(reply.data.message.fromEmail == "e2e-admin@flaremail.test")
+    #expect(reply.data.message.inReplyTo == "<e2e-html-inbox-message@flaremail.test>")
+    try await session.signOut()
+    let expected = ["GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
+        "GET /api/workspace/messages/email:e2e-html-inbox-message/detail", "GET /__native_fake_delivery/test",
+        "POST /api/send", "DELETE /api/workspace/session"]
+    for _ in 0..<20 where audit.snapshot().count < expected.count { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(audit.snapshot() == expected)
+}
+#endif
+
+#if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_INTERNAL_OUTBOUND_ORIGIN"] != nil),
+      .timeLimit(.minutes(1))) @MainActor
+func actualInternalOutboundUsesExactReviewOnFakeWorker() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let originText = try #require(environment["FLAREMAIL_INTERNAL_OUTBOUND_ORIGIN"])
+    let origin = try SelfHostedOrigin(originText)
+    try #require(origin.url.host == "127.0.0.1")
+    let path = try #require(environment["FLAREMAIL_INTERNAL_OUTBOUND_CERT"])
+    let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
+    let cert = try #require(SecCertificateCreateWithData(nil, bytes as CFData))
+    let audit = LoopbackRequestAudit()
+    let session = try PREPasswordSession.loopbackFixture(origin: origin.url,
+        delegate: TestAnchoredLoopback(cert, host: "127.0.0.1", audit: audit))
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let ledger = InternalOutboundLedger(directory: directory)
+    await session.useOutboundLedgerForTests(ledger)
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
+    try #require(model.reader != nil)
+    await #expect(throws: CancellationError.self) { try await model.senderChoices() }
+    model.setMailboxEditsEnabled(true)
+    let senders = try await model.senderChoices()
+    let sender = try #require(senders.first { $0.email == "e2e-admin@flaremail.test" })
+    let plan = try await model.prepareOutboundReview(sender: sender, to: "recipient@flaremail.test",
+        subject: "Synthetic native fake delivery", body: "Disposable plain-text fake-delivery fixture.", reply: nil)
+    #expect(!audit.snapshot().contains("POST /api/send"))
+    #expect(plan.origin == origin.url && plan.from == sender.email && plan.to == "recipient@flaremail.test")
+    #expect(await model.submitOutboundReview(plan) == .accepted)
+    #expect(await model.submitOutboundReview(plan) == .rejected)
+    let subject = "E2E HTML Safety"
+    await model.search(subject, in: .inbox)
+    let reader = try #require(model.reader)
+    let row = try #require(reader.page?.messages.first { $0.id == "email:e2e-html-inbox-message" })
+    let reply = try await model.replyPlan(rowID: row.id, query: subject, filter: .all,
+                                         pageToken: reader.fixtureTriagePageToken)
+    #expect(reply.recipient == "support@flaremail.test" && reply.senderID == sender.id)
+    let final = try await model.prepareOutboundReview(sender: sender, to: reply.recipient,
+        subject: reply.subject, body: "Disposable synthetic reply.", reply: reply)
+    #expect(audit.snapshot().filter { $0 == "POST /api/send" }.count == 1)
+    #expect(await model.submitOutboundReview(final) == .accepted)
+    await model.signOut()
+    #expect(await model.submitOutboundReview(final) == .retired)
+    let methods = audit.snapshot().filter { !$0.hasPrefix("GET ") }
+    #expect(try !ledger.isPending(origin: origin.url))
+    #expect(methods == ["POST /api/workspace/session", "POST /api/send", "POST /api/send",
+                        "DELETE /api/workspace/session"])
+}
+#endif
+
+private final class LoopbackRequestAudit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [String] = []
+
+    func append(method: String, path: String) { lock.withLock { requests.append(method + " " + path) } }
+    func snapshot() -> [String] { lock.withLock { requests } }
+}
+/// Used only by the explicit, Debug TLS test. The certificate applies to
+/// the URLSession challenge only; no keychain trust setting is altered.
+private final class TestAnchoredLoopback: NoRedirects, @unchecked Sendable {
+    private let certificate: SecCertificate
+    private let host: String
+    private let audit: LoopbackRequestAudit?
+
+    init(_ certificate: SecCertificate, host: String = "localhost", audit: LoopbackRequestAudit? = nil) {
+        self.certificate = certificate
+        self.host = host
+        self.audit = audit
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        for transaction in metrics.transactionMetrics {
+            if let method = transaction.request.httpMethod, let url = transaction.request.url {
+                audit?.append(method: method, path: url.path)
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              space.host == host, let trust = space.serverTrust,
+              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString)) == errSecSuccess,
+              SecTrustSetAnchorCertificates(trust, [certificate] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil)
+        else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+
+}
+#endif

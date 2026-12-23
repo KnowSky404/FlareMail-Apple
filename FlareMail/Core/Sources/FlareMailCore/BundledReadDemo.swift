@@ -17,19 +17,30 @@ extension OfflineReadPresentation {
     }
 }
 
-private enum BundledReadDemo {
+enum BundledReadDemo {
     private struct Row: Encodable {
         let id, source, folder, fromName, fromEmail, toEmail, subject: String
         let preview = ""
         let sentAt = "2026-01-01T10:00:00Z"
-        let read = true
+        var read = true
+        var starred = false
+        var needsAttention = false
     }
 
     private struct Page: Encodable {
         let folder: String
         let messages: [Row]
-        let nextCursor: String? = nil
-        let hasMore = false
+        let nextCursor: String?
+        var hasMore: Bool { nextCursor != nil }
+
+        private enum CodingKeys: String, CodingKey { case folder, messages, nextCursor, hasMore }
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(folder, forKey: .folder)
+            try values.encode(messages, forKey: .messages)
+            try values.encode(nextCursor, forKey: .nextCursor)
+            try values.encode(hasMore, forKey: .hasMore)
+        }
     }
 
     private struct Envelope<Payload: Encodable>: Encodable {
@@ -41,7 +52,17 @@ private enum BundledReadDemo {
     private static let inbound = Row(
         id: "email:demo-inbound", source: "inbound", folder: "inbox",
         fromName: "Juniper Library", fromEmail: "desk@juniper.example",
-        toEmail: recipient, subject: "Your library hold is ready"
+        toEmail: recipient, subject: "Your library hold is ready", starred: true
+    )
+    private static let secondInbound = Row(
+        id: "email:demo-inbound-second", source: "inbound", folder: "inbox",
+        fromName: "Second Test Sender", fromEmail: "sender@demo.example",
+        toEmail: recipient, subject: "Second test message", read: false
+    )
+    private static let archived = Row(
+        id: "email:demo-archive", source: "inbound", folder: "inbox",
+        fromName: "Archive Test Sender", fromEmail: "archive@demo.example",
+        toEmail: recipient, subject: "Archived test message"
     )
     private static let sent = Row(
         id: "demo-sent", source: "workspace", folder: "sent",
@@ -49,31 +70,88 @@ private enum BundledReadDemo {
         toEmail: "desk@juniper.example", subject: "Thanks for holding the book"
     )
 
-    static func response(for url: URL) throws -> ReadOnlyClient.Response {
+    private static let deliveryIssue = Row(
+        id: "demo-delivery-issue", source: "workspace", folder: "sent",
+        fromName: "Demo Reader", fromEmail: recipient,
+        toEmail: "delivery@demo.example", subject: "Delivery needs attention", needsAttention: true
+    )
+
+    static func response(for url: URL, paginated: Bool = false) throws -> ReadOnlyClient.Response {
         switch url.path {
         case "/api/workspace/mailbox":
-            let folder = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "folder" })?.value
+            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let folder = params.first(where: { $0.name == "folder" })?.value
+            let query = params.first(where: { $0.name == "q" })?.value ?? ""
+            let filter = params.first(where: { $0.name == "filter" })?.value ?? "all"
+            if paginated, !query.isEmpty || filter != "all" {
+                // This is intentionally a bounded UI fixture, not a replica
+                // of the upstream search parser or index.
+                let candidates: [Row]
+                switch folder {
+                case "inbox": candidates = [inbound, secondInbound]
+                case "archive": candidates = [archived]
+                case "sent": candidates = [sent, deliveryIssue]
+                default: return .init(status: 400, data: Data())
+                }
+                guard let folder else { return .init(status: 400, data: Data()) }
+                return try page(folder, rows: candidates.filter { row in
+                    (query.isEmpty || row.subject.localizedCaseInsensitiveContains(query))
+                        && (filter == "all" || (filter == "starred" && row.starred) || (filter == "unread" && !row.read) || (filter == "attention" && row.needsAttention))
+                })
+            }
             switch folder {
+            case "inbox" where paginated:
+                let cursor = params.first(where: { $0.name == "cursor" })?.value
+                if cursor == "synthetic+second" { return try page("inbox", rows: [secondInbound]) }
+                if cursor == nil { return try page("inbox", rows: [inbound], next: "synthetic+second") }
+                return .init(status: 400, data: Data())
             case "inbox": return try page("inbox", rows: [inbound])
-            case "sent": return try page("sent", rows: [sent])
-            case "archive": return try page("archive", rows: [])
+            case "sent": return try page("sent", rows: paginated ? [sent, deliveryIssue] : [sent])
+            case "archive": return try page("archive", rows: paginated ? [archived] : [])
             default: return .init(status: 400, data: Data())
             }
+        case "/api/workspace/messages/email:demo-inbound/detail" where paginated:
+            return .init(status: 200, data: Data(#"{"ok":true,"data":{"detail":{"body":"The book is at the front desk through Sunday.","envelopeRecipient":"reader@demo.example","attachments":[{"filename":"library-note.txt","size":815,"downloadUrl":"https://blocked.invalid/never-fetch"}]}}}"#.utf8))
         case "/api/workspace/messages/email:demo-inbound/detail":
             return try encode(["detail": [
                 "body": "The book is at the front desk through Sunday.",
                 "envelopeRecipient": recipient
             ]])
+        case "/api/workspace/messages/email:demo-inbound-second/detail" where paginated:
+            return try encode(["detail": [
+                "body": "Your second test message is ready.", "envelopeRecipient": recipient
+            ]])
+        case "/api/workspace/messages/email:demo-archive/detail" where paginated:
+            return try encode(["detail": [
+                "body": "This test message is archived.", "envelopeRecipient": recipient
+            ]])
         case "/api/workspace/messages/demo-sent/body":
             return try encode(["body": "Thanks. I’ll stop by before Sunday."])
+        case "/api/workspace/messages/demo-delivery-issue/body" where paginated:
+            return try encode(["body": "Synthetic delivery failure example."])
         default:
             return .init(status: 404, data: Data())
         }
     }
 
-    private static func page(_ folder: String, rows: [Row]) throws -> ReadOnlyClient.Response {
-        try encode(["page": Page(folder: folder, messages: rows)])
+    #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+    static func triagePage(_ url: URL, read: Bool, starred: Bool, archived: Bool) throws -> ReadOnlyClient.Response {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let folder = items.first { $0.name == "folder" }?.value ?? ""
+        let filter = items.first { $0.name == "filter" }?.value ?? "all"
+        let query = items.first { $0.name == "q" }?.value ?? ""
+        var row = inbound
+        row.read = read
+        row.starred = starred
+        let matchesFolder = archived ? folder == "archive" : folder == "inbox"
+        let matchesFilter = filter == "all" || (filter == "starred" && starred) || (filter == "unread" && !read)
+        let matchesQuery = query.isEmpty || row.subject.localizedCaseInsensitiveContains(query)
+        return try page(folder, rows: matchesFolder && matchesFilter && matchesQuery ? [row] : [])
+    }
+    #endif
+
+    private static func page(_ folder: String, rows: [Row], next: String? = nil) throws -> ReadOnlyClient.Response {
+        try encode(["page": Page(folder: folder, messages: rows, nextCursor: next)])
     }
 
     private static func encode<Payload: Encodable>(_ payload: Payload) throws -> ReadOnlyClient.Response {

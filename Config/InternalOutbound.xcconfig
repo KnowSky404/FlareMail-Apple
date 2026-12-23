@@ -1,0 +1,5 @@
+// Explicit genuine internal feature plus confirmed single-recipient sending.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) FLAREMAIL_SELF_HOSTED FLAREMAIL_INTERNAL_FEATURE FLAREMAIL_INTERNAL_OUTBOUND
+OTHER_SWIFT_FLAGS = $(inherited) -DFLAREMAIL_SELF_HOSTED -DFLAREMAIL_INTERNAL_FEATURE -DFLAREMAIL_INTERNAL_OUTBOUND
+// This is the only shipping profile using fstat/lstat on its app-owned interlock.
+EXCLUDED_SOURCE_FILE_NAMES =
