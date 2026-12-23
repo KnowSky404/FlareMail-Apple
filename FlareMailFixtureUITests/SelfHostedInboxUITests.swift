@@ -42,67 +42,94 @@ final class SelfHostedInboxUITests: XCTestCase {
         address.typeText("https://draft-expiry.synthetic.example")
         app.buttons["Review server address"].tap()
         let username = app.textFields["Username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        guard revealFormElement(app, username) else { return }
         username.tap()
         username.typeText("fixture")
         let password = app.secureTextFields["Password"]
+        guard revealFormElement(app, password) else { return }
         password.tap()
         password.typeText("synthetic-only")
-        app.buttons["Connect"].tap()
+        let connect = app.buttons["Connect"]
+        guard revealFormElement(app, connect) else { return }
+        connect.tap()
         selectWorkspaceTab(app, "Drafts")
         XCTAssertTrue(app.staticTexts["Plain-text drafts"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Draft listing is not available in this version."].exists)
-        XCTAssertTrue(app.staticTexts["Enable mailbox changes in Settings to save plain-text drafts."].exists)
+        guard revealFormElement(app, app.staticTexts["Draft listing is not available in this version."],
+                                requireHittable: false),
+              revealFormElement(app, app.staticTexts["Enable mailbox changes in Settings to save plain-text drafts."],
+                                requireHittable: false) else { return }
         XCTAssertFalse(app.buttons["New plain-text draft"].exists)
         selectWorkspaceTab(app, "Settings")
-        XCTAssertTrue(app.staticTexts["Signed in"].waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://draft-expiry.synthetic.example")
+        let origin = app.staticTexts["reviewed-server-origin"]
+        guard revealFormElement(app, origin, requireHittable: false) else { return }
+        XCTAssertEqual(origin.label, "https://draft-expiry.synthetic.example")
+        guard revealFormElement(app, app.staticTexts["Signed in"], requireHittable: false) else { return }
         let enable = app.switches["Allow mailbox changes for this session"]
-        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        guard revealFormElement(app, enable) else { return }
         XCTAssertEqual(enable.value as? String, "0")
         enable.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         selectWorkspaceTab(app, "Drafts")
         let start = app.buttons["New plain-text draft"]
-        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        guard revealFormElement(app, start) else { return }
         start.tap()
         let subject = app.textFields["Subject"]
-        XCTAssertTrue(subject.waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["draft-editor-origin"].label, "https://draft-expiry.synthetic.example")
+        let editorOrigin = app.staticTexts["draft-editor-origin"]
+        guard revealFormElement(app, editorOrigin, requireHittable: false) else { return }
+        XCTAssertEqual(editorOrigin.label, "https://draft-expiry.synthetic.example")
         let save = app.buttons["Save draft"]
+        guard revealFormElement(app, save, requireHittable: false) else { return }
         XCTAssertFalse(save.isEnabled)
+        guard revealFormElement(app, app.staticTexts["draft-subject-byte-count"],
+                                towardBottom: false, requireHittable: false) else { return }
         XCTAssertEqual(app.staticTexts["draft-subject-byte-count"].label, "0 / 998 bytes")
+        guard revealFormElement(app, subject, towardBottom: false) else { return }
         subject.tap()
         subject.typeText("Unsaved subject")
+        guard revealFormElement(app, app.staticTexts["draft-subject-byte-count"],
+                                requireHittable: false) else { return }
         XCTAssertEqual(app.staticTexts["draft-subject-byte-count"].label, "15 / 998 bytes")
         let body = app.textViews["Draft body"]
+        guard revealFormElement(app, body) else { return }
         body.tap()
         body.typeText("Unsaved body must remain")
         // A larger writing surface may put the count and Save below the keyboard.
         revealDraftAction(app, save)
+        guard revealFormElement(app, app.staticTexts["draft-body-byte-count"],
+                                towardBottom: false, requireHittable: false) else { return }
         assertDraftByteCount(app, identifier: "draft-body-byte-count", used: 24, limit: 2048)
+        revealDraftAction(app, save)
         XCTAssertTrue(save.isEnabled)
         XCTAssertFalse(app.buttons["Send"].exists)
         attachDraftScreenshot(app, name: "Draft editor before confirmation", origin: "https://draft-expiry.synthetic.example")
         save.tap()
         XCTAssertTrue(app.alerts.buttons["Save to this server"].waitForExistence(timeout: 8))
         app.alerts.buttons["Keep editing"].tap()
+        guard revealFormElement(app, body, towardBottom: false) else { return }
         XCTAssertEqual(body.value as? String, "Unsaved body must remain")
         revealDraftAction(app, save)
         save.tap()
         app.alerts.buttons["Save to this server"].tap()
         let retiredSubject = app.staticTexts["retired-draft-subject"]
-        XCTAssertTrue(retiredSubject.waitForExistence(timeout: 8))
+        // Retirement may reflow the native lazy form. Reach the recovery
+        // action above long retained content, then verify both original fields.
+        let copy = app.buttons["Copy draft text"]
+        guard revealFormElement(app, copy, towardBottom: false) else { return }
+        XCTAssertTrue(copy.isEnabled)
+        attachDraftScreenshot(app, name: "Draft retirement and recovery", origin: "https://draft-expiry.synthetic.example")
+        guard revealFormElement(app, retiredSubject, requireHittable: false) else { return }
         XCTAssertEqual(retiredSubject.label, "Unsaved subject")
-        XCTAssertEqual(app.staticTexts["retired-draft-body"].label, "Unsaved body must remain")
-        XCTAssertTrue(app.buttons["Copy draft text"].exists)
+        let retiredBody = app.staticTexts["retired-draft-body"]
+        guard revealFormElement(app, retiredBody, requireHittable: false) else { return }
+        XCTAssertEqual(retiredBody.label, "Unsaved body must remain")
+        guard revealFormElement(app, save, requireHittable: false) else { return }
         XCTAssertFalse(save.isEnabled)
         XCTAssertFalse(app.textViews["Draft body"].exists)
         XCTAssertFalse(app.buttons["Send"].exists)
-        revealDraftAction(app, app.buttons["Copy draft text"])
-        attachDraftScreenshot(app, name: "Draft retirement and recovery", origin: "https://draft-expiry.synthetic.example")
         app.buttons["Close"].tap()
         app.alerts.buttons["Keep editing"].tap()
-        XCTAssertTrue(retiredSubject.exists)
+        guard revealFormElement(app, retiredSubject, towardBottom: false,
+                                requireHittable: false) else { return }
+        XCTAssertEqual(retiredSubject.label, "Unsaved subject")
         app.buttons["Close"].tap()
         app.alerts.buttons["Close editor"].tap()
         XCTAssertTrue(app.buttons["Change server or sign out"].waitForExistence(timeout: 8))
@@ -782,36 +809,53 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(reviewed.waitForExistence(timeout: 8))
         XCTAssertEqual(reviewed.label, "https://first.synthetic.example")
         XCTAssertTrue(app.staticTexts["Address reviewed. This session is not authenticated yet."].exists)
-        XCTAssertTrue(app.staticTexts["Only sign in if this is your server."].exists)
         XCTAssertFalse(app.staticTexts["Signed in"].exists)
-        XCTAssertFalse(app.buttons["Connect"].isEnabled)
         keepSyntheticLandingScreenshot(app, name: "Reviewed setup, no credentials entered")
+        guard revealFormElement(app, app.staticTexts["Only sign in if this is your server."],
+                                requireHittable: false) else { return }
+        let disabledConnect = app.buttons["Connect"]
+        guard revealFormElement(app, disabledConnect, requireHittable: false) else { return }
+        XCTAssertFalse(disabledConnect.isEnabled)
 
         let username = app.textFields["Username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        guard revealFormElement(app, username, towardBottom: false) else { return }
         username.tap()
         username.typeText("fixture")
         let password = app.secureTextFields["Password"]
+        guard revealFormElement(app, password) else { return }
         password.tap()
         password.typeText("synthetic-only")
-        app.buttons["Connect"].tap()
+        let connect = app.buttons["Connect"]
+        guard revealFormElement(app, connect) else { return }
+        connect.tap()
         let row = app.buttons["Your library hold is ready"]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
 
         selectWorkspaceTab(app, "Settings")
-        XCTAssertTrue(app.staticTexts["Signed in"].waitForExistence(timeout: 8))
+        guard revealFormElement(app, reviewed, requireHittable: false) else { return }
         XCTAssertEqual(reviewed.label, "https://first.synthetic.example")
         XCTAssertFalse(app.staticTexts["Address reviewed. This session is not authenticated yet."].exists)
-        XCTAssertTrue(app.buttons["Change server or sign out"].isEnabled)
-        XCTAssertTrue(appearancePicker(app).exists)
-        XCTAssertTrue(app.staticTexts["Synthetic test connection"].exists)
+        guard revealFormElement(app, app.staticTexts["Signed in"], requireHittable: false) else { return }
+        let signOut = app.buttons["Change server or sign out"]
+        guard revealFormElement(app, signOut) else { return }
+        XCTAssertTrue(signOut.isEnabled)
+        guard revealFormElement(app, appearancePicker(app)),
+              revealFormElement(app, app.staticTexts["Synthetic test connection"], requireHittable: false) else { return }
         XCTAssertFalse(app.switches["Allow mailbox changes for this session"].exists)
+        // At accessibility sizes the server row can be lazily removed while
+        // inspecting the permissions below. Return to the exact synthetic
+        // origin before the screenshot; never relax the safety guard.
+        guard revealFormElement(app, reviewed, towardBottom: false, requireHittable: false) else { return }
+        XCTAssertEqual(reviewed.label, "https://first.synthetic.example")
         keepSyntheticLandingScreenshot(app, name: "Authenticated synthetic settings")
 
         selectWorkspaceTab(app, "Drafts")
         XCTAssertTrue(app.staticTexts["Draft practice"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Synthetic draft practice. No real mailbox is modified."].exists)
-        XCTAssertTrue(app.buttons["Practice drafting"].isEnabled)
+        guard revealFormElement(app, app.staticTexts["Synthetic draft practice. No real mailbox is modified."],
+                                requireHittable: false) else { return }
+        let practice = app.buttons["Practice drafting"]
+        guard revealFormElement(app, practice) else { return }
+        XCTAssertTrue(practice.isEnabled)
         XCTAssertFalse(app.buttons["New plain-text draft"].exists)
         XCTAssertFalse(app.buttons["Send confirmed message"].exists)
         keepSyntheticLandingScreenshot(app, name: "Synthetic draft landing")
@@ -1098,6 +1142,76 @@ final class SelfHostedInboxUITests: XCTestCase {
         returnToMail(app)
     }
 
+    @MainActor func testIPadLiveAccessibilityTypePreservesReaderRoute() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FLAREMAIL_LIVE_DYNAMIC_TYPE_TEST"] == "1",
+                          "Run only with the dedicated simulator type-change harness")
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        XCTAssertFalse(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory)
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertGreaterThanOrEqual(app.frame.width, 760)
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://large-list.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        guard revealFormElement(app, username) else { return }
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        guard revealFormElement(app, password) else { return }
+        password.tap()
+        password.typeText("synthetic-only")
+        let connect = app.buttons["Connect"]
+        guard revealFormElement(app, connect) else { return }
+        connect.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch.waitForExistence(timeout: 8))
+        let target = app.buttons["Synthetic message 020"]
+        let list = app.descendants(matching: .any)["mail-list"].firstMatch
+        for _ in 0..<12 {
+            if target.isHittable { break }
+            list.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(target.isHittable)
+        target.tap()
+        let close = app.buttons["close-split-reader"]
+        let bodyQuery = app.staticTexts.matching(identifier: "mail-reader-body")
+        let body = bodyQuery.element
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTContext.runActivity(named: "FLAREMAIL_LIVE_TYPE_READY_MAX") { _ in
+            let compact = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in !close.exists && bodyQuery.count == 1 }, object: nil)
+            wait(for: [compact], timeout: 35)
+        }
+        XCTAssertFalse(close.exists)
+        XCTAssertEqual(bodyQuery.count, 1, "Single settled compact reader")
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        for title in ["Mail", "Drafts", "Settings"] { XCTAssertTrue(workspaceTab(app, title).exists) }
+        keepSyntheticScreenshot(app, name: "Live accessibility single-pane reader")
+        XCTContext.runActivity(named: "FLAREMAIL_LIVE_TYPE_READY_STANDARD") { _ in
+            let split = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in
+                    close.exists && close.isHittable && bodyQuery.count == 1 && target.isHittable
+                }, object: nil)
+            wait(for: [split], timeout: 35)
+        }
+        XCTAssertTrue(close.isHittable)
+        XCTAssertEqual(bodyQuery.count, 1, "Single settled split reader")
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTAssertTrue(target.isHittable)
+        keepSyntheticScreenshot(app, name: "Live restored split reader")
+        returnToMail(app)
+        target.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 2.")
+        returnToMail(app)
+    }
+
     @MainActor func testLargeMailboxAccessibilityLayout() {
         XCTAssertTrue(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
                       "Use a dedicated simulator configured with an accessibility text size")
@@ -1110,19 +1224,24 @@ final class SelfHostedInboxUITests: XCTestCase {
         address.typeText("https://large-list.synthetic.example")
         app.buttons["Review server address"].tap()
         let username = app.textFields["Username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        guard revealFormElement(app, username) else { return }
         username.tap()
         username.typeText("fixture")
         let password = app.secureTextFields["Password"]
+        guard revealFormElement(app, password) else { return }
         password.tap()
         password.typeText("synthetic-only")
-        app.buttons["Connect"].tap()
+        let connect = app.buttons["Connect"]
+        guard revealFormElement(app, connect) else { return }
+        connect.tap()
         let first = app.buttons["Synthetic message 001"]
         for _ in 0..<8 {
             if first.isHittable { break }
             app.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(first.isHittable, "Summary row must remain reachable with accessibility text size")
+        XCTAssertFalse(app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch.exists,
+                       "Accessibility text size must use the full-width list")
         let value = first.value as? String ?? ""
         XCTAssertTrue(value.contains("Synthetic Sender 001"))
         XCTAssertTrue(value.contains("Unread"))
@@ -1130,6 +1249,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         keepSyntheticScreenshot(app, name: "Large mailbox accessibility size")
         first.tap()
         XCTAssertTrue(app.navigationBars["Message"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["close-split-reader"].exists)
         let subject = app.staticTexts["mail-reader-subject"]
         XCTAssertTrue(subject.waitForExistence(timeout: 8))
         let body = app.staticTexts["mail-reader-body"]
@@ -1273,22 +1393,49 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(normalized, "\(used)/\(limit)bytes")
     }
 
+    /// SwiftUI Form cells are lazy at large Dynamic Type. Scroll inside the
+    /// actual on-screen collection, not the whole iPad window; only enabled
+    /// interactive targets must meet the strict hit test. A deliberately
+    /// disabled control may be inspected without pretending it is actionable.
+    @MainActor @discardableResult
+    private func revealFormElement(_ app: XCUIApplication, _ element: XCUIElement,
+                                   towardBottom: Bool = true, requireHittable: Bool = true) -> Bool {
+        func ready() -> Bool {
+            guard element.exists else { return false }
+            return requireHittable ? element.isHittable : element.frame.intersects(app.frame)
+        }
+        if ready() { return true }
+        _ = element.waitForExistence(timeout: 2)
+        if ready() { return true }
+        for direction in [towardBottom, !towardBottom] {
+            for _ in 0..<10 {
+                let collections = app.collectionViews.allElementsBoundByIndex
+                let scrolls = app.scrollViews.allElementsBoundByIndex
+                // An accessible collection itself can report not hittable
+                // because its cells, rather than the container, own taps.
+                // Use the visible frontmost scroll bounds and keep the final
+                // control's own hit assertion strict.
+                let visible: (XCUIElement) -> Bool = {
+                    !$0.frame.isEmpty && $0.frame.intersects(app.frame)
+                }
+                guard let form = collections.last(where: visible) ?? scrolls.last(where: visible)
+                else { break }
+                let upper = 0.24
+                let lower = app.keyboards.firstMatch.exists ? 0.52 : 0.78
+                let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: direction ? lower : upper))
+                let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: direction ? upper : lower))
+                start.press(forDuration: 0.05, thenDragTo: end)
+                if ready() { return true }
+            }
+        }
+        XCTFail("Native form element is not reachable: \(element)")
+        return false
+    }
+
     @MainActor private func revealDraftAction(_ app: XCUIApplication, _ button: XCUIElement) {
         let done = app.buttons["draft-keyboard-done"]
         if done.exists, done.isHittable { done.tap() }
-        for _ in 0..<4 where !button.isHittable {
-            let collection = app.collectionViews.containing(.button, identifier: button.label).firstMatch
-            let scroll = app.scrollViews.containing(.button, identifier: button.label).firstMatch
-            let form = collection.exists ? collection : scroll
-            guard form.exists else {
-                XCTFail("The draft action must belong to a scrollable native form")
-                break
-            }
-            // Use the modal's actual scroll bounds, not the full iPad window.
-            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.76))
-            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.26))
-            start.press(forDuration: 0.05, thenDragTo: end)
-        }
+        revealFormElement(app, button)
         XCTAssertTrue(button.isHittable, "Draft action must be reachable while editing")
     }
 
