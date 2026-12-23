@@ -44,7 +44,7 @@ Choose **Mailbox → Try read-only demo** to open the bundled sample Inbox and S
 
 The local Swift suite covers message data, mailbox state and [offline session checks and synthetic inbound and sent responses](docs/READ_ONLY_CONTRACT.md). Xcode 27.2 built both unsigned simulator configurations, and the offline inbox launched on an iPhone Air simulator running iOS 27.2. Automated UI and physical-device checks remain pending.
 
-See [Development](docs/DEVELOPMENT.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), [Design](DESIGN.md) and [Contribution guidelines](CONTRIBUTING.md). Native builds require macOS and Xcode; Linux development alone cannot validate Apple SDK code.
+See [Development](docs/DEVELOPMENT.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), [Design](DESIGN.md), [native UI/UX redesign plan (not yet implemented)](docs/UI_UX_REDESIGN.md) and [Contribution guidelines](CONTRIBUTING.md). Native builds require macOS and Xcode; Linux development alone cannot validate Apple SDK code.
 
 ## Security
 

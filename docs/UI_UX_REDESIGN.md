@@ -1,0 +1,73 @@
+# Native UI/UX redesign — iteration contract
+
+**Status:** Owner-approved design direction (2026-12-23), design only. No app code, capabilities, config, signing, deployment or release changed.
+
+## Evidence and scope
+
+- Owner feedback 2026-12-23: latest TestFlight functionality manually accepted; redesign appearance and interaction. Owner report, not independent visual/performance verification.
+- Source actually reviewed: [native main 32ccdc5](https://github.com/KnowSky404/FlareMail-Apple/tree/32ccdc5ae726e33eab359d78d0c59ca3c0c70cd36b6227bf518e21425b9c4966), older offline demo. `FlareMailApp.swift` roots at `InboxView`: single `NavigationStack`, plain List, toolbar menu contains folder, identity, search scope/read filters, separate plain-text reader. These are source observations, not inspection of accepted TF binary. Demo and state guards must remain.
+- [Web c655e89](https://github.com/KnowSky404/FlareMail/tree/c655e89ef8be342c4e8fa49be99f45209bbc7076) DESIGN.md/src/app.css: same task hierarchy and brand, no copying dashboard or implementation.
+- Accepted Build 2 handoff reports exact HTTPS self-hosted origin, normal username/password and scoped session; inbox detail, opaque-cursor paging/search, Inbox/Archive All/Unread/Starred, confirmed selected-row read/unread/star/archive; Sent read-only summary, attachment name/size metadata only; limited local plain-text drafts; one-recipient plain-text new/reply only with explicit internal outbound profile and authoritative From. Existing durable uncertainty marker blocks replay after ambiguous send. Preserve these reported constraints; they are not inferred features of remote main.
+- Before changing code verify accepted Build 2 exact commit/worktree or later accepted source, compare current main and reconcile separately. No destructive reset or overwrite, no loss of local-only functionality. This design requires no production/PRE access, real mailbox or credentials.
+
+Scope: shared design system, adaptive navigation, presentation states, accessibility, motion/performance. Non-goals: API, auth, semantics, network behavior, provider, write safety, new business capabilities/persistence, signing/workflow/CI/version/release. Unavailable actions remain unavailable, not placeholders masquerading as supported features. Follow [DESIGN.md](../DESIGN.md).
+
+## Product structure
+
+```text
+Compact iPhone, Mail                   Regular iPad, Mail
+[Inbox] [Search] [Compose]             [Mail • Drafts • Settings] [Compose]
+[Identity scope] [Filter]              [Inbox] [Scope] [Filter] | [Reader actions]
+Sender                   Time          Sender       Time       | Subject
+Subject                                Subject                 | From / To • Details
+Preview …                              Preview …               | Selectable body
+…                                      …                       |
+[Mail] [Drafts] [Settings]
+```
+These are semantic wireframes, not screenshots. iPad contextual reader split is content, never global nav sidebar. Narrow iPad: same destinations and single pane, adaptive native bar. Tabs=destinations; folder, filter, identity, search=scope; compose=action.
+
+## Dependency matrix
+
+X direct dependency; 0 no direct dependency. Existing safety invariants also apply across all rows.
+
+| Requirement | Shared tokens/controls | Adaptive shell | Scoped presentation | Safe actions/state feedback |
+| --- | --- | --- | --- | --- |
+| Consistent native identity | X | X | 0 | 0 |
+| Stable tab/folder/search/reader place | 0 | X | X | 0 |
+| Quickly scan and open mail | X | X | X | 0 |
+| Trustworthy triage, draft, send | X | 0 | X | X |
+| Accessibility/status/error states | X | X | X | X |
+
+Agree existing state ownership and tokens before shell/presentation, then action feedback and integrated QA. Keep state identity independent of presentation changes; request and mutation state outside animations.
+
+## Phases
+
+| Phase | Deliverable | Gate |
+| --- | --- | --- |
+| 0. Baseline | Accepted source evidence; inventory/synthetic captures, state ownership, existing feature gates | UX01; design approval before implementation |
+| 1. Foundation | One semantic palette/theme, typography/spacing, feedback/control library, localized strings, responsive tabs | UX02–04 |
+| 2. Daily workspace | Mail, search, scope, reader; coherent hierarchy, adaptive contextual split and row interactions | UX05–07 |
+| 3. Drafts/actions/settings | Compact forms/confirmation controls, accurate feedback, safe interruption/expiry and setup | UX08–10 |
+| 4. Polish | Accessibility/localization, motion/performance profiling, synthetic end-to-end journeys and owner visual review | UX11–13 |
+
+One accountable lead, one writer per file, independent exact-head review. Small Conventional Commits, separately reviewed PR batches, synthetic screenshots. No release authorization in this spec. Follow [coordination](COORDINATION.md).
+
+## Acceptance (all pending)
+
+| ID | Observable test and evidence |
+| --- | --- |
+| UX01 | Record base/head/worktree status and accepted-build source/diff; map current capability guards. Stale GitHub baseline cannot stand in for TF. Capture synthetic before state, distinguish owner-report from independent verification. |
+| UX02 | Shared semantic tokens, light/dark/system; no scattered hardcoded colors. Actual rendered text/control contrast meets spec including material, selected/focus and accessible states. |
+| UX03 | Mail/Drafts/Settings labeled and stable; iPhone bottom, regular iPad top, narrow iPad adaptive, no global sidebar. Inbox→reader→back exact prior row/scroll anchor/scope; switching tab, rotating, keyboard and resizing preserve relevant query/filter/selection and permitted unsent edits. No network reload merely from layout change. |
+| UX04 | iOS/iPadOS 26+ genuine system Liquid Glass navigation (visual check, not faux blur). iOS/iPadOS 18 native fallback no unavailable API crash; accessible opaque fallback and scroll-edge legibility. |
+| UX05 | At least 500 synthetic summaries, stable order/hierarchy and no per-row card chrome. Test long addresses/subjects, unread/star, incoming/outgoing, empty/error, recipient-only Sent summaries. |
+| UX06 | Search/folder/filter scope reflects support. Rapid query/delayed results, keyboard, clear/cancel, empty and pagination preserve latest scope and scroll; no stale/cross-origin rows. Reader back restores exact anchored row. |
+| UX07 | Verified subject, sender, delivered identity/envelope, date, expandable headers and selectable plain text. Attachment metadata only; no automatic remote loads/attachment download. Same permitted actions via button/menu/swipe/VoiceOver; confirm existing mutations, no destructive full-swipe. |
+| UX08 | Preserve draft size/field/storage scope and current capability gate. Draft edit/focus/sender survive keyboard/window resize, narrow iPad and Reduce Motion where permitted. Compose existing authorized From, one recipient/plain text, existing explicit confirmation/frozen snapshot/uncertainty marker. Synthetic cancellation, expiry, ambiguous response/relaunch and receipt; no replay, only acceptance gets success; no real delivery. |
+| UX09 | Exact origin and credential entry; no raw secret diagnostics. Sign-out/expiry/switch cleanup by current contract; no Access bypass/host/privilege change. |
+| UX10 | Distinct initial/refresh/paging/empty/no results/read error/partial failure/offline/expired/forbidden/pending/accepted/uncertain states. Keep valid same-scope transient content only; never imply durable offline mail, false success or retry uncertain writes. |
+| UX11 | EN/ZH, Dynamic Type through accessibility size, VoiceOver order/state/action, 44pt hit targets, keyboard focus, rotation/safe areas/multiwindow, Increase Contrast, Reduce Transparency/Motion, long labels with no clipping. Icon-only actions named; no state by color alone. |
+| UX12 | Same device/OS/fixture/config before and after; Instruments Animation Hitches/Time Profiler on physical iPhone/iPad, 10 list scroll/filter/open-back cycles of 500 rows and delayed responses/rapid context changes. Target p95 local feedback ≤100ms after warmup excluding network wait, no new visible hitch/lost anchor; report baseline, observed refresh rate/hitch metrics and any regressions. No fake 120fps promise or simulator-only fluidity claim. |
+| UX13 | Portable tests, local Xcode build/tests on Mac, synthetic UI trips both iPhone/iPad, both appearances and current/18 OS paths. Independent exact-head code/security/screenshot review plus owner device visual acceptance; no hosted CI by default, no signing/release absent separate instruction. |
+
+Capture checklist: compact and regular Mail/Reader light/dark; search loading/no results/error; draft/edit/confirmation/uncertainty; setup/settings; maximum Dynamic Type/contrast/reduced motion. Use disposable synthetic data/fake provider. Record actual evidence pass/fail/unverified; no UI screenshot/prototype/implementation is claimed yet.
