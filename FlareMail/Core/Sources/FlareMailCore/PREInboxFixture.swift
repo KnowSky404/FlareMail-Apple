@@ -122,7 +122,9 @@ private actor FixtureService {
             if url.path == "/api/workspace/messages/email:large-list-020/detail" {
                 delayedReaderVisits += 1
                 let visit = delayedReaderVisits
-                try await Task.sleep(for: .seconds(3))
+                // Leave enough time for real XCUI navigation and AX polling
+                // to observe the loading phase, even on a busy simulator.
+                try await Task.sleep(for: .seconds(6))
                 return try BundledReadDemo.largeListResponse(for: url, delayedReaderVisit: visit)
             }
             return try BundledReadDemo.largeListResponse(for: url)

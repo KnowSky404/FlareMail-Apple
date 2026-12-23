@@ -21,6 +21,7 @@ struct NativeMailReader: View {
     let origin: String
     let phase: Phase
     let replyUnavailable: Bool
+    let close: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -79,6 +80,20 @@ struct NativeMailReader: View {
         }
         .background(FlareMailDesign.surface)
         .accessibilityIdentifier("mail-reader")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let close {
+                HStack(alignment: .center, spacing: FlareMailDesign.Spacing.md) {
+                    originLabel
+                    Spacer(minLength: FlareMailDesign.Spacing.sm)
+                    NativeReaderCloseButton(action: close)
+                }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, FlareMailDesign.Spacing.xl)
+                .padding(.vertical, FlareMailDesign.Spacing.xs)
+                .frame(maxWidth: .infinity)
+                .background(FlareMailDesign.surface)
+            }
+        }
         #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         .safeAreaInset(edge: .top, spacing: 0) {
             if replyUnavailable {
@@ -101,11 +116,7 @@ struct NativeMailReader: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
-            Text(verbatim: origin)
-                .font(FlareMailDesign.Typography.metadata)
-                .foregroundStyle(FlareMailDesign.secondaryText)
-                .accessibilityIdentifier("reader-origin")
-                .textSelection(.enabled)
+            if close == nil { originLabel }
             Text(verbatim: subject)
                 .font(FlareMailDesign.Typography.readerSubject)
                 .foregroundStyle(FlareMailDesign.primaryText)
@@ -120,6 +131,14 @@ struct NativeMailReader: View {
             metadata("From", value: sender, identifier: "mail-reader-sender")
             metadata("To", value: recipient, identifier: "mail-reader-recipient")
         }
+    }
+
+    private var originLabel: some View {
+        Text(verbatim: origin)
+            .font(FlareMailDesign.Typography.metadata)
+            .foregroundStyle(FlareMailDesign.secondaryText)
+            .accessibilityIdentifier("reader-origin")
+            .textSelection(.enabled)
     }
 
     private func metadata(_ title: LocalizedStringKey, value: String, identifier: String) -> some View {
@@ -165,6 +184,26 @@ struct NativeMailReader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+/// An explicit close in the contextual detail header. Unlike a toolbar
+/// item, its measured hit target cannot be compressed by system chrome.
+struct NativeReaderCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(FlareMailDesign.action)
+                .frame(width: FlareMailDesign.Spacing.minimumHitTarget,
+                       height: FlareMailDesign.Spacing.minimumHitTarget)
+                .background(FlareMailDesign.subtleSurface, in: Circle())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close message")
+        .accessibilityIdentifier("close-split-reader")
     }
 }
 #endif
