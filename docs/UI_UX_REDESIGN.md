@@ -342,6 +342,9 @@ ordinary text selection, new dispatch or persistence is introduced.
 
 ## Acceptance
 
+See [integrated QA evidence and remaining acceptance](UI_UX_QA.md) for tested
+revisions, results and reproducible simulator round-trip methodology.
+
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13
 remain pending their complete acceptance conditions.
 
