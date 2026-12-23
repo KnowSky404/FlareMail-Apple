@@ -6,6 +6,8 @@ import UIKit
 #endif
 
 struct SelfHostedInboxView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
@@ -212,13 +214,15 @@ struct SelfHostedInboxView: View {
 
     private func mailWorkspace(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
         NavigationStack {
-            Form {
+            List {
                 // Keep the exact reviewed instance in the active mail scope.
                 Section {
                     Text(verbatim: model.origin.url.absoluteString)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
                         .accessibilityIdentifier("mailbox-origin")
+                        .listRowBackground(FlareMailDesign.canvas)
+                        .listRowSeparator(.hidden)
                 }
                 mailboxSection(model, reader: reader)
                 #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -228,8 +232,10 @@ struct SelfHostedInboxView: View {
                 #endif
                 status(model.status)
             }
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
+            .accessibilityIdentifier("mail-list")
             .navigationTitle("Mail")
             #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             .toolbar {
@@ -354,101 +360,99 @@ struct SelfHostedInboxView: View {
         .disabled(signingOut)
     }
 
+    @ViewBuilder
     private func mailboxSection(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
         Section {
-            Picker("Mailbox", selection: Binding(
-                get: { model.folder }, set: { selection in Task { await model.show(selection) } }
-            )) {
-                Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
-                Text("Archive").tag(ReadOnlyClient.Mailbox.archive)
-                Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
-            }
-            .pickerStyle(.segmented)
-            Group {
-                Picker("Message filter", selection: Binding(
-                    get: { model.filter }, set: { selection in
-                        let folder = model.folder
-                        Task { await model.changeFilter(selection, in: folder) }
+            VStack(spacing: FlareMailDesign.Spacing.md) {
+                if horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize {
+                    HStack(spacing: FlareMailDesign.Spacing.lg) {
+                        mailboxPicker(model)
+                        filterPicker(model)
                     }
-                )) {
-                    Text("All messages").tag(ReadOnlyClient.MailboxFilter.all)
-                    if model.folder == .sent {
-                        Text("Needs attention").tag(ReadOnlyClient.MailboxFilter.attention)
-                    } else {
-                        Text("Unread").tag(ReadOnlyClient.MailboxFilter.unread)
-                        Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
+                } else {
+                    mailboxPicker(model)
+                    filterPicker(model)
+                }
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                        searchField(model)
+                        searchActions(model)
+                    }
+                } else {
+                    HStack(spacing: FlareMailDesign.Spacing.sm) {
+                        searchField(model)
+                        searchActions(model)
                     }
                 }
-                .pickerStyle(.segmented)
-            }
-            TextField("Search this mailbox", text: $searchDraft)
-                .focused($searchFocused)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit { search(model) }
-            HStack {
-                Button("Search") { search(model) }
-                    .disabled(SelfHostedInbox.reviewSearch(searchDraft) == nil)
-                if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
-                    Button("Clear search") {
-                        searchDraft = ""
-                        search(model)
-                    }
+                if SelfHostedInbox.reviewSearch(searchDraft) == nil {
+                    Text("Search must fit within 200 UTF-16 code units.")
+                        .font(.footnote)
+                        .foregroundStyle(FlareMailDesign.warning)
                 }
             }
-            .buttonStyle(.borderless)
-            if SelfHostedInbox.reviewSearch(searchDraft) == nil {
-                Text("Search must fit within 200 UTF-16 code units.")
-            }
+            .padding(.vertical, FlareMailDesign.Spacing.sm)
+            .listRowBackground(FlareMailDesign.canvas)
+            .listRowSeparator(.hidden)
+        }
+        Section {
             if reader.page == nil {
                 if case .loading = reader.state {
                     ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
                 }
             } else if reader.page?.messages.isEmpty == true {
                 Text("No messages")
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+                    .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
             }
             if let page = reader.page {
                 let query = model.activeSearch
                 let filter = model.filter
+                let selectedID = reader.selection.flatMap { index in
+                    page.messages.indices.contains(index) ? page.messages[index].id : nil
+                }
                 ForEach(page.messages, id: \.id) { row in
-                    if model.canOpenCurrentFolder {
-                        Button {
-                            Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
-                                                          expectedFilter: filter) }
-                        } label: {
-                            HStack(spacing: FlareMailDesign.Spacing.sm) {
-                                if row.source == .inbound && !row.read {
-                                    Image(systemName: "circle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(FlareMailDesign.action)
-                                        .accessibilityHidden(true)
-                                }
-                                Text(verbatim: row.subject)
-                                    .font(row.source == .inbound && !row.read
-                                          ? FlareMailDesign.Typography.unreadSubject
-                                          : FlareMailDesign.Typography.body)
-                                    .foregroundStyle(FlareMailDesign.primaryText)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(FlareMailDesign.secondaryText)
-                                    .accessibilityHidden(true)
+                    let selected = row.id == selectedID
+                    let loading = selected && {
+                        if case .loading = reader.state { return true }
+                        return false
+                    }()
+                    HStack(alignment: .center, spacing: FlareMailDesign.Spacing.xs) {
+                        if model.canOpenCurrentFolder {
+                            Button {
+                                Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
+                                                              expectedFilter: filter) }
+                            } label: {
+                                NativeMailRow(row: row, isSelected: selected, isLoading: loading)
                             }
-                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                        } else {
+                            NativeMailRow(row: row, isSelected: false)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(row.source == .inbound
-                                            ? (row.read ? Text("Read") : Text("Unread"))
-                                            : Text(verbatim: ""))
-                    } else {
-                        Text(verbatim: row.subject)
+                        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+                        if model.showsFixtureTriage && row.source == .inbound {
+                            fixtureTriageMenu(model, reader: reader, row: row, query: query, filter: filter)
+                        }
+                        #endif
                     }
-                    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-                    if model.showsFixtureTriage && row.source == .inbound {
-                        fixtureTriageMenu(model, reader: reader, row: row, query: query, filter: filter)
+                    .listRowInsets(EdgeInsets(top: 0, leading: FlareMailDesign.Spacing.lg,
+                                             bottom: 0, trailing: FlareMailDesign.Spacing.lg))
+                    .listRowBackground(selected ? FlareMailDesign.selectedSurface : FlareMailDesign.surface)
+                    if selected {
+                        if let body = reader.body {
+                            inlineReader(body: body, reader: reader)
+                                .listRowBackground(FlareMailDesign.surface)
+                        } else if case .loading = reader.state {
+                            ProgressView("Loading message…")
+                                .accessibilityIdentifier("mail-reader-loading")
+                                .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                                .listRowBackground(FlareMailDesign.surface)
+                        } else if case .failed = reader.state {
+                            Text("Could not load mail or open this message.")
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                                .listRowBackground(FlareMailDesign.surface)
+                        }
                     }
-                    #endif
                 }
             }
             #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
@@ -466,31 +470,6 @@ struct SelfHostedInboxView: View {
             if !model.canOpenCurrentFolder {
                 Text("Sent message bodies are not available for this connection.")
             }
-            if let body = reader.body {
-                if let delivered = reader.envelopeRecipient, !delivered.isEmpty {
-                    LabeledContent("Delivered to", value: delivered)
-                        .accessibilityIdentifier("envelope-recipient")
-                }
-                Text(verbatim: body)
-                if !reader.attachments.isEmpty || reader.hasOmittedAttachments {
-                    Text("Attachment information").font(.headline)
-                    ForEach(Array(reader.attachments.enumerated()), id: \.offset) { _, item in
-                        LabeledContent {
-                            Text(verbatim: ByteCountFormatter.string(
-                                fromByteCount: item.byteCount, countStyle: .file
-                            ))
-                        } label: {
-                            Text(verbatim: item.filename)
-                        }
-                    }
-                    Text("Downloading attachments is not available.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if reader.hasOmittedAttachments {
-                        Text("Some attachment details were omitted.").font(.caption)
-                    }
-                }
-            }
             if reader.canLoadMore, let page = reader.page, let cursor = page.nextCursor {
                 let query = model.activeSearch
                 let filter = model.filter
@@ -503,14 +482,142 @@ struct SelfHostedInboxView: View {
                     }
                 }
             }
-            if case .failed(.attentionUnavailable) = reader.state {
-                Text("This server version doesn’t support Needs attention. Select All messages to change the filter.")
-            } else if case .failed(.unexpectedStatus(400)) = reader.state, !model.activeSearch.isEmpty {
-                Text("The server rejected this search. Try changing the search text.")
-            } else if case .failed = reader.state {
-                Text("Could not load mail or open this message.")
+            if reader.selection == nil {
+                if case .failed(.attentionUnavailable) = reader.state {
+                    Text("This server version doesn’t support Needs attention. Select All messages to change the filter.")
+                } else if case .failed(.unexpectedStatus(400)) = reader.state, !model.activeSearch.isEmpty {
+                    Text("The server rejected this search. Try changing the search text.")
+                } else if case .failed = reader.state {
+                    Text("Could not load mail or open this message.")
+                }
             }
         }
+    }
+
+    @ViewBuilder
+    private func mailboxPicker(_ model: SelfHostedInbox) -> some View {
+        let picker = Picker("Mailbox", selection: Binding(
+            get: { model.folder }, set: { selection in Task { await model.show(selection) } }
+        )) {
+            Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
+            Text("Archive").tag(ReadOnlyClient.Mailbox.archive)
+            Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
+        }
+        if dynamicTypeSize.isAccessibilitySize {
+            picker.pickerStyle(.menu)
+        } else {
+            picker.pickerStyle(.segmented)
+        }
+    }
+
+    @ViewBuilder
+    private func filterPicker(_ model: SelfHostedInbox) -> some View {
+        let picker = Picker("Message filter", selection: Binding(
+            get: { model.filter }, set: { selection in
+                let folder = model.folder
+                Task { await model.changeFilter(selection, in: folder) }
+            }
+        )) {
+            Text("All messages").tag(ReadOnlyClient.MailboxFilter.all)
+            if model.folder == .sent {
+                Text("Needs attention").tag(ReadOnlyClient.MailboxFilter.attention)
+            } else {
+                Text("Unread").tag(ReadOnlyClient.MailboxFilter.unread)
+                Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
+            }
+        }
+        if dynamicTypeSize.isAccessibilitySize {
+            picker.pickerStyle(.menu)
+        } else {
+            picker.pickerStyle(.segmented)
+        }
+    }
+
+    private func searchField(_ model: SelfHostedInbox) -> some View {
+        HStack(spacing: FlareMailDesign.Spacing.sm) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(FlareMailDesign.secondaryText)
+                .accessibilityHidden(true)
+            TextField("Search this mailbox", text: $searchDraft, prompt:
+                Text("Search this mailbox").foregroundStyle(FlareMailDesign.mutedText))
+                .focused($searchFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { search(model) }
+        }
+        .padding(.horizontal, FlareMailDesign.Spacing.md)
+        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        .background(FlareMailDesign.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func searchActions(_ model: SelfHostedInbox) -> some View {
+        HStack(spacing: FlareMailDesign.Spacing.sm) {
+            Button {
+                search(model)
+            } label: {
+                Text("Search")
+                    .frame(minWidth: FlareMailDesign.Spacing.minimumHitTarget,
+                           minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    .contentShape(Rectangle())
+            }
+            .disabled(SelfHostedInbox.reviewSearch(searchDraft) == nil)
+            if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
+                Button {
+                    searchDraft = ""
+                    search(model)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .frame(minWidth: FlareMailDesign.Spacing.minimumHitTarget,
+                               minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    /// Temporary selected-row reader during the list slice. It displays only
+    /// the model's current accepted body; full navigation is the next slice.
+    private func inlineReader(body: String, reader: OfflineReadPresentation) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
+            if let delivered = reader.envelopeRecipient, !delivered.isEmpty {
+                LabeledContent {
+                    Text(verbatim: delivered)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                } label: {
+                    Text("Delivered to")
+                        .foregroundStyle(FlareMailDesign.primaryText)
+                }
+                .accessibilityIdentifier("envelope-recipient")
+            }
+            Text(verbatim: body)
+                .foregroundStyle(FlareMailDesign.primaryText)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("mail-reader-body")
+            if !reader.attachments.isEmpty || reader.hasOmittedAttachments {
+                Text("Attachment information").font(.headline)
+                ForEach(Array(reader.attachments.enumerated()), id: \.offset) { _, item in
+                    LabeledContent {
+                        Text(verbatim: ByteCountFormatter.string(
+                            fromByteCount: item.byteCount, countStyle: .file
+                        ))
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                    } label: {
+                        Text(verbatim: item.filename)
+                    }
+                }
+                Text("Downloading attachments is not available.")
+                    .font(.caption)
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+                if reader.hasOmittedAttachments {
+                    Text("Some attachment details were omitted.").font(.caption)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, FlareMailDesign.Spacing.sm)
     }
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
@@ -532,7 +639,7 @@ struct SelfHostedInboxView: View {
         #endif
     }
 
-    private var triageActionLabel: String {
+    private var triageActionLabel: LocalizedStringKey {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         "Message actions"
         #else
@@ -544,12 +651,20 @@ struct SelfHostedInboxView: View {
         _ model: SelfHostedInbox, reader: OfflineReadPresentation, row: ReadOnlyClient.Summary,
         query: String, filter: ReadOnlyClient.MailboxFilter
     ) -> some View {
-        Button(triageActionLabel) {
+        Button {
             pendingFixtureChoice = .init(model: model, rowID: row.id, read: row.read, starred: row.starred,
                                          subject: row.subject, query: query, filter: filter,
                                          token: reader.fixtureTriagePageToken)
             showFixtureChoices = true
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.body)
+                .foregroundStyle(FlareMailDesign.action)
+                .frame(minWidth: FlareMailDesign.Spacing.minimumHitTarget,
+                       minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel(Text(triageActionLabel))
         .buttonStyle(.borderless)
         .accessibilityIdentifier("triage-menu-\(row.id)")
         .disabled(model.fixtureTriageStatus == .pending)

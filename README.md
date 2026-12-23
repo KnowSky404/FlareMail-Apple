@@ -33,6 +33,8 @@ Long-press a sample row to star or unstar it for the current session. No account
 
 The opt-in authenticated self-hosted profile separates Mail, Drafts and Settings into native tabs. The existing session write opt-in, draft editor and confirmed outbound profile remain capability-gated; the ordinary Release remains offline. See [native UI/UX redesign plan](docs/UI_UX_REDESIGN.md).
 
+The staged self-hosted Mail workspace presents a continuous native list with sender/recipient, subject, available preview, date and read/star state from the existing authorized summaries. Sent remains subject to the existing read capability; full reader navigation remains a later slice.
+
 ## Development
 
 Open `FlareMail.xcodeproj` in Xcode, select the shared **FlareMail** scheme and an iPhone simulator running iOS 18 or later, then run.

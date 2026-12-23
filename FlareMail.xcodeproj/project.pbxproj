@@ -19,6 +19,7 @@
 		F10000000000000000000111 = {isa = PBXBuildFile; fileRef = F10000000000000000000212; };
 		F10000000000000000000112 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000213 /* PrivacyInfo.xcprivacy */; };
 		F10000000000000000000113 /* FlareMailDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000214 /* FlareMailDesign.swift */; };
+		F10000000000000000000114 /* NativeMailRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000215 /* NativeMailRow.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +37,7 @@
 		F10000000000000000000212 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlareMailFixtureUITests/SelfHostedInboxUITests.swift; sourceTree = "<group>"; };
 		F10000000000000000000213 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F10000000000000000000214 /* FlareMailDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design/FlareMailDesign.swift; sourceTree = "<group>"; };
+		F10000000000000000000215 /* NativeMailRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Mailbox/NativeMailRow.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -62,6 +64,7 @@
 			children = (
 				F10000000000000000000201 /* FlareMailApp.swift */,
 				F10000000000000000000214 /* FlareMailDesign.swift */,
+				F10000000000000000000215 /* NativeMailRow.swift */,
 				F10000000000000000000202 /* InboxView.swift */,
 				F10000000000000000000203 /* MessageDetailView.swift */,
 				F10000000000000000000204 /* DemoNotice.swift */,
@@ -135,6 +138,7 @@
 			files = (
 				F10000000000000000000101 /* FlareMailApp.swift in Sources */,
 				F10000000000000000000113 /* FlareMailDesign.swift in Sources */,
+				F10000000000000000000114 /* NativeMailRow.swift in Sources */,
 				F10000000000000000000102 /* InboxView.swift in Sources */,
 				F10000000000000000000103 /* MessageDetailView.swift in Sources */,
 				F10000000000000000000104 /* DemoNotice.swift in Sources */,

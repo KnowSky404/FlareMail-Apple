@@ -213,7 +213,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         let row = app.buttons["Your library hold is ready"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertEqual(row.value as? String, "Read")
+        XCTAssertTrue((row.value as? String ?? "").contains("Read"))
+        XCTAssertTrue((row.value as? String ?? "").contains("Juniper Library"))
+        XCTAssertTrue((row.value as? String ?? "").contains("Starred"))
         XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
         keepSyntheticScreenshot(app, name: "Quiet Precision mailbox")
         selectWorkspaceTab(app, "Drafts")
@@ -236,7 +238,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         selectWorkspaceTab(app, "Mail")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.tap()
-        let body = app.staticTexts["The book is at the front desk through Sunday."]
+        let body = app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "The book is at the front desk through Sunday.")).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["envelope-recipient"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
@@ -250,7 +252,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Load more messages"].tap()
         let second = app.buttons["Second test message"]
         XCTAssertTrue(second.waitForExistence(timeout: 8))
-        XCTAssertEqual(second.value as? String, "Unread")
+        XCTAssertTrue((second.value as? String ?? "").contains("Unread"))
         XCTAssertTrue(row.exists)
         let search = app.textFields["Search this mailbox"]
         search.tap()
@@ -278,7 +280,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(archived.waitForExistence(timeout: 8))
         XCTAssertFalse(row.exists)
         archived.tap()
-        XCTAssertTrue(app.staticTexts["This test message is archived."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "This test message is archived.")).firstMatch.waitForExistence(timeout: 8))
         app.buttons["Sent"].tap()
         let sent = app.buttons["Thanks for holding the book"]
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
@@ -289,7 +291,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["All messages"].tap()
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
         sent.tap()
-        XCTAssertTrue(app.staticTexts["Thanks. I’ll stop by before Sunday."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "Thanks. I’ll stop by before Sunday.")).firstMatch.waitForExistence(timeout: 8))
         selectWorkspaceTab(app, "Settings")
         app.buttons["Change server or sign out"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 8))
@@ -351,6 +353,91 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["Your library hold is ready"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://second.synthetic.example")
+    }
+
+    @MainActor func testLargeMailboxHierarchyAndScrollScope() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://large-list.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let first = app.buttons["Synthetic message 001"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let firstValue = first.value as? String ?? ""
+        XCTAssertTrue(firstValue.contains("Synthetic Sender 001"))
+        XCTAssertTrue(firstValue.contains("sender-001@mailbox.example"))
+        XCTAssertTrue(firstValue.contains("Unread"))
+        XCTAssertTrue(firstValue.contains("A synthetic preview"))
+        let previousYear = app.buttons["Synthetic message 002"]
+        XCTAssertTrue(previousYear.waitForExistence(timeout: 8))
+        XCTAssertTrue((previousYear.value as? String ?? "").contains("2025"))
+        keepSyntheticScreenshot(app, name: "Large mailbox initial")
+
+        let target = app.buttons["Synthetic message 020"]
+        XCTAssertFalse(target.isHittable, "Large-mailbox anchor must require actual scrolling")
+        for _ in 0..<12 {
+            if target.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(target.isHittable)
+        let originalY = target.frame.midY
+        selectWorkspaceTab(app, "Settings")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        XCTAssertTrue(target.isHittable, "Tab switch must preserve the visible mail anchor")
+        XCTAssertEqual(target.frame.midY, originalY, accuracy: 20)
+        target.tap()
+        XCTAssertTrue((target.value as? String ?? "").contains("Selected"))
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2),
+                      "Explicit feedback must be visible while a selected message loads")
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "Synthetic body for message 020.")
+        XCTAssertTrue(target.isHittable, "Opening a row must not jump to the end of a large list")
+        keepSyntheticScreenshot(app, name: "Large mailbox selected")
+    }
+
+    @MainActor func testLargeMailboxAccessibilityLayout() {
+        XCTAssertTrue(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
+                      "Use a dedicated simulator configured with an accessibility text size")
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://large-list.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let first = app.buttons["Synthetic message 001"]
+        for _ in 0..<8 {
+            if first.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(first.isHittable, "Summary row must remain reachable with accessibility text size")
+        let value = first.value as? String ?? ""
+        XCTAssertTrue(value.contains("Synthetic Sender 001"))
+        XCTAssertTrue(value.contains("Unread"))
+        XCTAssertTrue(value.contains("A synthetic preview"))
+        keepSyntheticScreenshot(app, name: "Large mailbox accessibility size")
     }
 
     @MainActor func testNativeWorkspaceTabsAdaptAndPreserveScope() {
@@ -456,7 +543,8 @@ final class SelfHostedInboxUITests: XCTestCase {
         let screenshot: XCUIScreenshot
         if UIDevice.current.userInterfaceIdiom == .pad {
             guard app.staticTexts["mailbox-origin"].exists,
-                  app.staticTexts["mailbox-origin"].label == "https://first.synthetic.example"
+                  ["https://first.synthetic.example", "https://large-list.synthetic.example"].contains(
+                      app.staticTexts["mailbox-origin"].label)
             else { return }
             screenshot = XCUIScreen.main.screenshot()
         } else {
