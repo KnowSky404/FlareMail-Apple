@@ -208,6 +208,8 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         let row = app.buttons["Your library hold is ready"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.value as? String, "Read")
+        keepSyntheticScreenshot(app, name: "Quiet Precision mailbox")
         app.buttons["Practice drafting"].tap()
         XCTAssertTrue(app.navigationBars["Practice draft"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Nothing is saved or sent."].exists ||
@@ -229,9 +231,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["envelope-recipient"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
+        keepSyntheticScreenshot(app, name: "Quiet Precision reader")
         app.buttons["Load more messages"].tap()
         let second = app.buttons["Second test message"]
         XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertEqual(second.value as? String, "Unread")
         XCTAssertTrue(row.exists)
         let search = app.textFields["Search this mailbox"]
         search.tap()
@@ -283,5 +287,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["reviewed-server-origin"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://second.synthetic.example")
         XCTAssertFalse(app.buttons["Connect"].isEnabled)
+    }
+
+    @MainActor private func keepSyntheticScreenshot(_ app: XCUIApplication, name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

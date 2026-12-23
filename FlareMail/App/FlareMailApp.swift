@@ -31,6 +31,7 @@ import SwiftUI
 struct FlareMailApp: App {
     var body: some Scene {
         WindowGroup {
+            Group {
 #if FLAREMAIL_SELF_HOSTED || FLAREMAIL_SELF_HOSTED_UI_TEST
             #if FLAREMAIL_OUTBOUND_STORAGE_UI_TEST
             let args = ProcessInfo.processInfo.arguments
@@ -44,6 +45,8 @@ struct FlareMailApp: App {
 #else
             InboxView()
 #endif
+            }
+            .tint(FlareMailDesign.action)
         }
     }
 }

@@ -7,14 +7,14 @@ struct MessageDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.lg) {
                 DemoNotice()
 
                 Text(verbatim: message.subject)
-                    .font(.title2.weight(.bold))
+                    .font(FlareMailDesign.Typography.readerSubject)
                     .accessibilityAddTraits(.isHeader)
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("From")
                             .font(.footnote)
@@ -68,8 +68,9 @@ struct MessageDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            .padding(FlareMailDesign.Spacing.lg)
         }
+        .background(FlareMailDesign.surface)
         .navigationTitle("Message")
         .navigationBarTitleDisplayMode(.inline)
     }

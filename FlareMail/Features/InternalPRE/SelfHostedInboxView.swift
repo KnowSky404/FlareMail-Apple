@@ -162,10 +162,35 @@ struct SelfHostedInboxView: View {
                                 let filter = model.filter
                                 ForEach(page.messages, id: \.id) { row in
                                     if model.canOpenCurrentFolder {
-                                        Button(row.subject) {
+                                        Button {
                                             Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
                                                                           expectedFilter: filter) }
+                                        } label: {
+                                            HStack(spacing: FlareMailDesign.Spacing.sm) {
+                                                if row.source == .inbound && !row.read {
+                                                    Image(systemName: "circle.fill")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(FlareMailDesign.action)
+                                                        .accessibilityHidden(true)
+                                                }
+                                                Text(verbatim: row.subject)
+                                                    .font(row.source == .inbound && !row.read
+                                                          ? FlareMailDesign.Typography.unreadSubject
+                                                          : FlareMailDesign.Typography.body)
+                                                    .foregroundStyle(FlareMailDesign.primaryText)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.footnote.weight(.semibold))
+                                                    .foregroundStyle(FlareMailDesign.secondaryText)
+                                                    .accessibilityHidden(true)
+                                            }
+                                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                                            .contentShape(Rectangle())
                                         }
+                                        .buttonStyle(.plain)
+                                        .accessibilityValue(row.source == .inbound
+                                                            ? (row.read ? Text("Read") : Text("Unread"))
+                                                            : Text(verbatim: ""))
                                     } else {
                                         Text(verbatim: row.subject)
                                     }
@@ -270,6 +295,8 @@ struct SelfHostedInboxView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
             .navigationTitle("FlareMail")
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             .sheet(item: $draftEditor) { editor in

@@ -1,11 +1,11 @@
 # Native UI/UX redesign — iteration contract
 
-**Status:** Owner-approved design direction (2026-12-23), design only. No app code, capabilities, config, signing, deployment or release changed.
+**Status:** Owner-approved design direction (2026-12-23). Baseline source reconciliation and the initial semantic palette implementation precede adaptive navigation. No new business capabilities, signing, deployment or release authorized here.
 
 ## Evidence and scope
 
 - Owner feedback 2026-12-23: latest TestFlight functionality manually accepted; redesign appearance and interaction. Owner report, not independent visual/performance verification.
-- Source actually reviewed: [native main 32ccdc5](https://github.com/KnowSky404/FlareMail-Apple/tree/32ccdc5ae726e33eab359d78d0c59ca3c0c70cd36b6227bf518e21425b9c4966), older offline demo. `FlareMailApp.swift` roots at `InboxView`: single `NavigationStack`, plain List, toolbar menu contains folder, identity, search scope/read filters, separate plain-text reader. These are source observations, not inspection of accepted TF binary. Demo and state guards must remain.
+- Initial design source reviewed (before baseline reconciliation): [native main 32ccdc5](https://github.com/KnowSky404/FlareMail-Apple/tree/32ccdc5ae726e33eab359d78d0c59ca3c0c70cd36b6227bf518e21425b9c4966), older offline demo. `FlareMailApp.swift` roots at `InboxView`: single `NavigationStack`, plain List, toolbar menu contains folder, identity, search scope/read filters, separate plain-text reader. These are source observations, not inspection of accepted TF binary. Demo and state guards must remain.
 - [Web c655e89](https://github.com/KnowSky404/FlareMail/tree/c655e89ef8be342c4e8fa49be99f45209bbc7076) DESIGN.md/src/app.css: same task hierarchy and brand, no copying dashboard or implementation.
 - Accepted Build 2 handoff reports exact HTTPS self-hosted origin, normal username/password and scoped session; inbox detail, opaque-cursor paging/search, Inbox/Archive All/Unread/Starred, confirmed selected-row read/unread/star/archive; Sent read-only summary, attachment name/size metadata only; limited local plain-text drafts; one-recipient plain-text new/reply only with explicit internal outbound profile and authoritative From. Existing durable uncertainty marker blocks replay after ambiguous send. Preserve these reported constraints; they are not inferred features of remote main.
 - Before changing code verify accepted Build 2 exact commit/worktree or later accepted source, compare current main and reconcile separately. No destructive reset or overwrite, no loss of local-only functionality. This design requires no production/PRE access, real mailbox or credentials.
@@ -52,7 +52,39 @@ Agree existing state ownership and tokens before shell/presentation, then action
 
 One accountable lead, one writer per file, independent exact-head review. Small Conventional Commits, separately reviewed PR batches, synthetic screenshots. No release authorization in this spec. Follow [coordination](COORDINATION.md).
 
-## Acceptance (all pending)
+## Baseline evidence
+
+[Phase 0 baseline reconciliation (PR #15)](https://github.com/KnowSky404/FlareMail-Apple/pull/15)
+restored the owner-accepted internal Build 2 application source and capability
+guards on public main without importing private environment-specific history.
+The app, resources, compile profiles and functional tests were compared against
+the accepted local source; the archive association and exact private-source
+evidence remain local. The owner report is the functional acceptance, not an
+independent physical-device retest. Local default and internal-profile Swift
+tests, artifact preflight, unsigned Xcode build and synthetic iPhone UI journey
+passed. The same synthetic mailbox and reader were captured from the reconciled
+baseline in a separate, unmodified-application worktree with screenshot-only
+test instrumentation. These are source and synthetic evidence for UX01, not
+performance or visual owner acceptance.
+
+## Foundation slice
+
+The named asset catalog contains the approved solid reference palette in
+light and dark variants; the single `FlareMailDesign` Swift boundary provides
+semantic colors, Dynamic Type styles and spacing. Native tint and primary
+mail surfaces adopt the palette without replacing controls or altering session,
+scope, write permissions or navigation. System appearance remains the default;
+a user-selectable appearance control and adaptive tabs are subsequent slices.
+Run `python3 -B -m unittest discover -s scripts -p 'test_design_tokens.py'`
+to check the catalog against the design and reference contrast. The existing
+synthetic iPhone mailbox journey captures synthetic mailbox and reader views.
+Contrast tests check the reference catalog and do not constitute rendered
+visual, accessibility or device acceptance.
+
+## Acceptance
+
+UX01 source reconciliation and synthetic baseline capture are complete; UX02–13
+remain pending their complete acceptance conditions.
 
 | ID | Observable test and evidence |
 | --- | --- |
