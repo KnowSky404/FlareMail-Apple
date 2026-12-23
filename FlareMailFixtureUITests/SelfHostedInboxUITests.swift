@@ -15,9 +15,27 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor func testDraftSave401RetainsTextUntilExplicitDiscard() {
+        exerciseDraftSave401RetainsTextUntilExplicitDiscard()
+    }
+
+    @MainActor func testDraftSave401InIPadLandscape() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
+        let previous = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = previous }
+        exerciseDraftSave401RetainsTextUntilExplicitDiscard(expectLandscape: true)
+    }
+
+    @MainActor private func exerciseDraftSave401RetainsTextUntilExplicitDiscard(expectLandscape: Bool = false) {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
+        if expectLandscape {
+            let landscape = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: nil)
+            wait(for: [landscape], timeout: 8)
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        }
         let address = app.textFields["HTTPS service address"]
         XCTAssertTrue(address.waitForExistence(timeout: 8))
         address.tap()
@@ -49,12 +67,27 @@ final class SelfHostedInboxUITests: XCTestCase {
         start.tap()
         let subject = app.textFields["Subject"]
         XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["draft-editor-origin"].label, "https://draft-expiry.synthetic.example")
+        let save = app.buttons["Save draft"]
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(app.staticTexts["draft-subject-byte-count"].label, "0 / 998 bytes")
         subject.tap()
         subject.typeText("Unsaved subject")
+        XCTAssertEqual(app.staticTexts["draft-subject-byte-count"].label, "15 / 998 bytes")
         let body = app.textViews["Draft body"]
         body.tap()
         body.typeText("Unsaved body must remain")
-        let save = app.buttons["Save draft"]
+        // A larger writing surface may put the count and Save below the keyboard.
+        revealDraftAction(app, save)
+        assertDraftByteCount(app, identifier: "draft-body-byte-count", used: 24, limit: 2048)
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        attachDraftScreenshot(app, name: "Draft editor before confirmation", origin: "https://draft-expiry.synthetic.example")
+        save.tap()
+        XCTAssertTrue(app.alerts.buttons["Save to this server"].waitForExistence(timeout: 8))
+        app.alerts.buttons["Keep editing"].tap()
+        XCTAssertEqual(body.value as? String, "Unsaved body must remain")
+        revealDraftAction(app, save)
         save.tap()
         app.alerts.buttons["Save to this server"].tap()
         let retiredSubject = app.staticTexts["retired-draft-subject"]
@@ -63,6 +96,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["retired-draft-body"].label, "Unsaved body must remain")
         XCTAssertTrue(app.buttons["Copy draft text"].exists)
         XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.textViews["Draft body"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        revealDraftAction(app, app.buttons["Copy draft text"])
+        attachDraftScreenshot(app, name: "Draft retirement and recovery", origin: "https://draft-expiry.synthetic.example")
         app.buttons["Close"].tap()
         app.alerts.buttons["Keep editing"].tap()
         XCTAssertTrue(retiredSubject.exists)
@@ -75,6 +112,54 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Change server or sign out"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 8))
         XCTAssertFalse(retiredSubject.exists)
+    }
+
+    @MainActor func testDraftConfirmationsUseChineseTitlesWithoutSubmitting() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let address = app.textFields["HTTPS 服务地址"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://draft-expiry.synthetic.example")
+        app.buttons["核对服务器地址"].tap()
+        let username = app.textFields["用户名"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["密码"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["连接"].tap()
+        selectWorkspaceTab(app, "设置")
+        let enable = app.switches["允许在当前会话修改邮箱"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        enable.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(app, "草稿")
+        let start = app.buttons["新建纯文本草稿"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        start.tap()
+        let subject = app.textFields["主题"]
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        subject.tap()
+        subject.typeText("Synthetic")
+        let done = app.buttons["draft-keyboard-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        done.tap()
+        XCTAssertEqual(subject.value as? String, "Synthetic")
+        let save = app.buttons["保存草稿"]
+        revealDraftAction(app, save)
+        save.tap()
+        XCTAssertTrue(app.alerts["保存草稿到此服务器？"].waitForExistence(timeout: 8))
+        app.alerts.buttons["继续编辑"].tap()
+        XCTAssertEqual(subject.value as? String, "Synthetic")
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(app.alerts["关闭并丢弃未保存的修改？"].waitForExistence(timeout: 8))
+        app.alerts.buttons["继续编辑"].tap()
+        XCTAssertEqual(subject.value as? String, "Synthetic")
+        app.buttons["关闭"].tap()
+        app.alerts.buttons["关闭编辑器"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
     }
 
     @MainActor func testSyntheticTriageUsesAnExplicitInboxRowAndRefreshes() {
@@ -162,14 +247,19 @@ final class SelfHostedInboxUITests: XCTestCase {
         body.tap()
         body.typeText("my local note")
         let save = app.buttons["Save test draft"]
+        revealDraftAction(app, save)
+        assertDraftByteCount(app, identifier: "draft-body-byte-count", used: 13, limit: 2048)
         save.tap()
         XCTAssertTrue(app.staticTexts["Test draft saved in memory."].waitForExistence(timeout: 8))
         body.tap()
         body.typeText(" updated")
+        revealDraftAction(app, save)
         save.tap()
         XCTAssertTrue(app.staticTexts["A newer test draft exists. Your text is still here."].waitForExistence(timeout: 8))
         XCTAssertEqual(body.value as? String, "my local note updated")
         XCTAssertFalse(save.isEnabled)
+        let reload = app.buttons["Reload newer test draft"]
+        revealDraftAction(app, reload)
         app.buttons["Reload newer test draft"].tap()
         XCTAssertTrue(app.alerts.buttons["Keep my text"].waitForExistence(timeout: 8))
         app.alerts.buttons["Keep my text"].tap()
@@ -1086,6 +1176,44 @@ final class SelfHostedInboxUITests: XCTestCase {
                 XCTAssertGreaterThan(relativeY, 0.75, "Compact iPhone tabs must be at the bottom")
             }
         }
+    }
+
+    @MainActor private func assertDraftByteCount(_ app: XCUIApplication, identifier: String, used: Int, limit: Int) {
+        let label = app.staticTexts[identifier].label
+        // SwiftUI formats integers using the active locale's grouping
+        // separators; verify the numbers without requiring a separator style.
+        let normalized = label.filter { !$0.isWhitespace && $0 != "," }
+        XCTAssertEqual(normalized, "\(used)/\(limit)bytes")
+    }
+
+    @MainActor private func revealDraftAction(_ app: XCUIApplication, _ button: XCUIElement) {
+        let done = app.buttons["draft-keyboard-done"]
+        if done.exists, done.isHittable { done.tap() }
+        for _ in 0..<4 where !button.isHittable {
+            let collection = app.collectionViews.containing(.button, identifier: button.label).firstMatch
+            let scroll = app.scrollViews.containing(.button, identifier: button.label).firstMatch
+            let form = collection.exists ? collection : scroll
+            guard form.exists else {
+                XCTFail("The draft action must belong to a scrollable native form")
+                break
+            }
+            // Use the modal's actual scroll bounds, not the full iPad window.
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.76))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.26))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(button.isHittable, "Draft action must be reachable while editing")
+    }
+
+    @MainActor private func attachDraftScreenshot(_ app: XCUIApplication, name: String, origin: String) {
+        #if targetEnvironment(simulator)
+        let reviewed = app.staticTexts["draft-editor-origin"]
+        guard origin == "https://draft-expiry.synthetic.example", reviewed.exists, reviewed.label == origin else { return }
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        #endif
     }
 
     @MainActor private func keepSyntheticScreenshot(_ app: XCUIApplication, name: String) {

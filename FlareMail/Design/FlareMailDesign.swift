@@ -73,3 +73,73 @@ struct FlareMailAppearancePicker: View {
         .accessibilityIdentifier("appearance-picker")
     }
 }
+
+/// Shared visual feedback, not a draft state machine. Actual and practice
+/// editors each retain their existing permission and confirmation rules.
+struct DraftFeedback: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let tone: Color
+
+    init(_ title: LocalizedStringKey, symbol: String, tone: Color) {
+        self.title = title
+        self.symbol = symbol
+        self.tone = tone
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: FlareMailDesign.Spacing.sm) {
+            Image(systemName: symbol)
+                .foregroundStyle(tone)
+                .accessibilityHidden(true)
+            Text(title)
+                .foregroundStyle(FlareMailDesign.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct DraftByteCounter: View {
+    let used: Int
+    let limit: Int
+    let identifier: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+            Text("\(used) / \(limit) bytes")
+                .font(FlareMailDesign.Typography.metadata.monospacedDigit())
+                .foregroundStyle(used > limit ? FlareMailDesign.danger : FlareMailDesign.secondaryText)
+                .accessibilityIdentifier(identifier)
+            if used > limit {
+                DraftFeedback("Text exceeds the byte limit. Shorten it before saving.",
+                              symbol: "exclamationmark.circle", tone: FlareMailDesign.danger)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Keep native prominent chrome and disabled appearance. The enabled text
+/// uses the approved on-action token instead of the platform's default white
+/// label, which is illegible on the light-blue dark-mode action fill.
+struct FlareMailPrimaryActionLabel: View {
+    let title: LocalizedStringKey
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: LocalizedStringKey) {
+        self.title = title
+    }
+
+    var body: some View {
+        Group {
+            if isEnabled {
+                Text(title).foregroundStyle(FlareMailDesign.onAction)
+            } else {
+                Text(title)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        .contentShape(Rectangle())
+    }
+}
