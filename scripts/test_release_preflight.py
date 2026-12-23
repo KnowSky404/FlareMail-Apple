@@ -1,5 +1,6 @@
 import contextlib
 import io
+import plistlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +8,8 @@ from unittest.mock import patch
 
 from release_preflight import (
     candidate_version, load_private_host_denylist, main, precedence,
-    project_settings, verify_bundle, verify_self_hosted_profile,
+    project_settings, verify_bundle, verify_self_hosted_profile, verify_privacy_manifest,
+    verify_ordinary_bundle,
 )
 
 
@@ -55,6 +57,99 @@ class ReleasePreflightTests(unittest.TestCase):
                     self.assertEqual(main(), 1)
                 self.assertIn("nonempty valid external private-host denylist", stderr.getvalue())
                 self.assertNotIn("missing.app", stderr.getvalue())
+
+    def test_privacy_manifest_matches_exact_profile(self):
+        user_defaults = {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": ["CA92.1"],
+        }
+        timestamp = {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1"],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp)
+            path = app / "PrivacyInfo.xcprivacy"
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_privacy_manifest(app)
+            for outbound, reasons in ((False, [user_defaults]), (True, [user_defaults, timestamp])):
+                path.write_bytes(plistlib.dumps({"NSPrivacyAccessedAPITypes": reasons}))
+                verify_privacy_manifest(app, outbound=outbound)
+                with self.assertRaisesRegex(ValueError, "unexpected required-reason"):
+                    verify_privacy_manifest(app, outbound=not outbound)
+            malformed = (
+                {},
+                {"NSPrivacyAccessedAPITypes": []},
+                {"NSPrivacyAccessedAPITypes": [timestamp]},
+                {"NSPrivacyAccessedAPITypes": [user_defaults, user_defaults]},
+                {"NSPrivacyAccessedAPITypes": [dict(user_defaults, NSPrivacyAccessedAPITypeReasons=["1C8F.1"])]},
+                {"NSPrivacyAccessedAPITypes": [user_defaults], "NSPrivacyTracking": True},
+            )
+            for value in malformed:
+                path.write_bytes(plistlib.dumps(value))
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "unexpected required-reason"):
+                    verify_privacy_manifest(app)
+            path.write_bytes(b"not a plist")
+            with self.assertRaises(plistlib.InvalidFileException):
+                verify_privacy_manifest(app)
+            path.write_bytes(plistlib.dumps({"NSPrivacyAccessedAPITypes": [user_defaults]}))
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "2"}))
+            verify_ordinary_bundle(app, "0.1.0", "2")
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_ordinary_bundle(app, "0.1.0", "2")
+
+    def test_privacy_manifest_rejects_extra_or_symlinked_manifest_paths(self):
+        value = {"NSPrivacyAccessedAPITypes": [{
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": ["CA92.1"],
+        }]}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = root / "Example.app"
+            app.mkdir()
+            manifest = app / "PrivacyInfo.xcprivacy"
+            encoded = plistlib.dumps(value)
+            manifest.write_bytes(encoded)
+            verify_privacy_manifest(app)
+            nested = app / "Resources" / "SDK.bundle"
+            nested.mkdir(parents=True)
+            duplicate = nested / "PrivacyInfo.xcprivacy"
+            duplicate.write_bytes(encoded)
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_privacy_manifest(app)
+            duplicate.unlink()
+            duplicate.symlink_to(manifest)
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_privacy_manifest(app)
+            duplicate.unlink()
+            outside = root / "private-manifest"
+            outside.write_bytes(encoded)
+            manifest.unlink()
+            manifest.symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_privacy_manifest(app)
+            manifest.unlink()
+            manifest.mkdir()
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_privacy_manifest(app)
+            manifest.rmdir()
+            manifest.write_bytes(encoded)
+            extra = app / "Extra.XCPrivacy"
+            extra.write_bytes(encoded)
+            with self.assertRaisesRegex(ValueError, "exactly one regular"):
+                verify_privacy_manifest(app)
+            extra.unlink()
+            linked_app = root / "Linked.app"
+            linked_app.symlink_to(app, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "real application bundle"):
+                verify_privacy_manifest(linked_app)
+            # A non-manifest directory symlink is never traversed.
+            outside_dir = root / "Outside"
+            outside_dir.mkdir()
+            (outside_dir / "PrivacyInfo.xcprivacy").write_bytes(encoded)
+            (app / "OutsideLink").symlink_to(outside_dir, target_is_directory=True)
+            verify_privacy_manifest(app)
 
     def test_semver_order(self):
         values = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta",

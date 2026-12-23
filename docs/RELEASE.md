@@ -39,11 +39,15 @@ and notes for the exact source version, and check a real built bundle:
 
 ```sh
 python3 scripts/release_preflight.py \
-  --candidate-tag "v$(cat VERSION)" --info-plist /path/to/FlareMail.app/Info.plist
+  --candidate-tag "v$(cat VERSION)" --ordinary-app /path/to/FlareMail.app
 ```
 
-That command is read-only and checks the proposed tag against the locally
-fetched native release line. Run it again against current release history
+That ordinary-bundle command is read-only and checks the proposed tag against
+the locally fetched native release line plus its version and exact required-reason
+manifest. `--info-plist` remains a version-only check; internal profiles use
+their dedicated artifact gates. The app-private appearance preference requires
+`CA92.1` (UserDefaults) in every profile. Only the outbound profile additionally
+declares `C617.1` (file metadata). This is not App Store privacy approval. Run it again against current release history
 before publication; it cannot reserve a version or query App Store Connect.
 The read-only `Version checks` workflow may also validate a proposed tag on
 `main` against complete Git history. CI has no distribution credentials and

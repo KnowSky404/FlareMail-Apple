@@ -33,7 +33,7 @@ Long-press a sample row to star or unstar it for the current session. No account
 
 The opt-in authenticated self-hosted profile separates Mail, Drafts and Settings into native tabs. The existing session write opt-in, draft editor and confirmed outbound profile remain capability-gated; the ordinary Release remains offline. See [native UI/UX redesign plan](docs/UI_UX_REDESIGN.md).
 
-The staged self-hosted Mail workspace presents a continuous native list with sender/recipient, subject, available preview, date and read/star state from the existing authorized summaries. Sent remains subject to the existing read capability. An openable row pushes a dedicated scoped native reader on iPhone and narrow iPad windows. Regular iPad Mail keeps the list beside its contextual reader; the global navigation remains native tabs.
+The staged self-hosted Mail workspace presents a continuous native list with sender/recipient, subject, available preview, date and read/star state from the existing authorized summaries. Sent remains subject to the existing read capability. An openable row pushes a dedicated scoped native reader on iPhone and narrow iPad windows. Regular iPad Mail keeps the list beside its contextual reader; the global navigation remains native tabs. The local appearance setting follows the system by default or explicitly selects Light or Dark, independent of the mail account.
 
 ## Development
 

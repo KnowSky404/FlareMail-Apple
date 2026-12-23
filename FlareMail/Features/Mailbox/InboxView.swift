@@ -2,6 +2,7 @@ import FlareMailCore
 import SwiftUI
 
 struct InboxView: View {
+    @Binding var appearancePreferenceRaw: String
     @State private var mailbox = OfflineMailbox()
     @State private var folder: DemoFolder = .inbox
     @State private var query = ""
@@ -163,6 +164,7 @@ struct InboxView: View {
                             }
                         }
                         Divider()
+                        FlareMailAppearancePicker(storedValue: $appearancePreferenceRaw)
                         Button("Try read-only demo") { showsReadDemo = true }
                     } label: {
                         Label("Mailbox", systemImage: "tray.2")

@@ -4,6 +4,7 @@ import SwiftUI
 import UIKit
 
 struct SelfHostedInboxView: View {
+    @Binding var appearancePreferenceRaw: String
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var address = ""
@@ -255,6 +256,7 @@ struct SelfHostedInboxView: View {
                         }
                     }
                 }
+                appearanceSection
             }
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
@@ -419,6 +421,7 @@ struct SelfHostedInboxView: View {
         NavigationStack {
             Form {
                 serverSection
+                appearanceSection
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section("Mailbox changes") {
                     Toggle("Allow mailbox changes for this session", isOn: Binding(
@@ -436,6 +439,15 @@ struct SelfHostedInboxView: View {
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
             .navigationTitle("Settings")
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            FlareMailAppearancePicker(storedValue: $appearancePreferenceRaw)
+            Text("This changes only the app’s appearance, not your mail server.")
+                .font(.caption)
+                .foregroundStyle(FlareMailDesign.secondaryText)
         }
     }
 

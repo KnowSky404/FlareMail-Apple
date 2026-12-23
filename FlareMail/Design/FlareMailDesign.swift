@@ -1,3 +1,4 @@
+import FlareMailCore
 import SwiftUI
 
 /// Quiet Precision reference colors are resolved by the asset catalog, following
@@ -34,5 +35,41 @@ enum FlareMailDesign {
         static var body: Font { .body }
         static var unreadSubject: Font { .body.weight(.semibold) }
         static var metadata: Font { .footnote }
+    }
+}
+
+extension AppearancePreference {
+    var colorSchemeOverride: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    var localizedTitle: LocalizedStringKey {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+}
+
+/// A presentation-only setting: no mailbox model, server request, credential
+/// or synchronized storage is involved. Forms and menus use the same binding.
+struct FlareMailAppearancePicker: View {
+    @Binding var storedValue: String
+
+    var body: some View {
+        Picker("Theme", selection: Binding(
+            get: { AppearancePreference.resolve(storedValue) },
+            set: { storedValue = $0.rawValue }
+        )) {
+            ForEach(AppearancePreference.allCases, id: \.self) { option in
+                Text(option.localizedTitle).tag(option)
+            }
+        }
+        .accessibilityIdentifier("appearance-picker")
     }
 }
