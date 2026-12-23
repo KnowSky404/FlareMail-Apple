@@ -1,25 +1,68 @@
 # FlareMail-Apple Design
 
-Status: initial design baseline; not a shipped UI.
+**Status:** Owner-approved native UI/UX direction (2026-12-23); not implemented or visually accepted. Owner-reported functional acceptance of the latest TestFlight build on 2026-12-23. Preserve its behavior. See [iteration scope and acceptance](docs/UI_UX_REDESIGN.md).
 
-## Principles
+## 1. Quiet Precision
 
-Use [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) for native appearance and platform behavior. Reference Gmail and Apple Mail for interaction patterns only; preserve FlareMail identity without copying proprietary layouts/assets. Design for an everyday mail workspace rather than a marketing page or a web wrapper.
+FlareMail is a personal self-hosted mail workspace, not a dashboard or Web wrapper. Its promise is *find it, understand it, act on it, move on*. Premium through restraint: strong typography, purposeful whitespace, stable alignment, crisp dividers, one primary action per view. No decorative dashboard cards, gratuitous gradients, nested chrome or competing shadows. Elegant through hierarchy: content first; progressive disclosure for advanced controls. Smooth through continuity: preserve the user's place during refresh, pagination, navigation, resizing and tab switching. Native first: SwiftUI controls and platform conventions, FlareMail's own brand, not an Apple Mail/Gmail clone. Web parity means semantics, not identical layout. Trust is part of design: explicit identity, actionable state and safe confirmation.
 
-- iPhone: one primary navigation stack, full-screen reader, search and prominent compose action. Keep the current domain/address scope visible and easy to change. Use native swipe actions, context menus, multi-select and pull-to-refresh.
-- iPad: adapt to window width with NavigationSplitView, not a fixed desktop layout. Preserve navigation, selection and draft state on resizing.
-- macOS: future native windows, keyboard shortcuts and menu commands; do not claim support before build/QA.
-- Reader: maximize content area; compact sender/envelope identity, expandable headers, attachment previews, reply/reply-all/forward and optional AI summary/translation. Safe HTML is an isolated content view, not the app shell.
-- Composer: explicit From, recipients, subject and body; accessible attachment selection and visible autosave/sending/error states. Preserve drafts and do not silently switch From or resend.
+References: [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/), [tab bars](https://developer.apple.com/design/human-interface-guidelines/tab-bars), [materials](https://developer.apple.com/design/human-interface-guidelines/materials), [typography](https://developer.apple.com/design/human-interface-guidelines/typography), [motion](https://developer.apple.com/design/human-interface-guidelines/motion), [accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility). Pinned Web [design principles](https://github.com/KnowSky404/FlareMail/blob/c655e89ef8be342c4e8fa49be99f45209bbc7076/DESIGN.md) and [tokens](https://github.com/KnowSky404/FlareMail/blob/c655e89ef8be342c4e8fa49be99f45209bbc7076/src/app.css) establish shared identity; native controls and hierarchy are independently designed.
 
-## Visual system
+## 2. Visual language
 
-Use semantic system colors and typography, SF Symbols where appropriate, and an independently licensed or owner-approved FlareMail brand asset. Support light/dark/system, Simplified Chinese and English via String Catalogs. Do not hardcode appearance or copy the Web dashboard layout. Use system-native controls and accessibility labels for icon-only actions; provide explicit confirmation for irreversible deletion and remote domain changes.
+One adaptive semantic palette (Asset Catalog or equivalent Swift token layer), one source of truth. System appearance by default; proposed local System / Light / Dark setting. Prefer system colors for native controls; below are reference solid values for custom content, not substitutes for system material.
 
-Support Dynamic Type (including accessibility sizes), VoiceOver, Reduce Motion, keyboard navigation on iPad, safe areas, rotation, split-screen and long localized text. Use meaningful reading order, sufficient contrast and native touch target sizing. Avoid clipping content or relying on color alone.
+| Role | Light | Dark | Use |
+| --- | --- | --- | --- |
+| Canvas | #F6F8FC | #1D1D1D | Background |
+| Surface | #FFFFFF | #252525 | List, reader, forms |
+| Subtle surface | #F2F6FC | #2D2D2D | Grouped supporting content |
+| Selected surface | #D3E3FD | #17345F | Active row |
+| Primary text | #1F1F1F | #F4F4F5 | Subject/sender/body |
+| Secondary text | #444746 | #D4D4D8 | Metadata |
+| Muted text | #5D6978 | #A1A1AA | Snippet/time |
+| Action | #0B57D0 | #7AB5FF | Active controls/links |
+| On action | #FFFFFF | #111827 | Filled button label |
+| Brand | #F48120 | #FF9A45 | Restrained flare decoration |
+| Star / strong brand | #B54300 | #FF9A45 | Starred state with symbol and spoken state |
+| Success | #0B7A53 | #58C79B | Confirmed outcome |
+| Warning | #945400 | #F1B85B | Pending/attention |
+| Danger | #B42318 | #FF8A80 | Destructive/error |
 
-## States and acceptance
+Reference solid text-on-Surface (#FFFFFF/#252525) pairs meet at least 4.5:1 except decorative light orange (2.62:1 on white), which must never be used alone for actionable text/icons/state. Action on surface 6.39:1/7.21:1; strong brand 5.57:1/7.27:1; selected action 4.92:1/5.84:1; on-action 6.39:1/8.35:1. Additional backgrounds must be checked individually. On a selected light row, use secondary text #444746 instead of muted #5D6978 for metadata; strong-brand #B54300 and success #0B7A53 may be essential non-text indicators (with a spoken and visible state label), but not ordinary text there. Select an alternate high-contrast semantic text color as needed. Target WCAG 2.1 AA minimum 4.5:1 ordinary text, 3:1 large text and essential non-text indicators. Measure actual rendered pair including opacity, glass, selected/focused states and Increased Contrast; no compliance claim from table alone. Use redundant text, symbols and state. Preserve owner-approved [FlareMail mark](https://github.com/KnowSky404/FlareMail/blob/c655e89ef8be342c4e8fa49be99f45209bbc7076/docs/design-concepts/flaremail-logo/README.md) and graphite wordmark. No new brand asset adopted. Avoid repeating brand chrome in mailbox.
 
-Every network-backed screen handles loading, cached/stale data, empty, offline, authentication expiry, forbidden, partial failure and retry states. Keep previous scope data distinct from new scope data. Optimistic updates reconcile against the server; uncertain writes are not blindly replayed.
+### Type, spacing and surfaces
 
-Test list scrolling, swipe actions, opening/closing reader, changing scope, compose/attachment flows, authentication expiry and returning from system sheets. Use synthetic email screenshots only. Verify representative iPhone/iPad sizes, themes, locales, Dynamic Type and VoiceOver; document real-device vs simulator evidence. No production mail in screenshots.
+System SF and CJK fallbacks; Dynamic Type text styles. Reference default sizes, never fixed: large workspace title 34pt semibold; reader subject 22pt semibold; primary sender/body 17pt; snippet/row subject 15pt (medium/semibold if unread); caption/timestamp 12–13pt. Rhythm 4/8/12/16/24/32pt; compact horizontal gutter 16pt, regular 24pt; list row insets 16pt, vertical 10–12pt, preferred height 76–92pt at default size (content-driven, reflow at accessibility sizes). Min 44×44pt hit region including icon-only actions; familiar SF Symbols, consistent optical weight and localized names. No card per mail; restrained hairline separators; 12–16pt continuous radius for bounded content, 20–24pt large custom panels only where necessary; prefer system radius on controls/sheets. Shadows reserved for overlays. Keep exact address accessible and reader width comfortable.
+
+### Materials and motion
+
+Use standard TabView, NavigationStack, toolbar, menus, sheets, List first. iOS/iPadOS 26+ compatible SDK: real native Liquid Glass on navigation or small action groups only. Custom glass is exceptional; regular variant for legibility; shared GlassEffectContainer where multiple custom glass controls genuinely need to morph. Never blanket-blur mailbox, body, content rows or forms; no static faux glass, nested glass, or custom background hiding native glass/scroll edge. [Adopting Liquid Glass](https://developer.apple.com/documentation/TechnologyOverviews/adopting-liquid-glass) and [custom SwiftUI glass](https://developer.apple.com/documentation/SwiftUI/Applying-Liquid-Glass-to-custom-views).
+
+Retain iOS/iPadOS 18 deployment: availability-gated newer APIs; older native tabs/toolbars, semantic solid backgrounds or standard Material. Respect Reduce Transparency, Increase Contrast, and Reduce Motion; more opaque background when required. Native transitions first; optional local emphasis 120–180ms, contextual transition 200–280ms. No delayed taps, perpetual decorative pulses, animated list reflow or redundant haptics. Reduced Motion: immediate change or minimal opacity rather than spring/parallax. Motion communicates real state; not delivery success before confirmation.
+
+## 3. Information architecture
+
+Three stable destinations: **Mail, Drafts, Settings**. Mail contains Inbox/Archive/Sent and contextual filters; Unread/Starred are existing filters, not duplicated tabs. Search is contextual; compose is an action, not a destination. Retain current synthetic demo access with obvious demo labels. Admin, AI, other providers and unavailable capabilities not added in this iteration. Keep native semantics, not a feature-count dashboard.
+
+- iPhone: native bottom tabs with labels, per-destination state. Mail title, folder, exact instance/identity scope where available, search and compose. Row pushes full-screen reader. Contextual folder/filter controls reduce overloaded toolbar. Reader and composer have clear back/dismiss and primary permitted action; no redundant global controls covering content.
+- iPad regular: native top tabs, no permanent navigation sidebar. Optional contextual message-list/reader split (content, not global navigation); list approximately 300–360pt, reader comfortable 600–720pt where feasible, flexible proportions. Intentional no-selection reader placeholder.
+- iPad portrait/narrow multiwindow: top tabs if labels and hit regions fit; otherwise native compact tabs and single content pane. No permanent sidebar. Preserve folder/filter/identity/query/selection/scroll anchor/draft when rotating, resizing, opening keyboard, switching tabs and restoring view. Verify actual OS layouts instead of assuming platform behavior.
+
+## 4. Screen and interaction contracts
+
+| Surface | Content order and behavior |
+| --- | --- |
+| Mail | Folder and identity scope, search/filter, sender or recipient/time, subject, preview, unread/star, attachment metadata where supported. Native refresh; stable row identity and no jump after paging. Menu/swipe expose equivalent permitted actions; bind existing mutations to visible scope/selection. |
+| Reader | Subject, verified From/To/delivered envelope and time, expandable metadata, selectable plain text, supported attachment metadata. Back restores exact prior row and scroll anchor. Sent summary-only/read-only; no invented body, inferred subject threads or automatic remote content/download. |
+| Search | Native field, explicit supported scope and clear/cancel, authoritative count only when available. Latest request wins; clear restores normal context. No fake search history/operators. |
+| Drafts/compose | Draft state and safe recovery; authorized From (never silently swapped), one recipient/subject/body, primary action only when capability permits. Preserve editor focus/unsent edits/sender as keyboard/window change; existing retention and limits fixed. Draft-only state cannot imply send. Existing explicit confirmation, freeze and no ambiguous replay remain. |
+| Setup/settings | Exact HTTPS origin and existing credential flow, appearance, privacy, About, grouped diagnostics. No secret/raw token/real mail in diagnostics. Sign-out, expiry and instance changes retain existing cleanup. |
+
+Gestures must have visible menu/button equivalents; no new destructive full-swipe or invented Undo/automatic replay. No capability expansion (CC/BCC, Reply All, HTML, downloadable attachments, admin, AI, other providers, macOS).
+
+## 5. States, privacy and quality
+
+Distinct loading, ready, empty, no results, refresh, pagination, read error, partial failure, offline, forbidden, expired auth, pending mutation, accepted receipt and uncertain mutation. Keep only same-scope permitted transient content while refreshing; no newly persistent cache. Clear protected state on sign-out/instance changes as required by current implementation. Safe read retry; never replay ambiguous writes. Show accepted receipt versus uncertainty, not optimistic delivery. Preserve [Architecture](docs/ARCHITECTURE.md) and [AGENTS](AGENTS.md) security invariants. Synthetic examples only; no screenshots/logs of real mail, credentials, or private data.
+
+English/Simplified Chinese through String Catalogs; Dynamic Type incl. accessibility sizes, VoiceOver logical order/state/actions, iPad keyboard navigation/focus, rotation/multitasking/safe areas, legibility in both appearances, Reduce Motion/Transparency and Increase Contrast. Long labels/addresses reflow without hiding primary actions. Separate local package, simulator, real-device, profiling and owner visual acceptance; no shipped claim until evidence exists. See [iteration acceptance](docs/UI_UX_REDESIGN.md).

@@ -44,7 +44,7 @@ swift test --package-path FlareMail/Core
 
 本地 Swift 单元测试覆盖邮件数据、邮箱状态和[离线会话检查及入站和已发送邮件的模拟响应](docs/READ_ONLY_CONTRACT.md)。使用 Xcode 27.2 完成两个配置的未签名模拟器构建，并在运行 iOS 27.2 的 iPhone Air 模拟器上启动了离线收件箱。自动化 UI 和真机验收仍待验证。
 
-参阅[开发指南](docs/DEVELOPMENT.md)、[架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md)、[设计规范](DESIGN.md)及[贡献规范](CONTRIBUTING.md)。Apple SDK 构建和真机验收需要 macOS/Xcode，不能以 Linux 上的纯 Swift 测试代替。
+参阅[开发指南](docs/DEVELOPMENT.md)、[架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md)、[设计规范](DESIGN.md)、[原生 UI/UX 重设计计划（尚未实现）](docs/UI_UX_REDESIGN.md)及[贡献规范](CONTRIBUTING.md)。Apple SDK 构建和真机验收需要 macOS/Xcode，不能以 Linux 上的纯 Swift 测试代替。
 
 安全问题请按 [SECURITY.md](SECURITY.md) 私下反馈，不在公开 Issue 中提交邮件正文、密钥或生产资源标识。
 
