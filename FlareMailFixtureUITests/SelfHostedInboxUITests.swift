@@ -1070,6 +1070,106 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
     }
 
+    /// Repeat the same row open/return cycle in the offline 500-row fixture.
+    /// Measurements include XCTest interaction, waiting and a synthetic six-second
+    /// detail delay; they are not local feedback latency or frame-rate metrics.
+    @MainActor func testLargeMailboxTenReaderRoundTrips() throws {
+        #if targetEnvironment(simulator)
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        try XCTSkipUnless(!isPad || app.frame.width >= 760,
+                          "Use a regular-width iPad or compact iPhone simulator")
+        XCTAssertFalse(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory)
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://large-list.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+
+        let first = app.buttons["Synthetic message 001"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://large-list.synthetic.example")
+        assertWorkspaceTabPlacement(app, top: isPad)
+        let placeholder = app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch
+        XCTAssertEqual(placeholder.exists, isPad)
+        let list = app.descendants(matching: .any)["mail-list"].firstMatch
+        let target = app.buttons["Synthetic message 020"]
+        XCTAssertFalse(target.isHittable, "The anchor must require an actual scroll")
+        for _ in 0..<12 {
+            if target.isHittable { break }
+            if isPad {
+                XCTAssertTrue(list.exists)
+                list.swipeUp(velocity: .slow)
+            } else {
+                app.swipeUp(velocity: .slow)
+            }
+        }
+        XCTAssertTrue(target.isHittable)
+        let anchor = target.frame.midY
+        let bodies = app.staticTexts.matching(identifier: "mail-reader-body")
+        let body = bodies.firstMatch
+        let close = app.buttons["close-split-reader"]
+        var milliseconds: [Int] = []
+        for request in 1...10 {
+            XCTAssertTrue(target.isHittable)
+            XCTAssertEqual(target.frame.midY, anchor, accuracy: 20)
+            XCTAssertEqual(bodies.count, 0, "No retained body before open")
+            let start = ProcessInfo.processInfo.systemUptime
+            target.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 3),
+                          "Visible loading on explicit open")
+            XCTAssertTrue(body.waitForExistence(timeout: 12))
+            XCTAssertEqual(bodies.count, 1)
+            XCTAssertEqual(body.label, "Synthetic body for message 020. Request \(request).")
+            XCTAssertEqual(app.staticTexts["mail-reader-subject"].label, "Synthetic message 020")
+            XCTAssertEqual(app.staticTexts["reader-origin"].label, "https://large-list.synthetic.example")
+            XCTAssertEqual(close.exists, isPad)
+            if isPad {
+                XCTAssertTrue(close.isHittable)
+                XCTAssertTrue(target.isHittable)
+                XCTAssertLessThan(target.frame.maxX, body.frame.minX)
+            }
+
+            returnToMail(app)
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                bodies.count == 0 && target.isHittable
+            }, object: nil)
+            wait(for: [settled], timeout: 8)
+            XCTAssertEqual(bodies.count, 0, "No body retained after return")
+            XCTAssertTrue(target.isHittable)
+            XCTAssertEqual(target.frame.midY, anchor, accuracy: 20)
+            XCTAssertEqual(placeholder.exists, isPad)
+            let elapsed = Int(((ProcessInfo.processInfo.systemUptime - start) * 1_000).rounded())
+            milliseconds.append(elapsed)
+        }
+        XCTAssertEqual(milliseconds.count, 10)
+        let sorted = milliseconds.sorted()
+        // Nearest-rank percentiles over these ten measured cycles (no warmup
+        // excluded). Deliberately report wall-clock samples, not app metrics.
+        let csv = "cycle,xcui_round_trip_ms\n" + milliseconds.enumerated().map { index, elapsed in
+            "\(index + 1),\(elapsed)"
+        }.joined(separator: "\n") + "\n"
+        let attachment = XCTAttachment(string: csv)
+        attachment.name = "Synthetic reader XCUI round trips (ms)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("SYNTHETIC_READER_ROUNDTRIP_MS samples=\(milliseconds.map(String.init).joined(separator: ",")) p50=\(sorted[4]) p95=\(sorted[9])")
+        #else
+        throw XCTSkip("Dedicated synthetic simulator only")
+        #endif
+    }
+
     /// Run on a dedicated native iPad mini simulator whose regular-width
     /// portrait is below the Mail split threshold, and landscape above it.
     @MainActor func testIPadCrossThresholdReaderPreservesSelection() throws {
