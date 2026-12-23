@@ -77,7 +77,7 @@ private actor FixtureService {
         self.paginated = paginated
     }
 
-    func exchange(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+    func exchange(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
         guard let url = request.url, acceptsOrigin(url), url.path == "/api/workspace/session"
         else { return .init(status: 404, body: Data()) }
         switch request.httpMethod {
@@ -88,7 +88,17 @@ private actor FixtureService {
                   login.username == "fixture", login.password == "synthetic-only", !login.remember
             else { return .init(status: 401, body: Data()) }
             active = true
-        case "DELETE": active = false
+        case "DELETE":
+            #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+            // Hold the local UI in retirement long enough to verify that a
+            // remounted sign-out button cannot submit another logout.
+            if origin.url.host == "logout-delay.synthetic.example" {
+                try await Task.sleep(for: .seconds(4))
+                active = false
+                return .init(status: 502, body: Data())
+            }
+            #endif
+            active = false
         default: return .init(status: 405, body: Data())
         }
         let payload = Data("""
@@ -156,6 +166,9 @@ private actor FixtureService {
 extension SelfHostedInbox {
     public static func fixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         var allowed = ["first.synthetic.example", "second.synthetic.example"]
+        #if DEBUG && !FLAREMAIL_SELF_HOSTED
+        allowed.append("logout-delay.synthetic.example")
+        #endif
         #if FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
         if origin.url.port != nil { allowed.append("127.0.0.1") }
         #endif

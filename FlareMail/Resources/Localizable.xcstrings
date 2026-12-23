@@ -1,6 +1,14 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Mail" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件" } } } },
+    "Drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿" } } } },
+    "Settings" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } } } },
+    "Enable mailbox changes in Settings to save plain-text drafts." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在设置中启用本次会话的邮箱修改权限后，可保存纯文本草稿。" } } } },
+    "Draft listing is not available in this version." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前版本暂不支持草稿列表。" } } } },
+    "Synthetic draft practice. No real mailbox is modified." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "合成草稿练习，不会修改真实邮箱。" } } } },
+    "Drafts unavailable" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿不可用" } } } },
+    "This connection is read-only." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前连接为只读。" } } } },
     "Message filter" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件筛选" } } } },
     "Read" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已读" } } } },
     "Starred" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已加星标" } } } },

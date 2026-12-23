@@ -13,7 +13,9 @@ struct SelfHostedInboxView: View {
     @State private var reviewedOrigin: SelfHostedOrigin?
     @State private var badAddress = false
     @State private var remoteLogoutUnconfirmed = false
+    @State private var signingOut = false
     @State private var searchDraft = ""
+    @FocusState private var searchFocused: Bool
     #if FLAREMAIL_SELF_HOSTED_UI_TEST
     @State private var showPracticeDraft = false
     #endif
@@ -54,230 +56,109 @@ struct SelfHostedInboxView: View {
     @State private var replyUnavailable = false
     #endif
 
+    private enum WorkspaceTab: Hashable {
+        case mail, drafts, settings
+    }
+    @State private var workspaceTab: WorkspaceTab = .mail
+
     var body: some View {
+        // The root owns session, scoped action routes and editor presentation.
+        // A concrete container stays mounted when the authenticated workspace
+        // disappears, so a retiring editor can still expose its recovery UI.
+        ZStack {
+            if let model, let reader = model.reader {
+                workspace(model, reader: reader)
+            } else {
+                setupWorkspace
+            }
+        }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        .sheet(item: $draftEditor) { editor in
+            InternalPlainTextDraftView(model: editor.model, editor: editor.id)
+        }
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        .sheet(item: $outboundEditor) { editor in
+            InternalOutboundEditorView(model: editor.model, reply: editor.reply)
+        }
+        #endif
+        #endif
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            Button(target.read ? "Mark as unread" : "Mark as read") {
+                runFixtureChoice(target.read ? .unread : .read, target: target)
+            }
+            if let starred = target.starred {
+                Button(starred ? "Remove star" : "Star message") {
+                    runFixtureChoice(starred ? .unstar : .star, target: target)
+                }
+            }
+            #if FLAREMAIL_INTERNAL_OUTBOUND
+            Button("Reply to this message") { startInternalReply(target) }
+                .disabled(editorPresentationBusy)
+            #endif
+            Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
+            #else
+            Button(target.read ? "Mark test message unread" : "Mark test message read") {
+                runFixtureChoice(target.read ? .unread : .read, target: target)
+            }
+            Button("Star test message") { runFixtureChoice(.star, target: target) }
+            Button("Unstar test message") { runFixtureChoice(.unstar, target: target) }
+            Button("Archive test message") { runFixtureChoice(.archive, target: target) }
+            #endif
+            Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
+        } message: { target in
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            Text(verbatim: "Server: " + target.model.origin.url.absoluteString + "\nMessage: " +
+                 reviewedSubject(target.subject))
+            #else
+            Text("Only this synthetic message can be changed.")
+            #endif
+        }
+        #endif
+        #if FLAREMAIL_SELF_HOSTED_UI_TEST
+        .sheet(isPresented: $showPracticeDraft) {
+            #if FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+            SaveDraftPracticeView()
+            #else
+            OfflineDraftPracticeView()
+            #endif
+        }
+        #endif
+        .onChange(of: workspaceTab) { _, tab in
+            if tab != .mail { searchFocused = false }
+        }
+        .onChange(of: model?.reader != nil) { _, signedIn in
+            if !signedIn {
+                workspaceTab = .mail
+                searchDraft = ""
+                searchFocused = false
+                #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+                pendingFixtureChoice = nil
+                showFixtureChoices = false
+                #endif
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                // Do not dismiss a retired draft or outbound editor. Their
+                // explicit recovery/close decisions still belong to the owner.
+                draftStartUnavailable = false
+                #if FLAREMAIL_INTERNAL_OUTBOUND
+                replyUnavailable = false
+                #endif
+                #endif
+                #if FLAREMAIL_SELF_HOSTED_UI_TEST
+                showPracticeDraft = false
+                #endif
+            }
+        }
+    }
+
+    private var setupWorkspace: some View {
         NavigationStack {
             Form {
-                Section("Server") {
-                    if let reviewedOrigin {
-                        Text(verbatim: reviewedOrigin.url.absoluteString)
-                            .accessibilityIdentifier("reviewed-server-origin")
-                        if model == nil {
-                            Button("Change server") {
-                                self.reviewedOrigin = nil
-                                address = ""
-                                username = ""
-                                password = ""
-                            }
-                        }
-                    } else {
-                        TextField("HTTPS service address", text: $address)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Review server address") { reviewAddress() }
-                            .disabled(address.isEmpty)
-                    }
-                    if badAddress { Text("Enter an HTTPS address without a path or query.") }
-                }
+                serverSection
                 if let model {
-                    if let reader = model.reader {
-                        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                        Section("Mailbox changes") {
-                            Toggle("Allow mailbox changes for this session", isOn: Binding(
-                                get: { model.mailboxEditsEnabled },
-                                set: { model.setMailboxEditsEnabled($0) }
-                            ))
-                            .disabled(model.fixtureTriageStatus == .pending)
-                            Text("Off by default. Changes, draft saves and message submissions require explicit action.")
-                                .font(.caption)
-                            if model.mailboxEditsEnabled {
-                                Button("New plain-text draft") { openInternalDraft(model) }
-                                    .disabled(openingDraft)
-                                #if FLAREMAIL_INTERNAL_OUTBOUND
-                                Button("New plain-text message") { outboundEditor = .init(model: model, reply: nil) }
-                                    .disabled(preparingReply)
-                                if replyUnavailable {
-                                    Text("Could not verify this reply’s sender, recipient and thread.")
-                                }
-                                #endif
-                            }
-                            if draftStartUnavailable {
-                                Text("Draft editor unavailable. A prior save may need to be checked on the server.")
-                            }
-                        }
-                        #endif
-                        Section {
-                            Picker("Mailbox", selection: Binding(
-                                get: { model.folder }, set: { selection in Task { await model.show(selection) } }
-                            )) {
-                                Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
-                                Text("Archive").tag(ReadOnlyClient.Mailbox.archive)
-                                Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
-                            }
-                            .pickerStyle(.segmented)
-                            Group {
-                                Picker("Message filter", selection: Binding(
-                                    get: { model.filter }, set: { selection in
-                                        let folder = model.folder
-                                        Task { await model.changeFilter(selection, in: folder) }
-                                    }
-                                )) {
-                                    Text("All messages").tag(ReadOnlyClient.MailboxFilter.all)
-                                    if model.folder == .sent {
-                                        Text("Needs attention").tag(ReadOnlyClient.MailboxFilter.attention)
-                                    } else {
-                                        Text("Unread").tag(ReadOnlyClient.MailboxFilter.unread)
-                                        Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                            }
-                            TextField("Search this mailbox", text: $searchDraft)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .onSubmit { search(model) }
-                            HStack {
-                                Button("Search") { search(model) }
-                                    .disabled(SelfHostedInbox.reviewSearch(searchDraft) == nil)
-                                if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
-                                    Button("Clear search") {
-                                        searchDraft = ""
-                                        search(model)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.borderless)
-                            if SelfHostedInbox.reviewSearch(searchDraft) == nil {
-                                Text("Search must fit within 200 UTF-16 code units.")
-                            }
-                            if reader.page == nil {
-                                if case .loading = reader.state {
-                                    ProgressView()
-                                }
-                            } else if reader.page?.messages.isEmpty == true {
-                                Text("No messages")
-                            }
-                            if let page = reader.page {
-                                let query = model.activeSearch
-                                let filter = model.filter
-                                ForEach(page.messages, id: \.id) { row in
-                                    if model.canOpenCurrentFolder {
-                                        Button {
-                                            Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
-                                                                          expectedFilter: filter) }
-                                        } label: {
-                                            HStack(spacing: FlareMailDesign.Spacing.sm) {
-                                                if row.source == .inbound && !row.read {
-                                                    Image(systemName: "circle.fill")
-                                                        .font(.caption2)
-                                                        .foregroundStyle(FlareMailDesign.action)
-                                                        .accessibilityHidden(true)
-                                                }
-                                                Text(verbatim: row.subject)
-                                                    .font(row.source == .inbound && !row.read
-                                                          ? FlareMailDesign.Typography.unreadSubject
-                                                          : FlareMailDesign.Typography.body)
-                                                    .foregroundStyle(FlareMailDesign.primaryText)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                Image(systemName: "chevron.right")
-                                                    .font(.footnote.weight(.semibold))
-                                                    .foregroundStyle(FlareMailDesign.secondaryText)
-                                                    .accessibilityHidden(true)
-                                            }
-                                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityValue(row.source == .inbound
-                                                            ? (row.read ? Text("Read") : Text("Unread"))
-                                                            : Text(verbatim: ""))
-                                    } else {
-                                        Text(verbatim: row.subject)
-                                    }
-                                    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-                                    if model.showsFixtureTriage && row.source == .inbound {
-                                        fixtureTriageMenu(model, reader: reader, row: row, query: query, filter: filter)
-                                    }
-                                    #endif
-                                }
-                            }
-                            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-                            if model.showsFixtureTriage {
-                                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                                if model.fixtureTriageStatus == .pending { Text("Updating message…") }
-                                if model.fixtureTriageStatus == .confirmed { Text("Message updated.") }
-                                #else
-                                if model.fixtureTriageStatus == .pending { Text("Updating test message…") }
-                                if model.fixtureTriageStatus == .confirmed { Text("Test message updated.") }
-                                #endif
-                                if model.fixtureTriageStatus == .unconfirmed { Text("Update not confirmed. No automatic retry.") }
-                            }
-                            #endif
-                            if !model.canOpenCurrentFolder {
-                                Text("Sent message bodies are not available for this connection.")
-                            }
-                            if let body = reader.body {
-                                if let delivered = reader.envelopeRecipient, !delivered.isEmpty {
-                                    LabeledContent("Delivered to", value: delivered)
-                                        .accessibilityIdentifier("envelope-recipient")
-                                }
-                                Text(verbatim: body)
-                                if !reader.attachments.isEmpty || reader.hasOmittedAttachments {
-                                    Text("Attachment information").font(.headline)
-                                    ForEach(Array(reader.attachments.enumerated()), id: \.offset) { _, item in
-                                        LabeledContent {
-                                            Text(verbatim: ByteCountFormatter.string(
-                                                fromByteCount: item.byteCount, countStyle: .file
-                                            ))
-                                        } label: {
-                                            Text(verbatim: item.filename)
-                                        }
-                                    }
-                                    Text("Downloading attachments is not available.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if reader.hasOmittedAttachments {
-                                        Text("Some attachment details were omitted.").font(.caption)
-                                    }
-                                }
-                            }
-                            if reader.canLoadMore, let page = reader.page, let cursor = page.nextCursor {
-                                let query = model.activeSearch
-                                let filter = model.filter
-                                if case .loading = reader.state {
-                                    ProgressView()
-                                } else {
-                                    Button("Load more messages") {
-                                        Task { await model.loadMore(in: page.folder, expectedSearch: query,
-                                                                      cursor: cursor, expectedFilter: filter) }
-                                    }
-                                }
-                            }
-                            if case .failed(.attentionUnavailable) = reader.state {
-                                Text("This server version doesn’t support Needs attention. Select All messages to change the filter.")
-                            } else if case .failed(.unexpectedStatus(400)) = reader.state, !model.activeSearch.isEmpty {
-                                Text("The server rejected this search. Try changing the search text.")
-                            } else if case .failed = reader.state {
-                                Text("Could not load mail or open this message.")
-                            }
-                        }
-                    }
                     status(model.status)
-                    Button("Change server or sign out") {
-                        #if FLAREMAIL_SELF_HOSTED_UI_TEST
-                        showPracticeDraft = false
-                        #endif
-                        password = ""
-                        username = ""
-                        searchDraft = ""
-                        Task {
-                            await model.signOut()
-                            remoteLogoutUnconfirmed = model.status == .localLogoutRemoteUnconfirmed
-                            self.model = nil
-                            reviewedOrigin = nil
-                            address = ""
-                        }
-                    }
+                    signOutButton(model)
                 } else {
                     Section("Account") {
                         if remoteLogoutUnconfirmed {
@@ -290,7 +171,7 @@ struct SelfHostedInboxView: View {
                                 .autocorrectionDisabled()
                             SecureField("Password", text: $password)
                             Button("Connect") { connect() }
-                                .disabled(username.isEmpty || password.isEmpty)
+                                .disabled(signingOut || username.isEmpty || password.isEmpty)
                         }
                     }
                 }
@@ -298,73 +179,337 @@ struct SelfHostedInboxView: View {
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
             .navigationTitle("FlareMail")
-            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            .sheet(item: $draftEditor) { editor in
-                InternalPlainTextDraftView(model: editor.model, editor: editor.id)
+        }
+    }
+
+    @ViewBuilder
+    private func workspace(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
+        if #available(iOS 26, *) {
+            workspaceTabs(model, reader: reader)
+                .tabBarMinimizeBehavior(.never)
+        } else {
+            workspaceTabs(model, reader: reader)
+        }
+    }
+
+    private func workspaceTabs(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
+        // The system adapts its default tab presentation to compact and regular
+        // layouts. Do not opt into sidebar-adaptable navigation or force size
+        // classes. The same model and editor routes serve all destinations.
+        TabView(selection: $workspaceTab) {
+            Tab("Mail", systemImage: "tray", value: WorkspaceTab.mail) {
+                mailWorkspace(model, reader: reader)
             }
-            #if FLAREMAIL_INTERNAL_OUTBOUND
-            .sheet(item: $outboundEditor) { editor in
-                InternalOutboundEditorView(model: editor.model, reply: editor.reply)
+            Tab("Drafts", systemImage: "doc.text", value: WorkspaceTab.drafts) {
+                draftsWorkspace(model)
             }
-            #endif
-            .onChange(of: model?.reader != nil) { _, signedIn in
-                // An open draft editor must survive session retirement
-                // until its owner explicitly copies or discards the text.
-                if !signedIn { draftStartUnavailable = false }
+            Tab("Settings", systemImage: "gearshape", value: WorkspaceTab.settings) {
+                settingsWorkspace(model)
             }
-            #endif
-            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-            .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
-                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                Button(target.read ? "Mark as unread" : "Mark as read") {
-                    runFixtureChoice(target.read ? .unread : .read, target: target)
+        }
+        .tabViewStyle(.automatic)
+    }
+
+    private func mailWorkspace(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
+        NavigationStack {
+            Form {
+                // Keep the exact reviewed instance in the active mail scope.
+                Section {
+                    Text(verbatim: model.origin.url.absoluteString)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("mailbox-origin")
                 }
-                if let starred = target.starred {
-                    Button(starred ? "Remove star" : "Star message") {
-                        runFixtureChoice(starred ? .unstar : .star, target: target)
-                    }
+                mailboxSection(model, reader: reader)
+                #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if model.mailboxEditsEnabled && replyUnavailable {
+                    Text("Could not verify this reply’s sender, recipient and thread.")
                 }
-                #if FLAREMAIL_INTERNAL_OUTBOUND
-                Button("Reply to this message") { startInternalReply(target) }
                 #endif
-                Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
-                #else
-                Button(target.read ? "Mark test message unread" : "Mark test message read") {
-                    runFixtureChoice(target.read ? .unread : .read, target: target)
-                }
-                Button("Star test message") { runFixtureChoice(.star, target: target) }
-                Button("Unstar test message") { runFixtureChoice(.unstar, target: target) }
-                Button("Archive test message") { runFixtureChoice(.archive, target: target) }
-                #endif
-                Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
-            } message: { target in
-                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                Text(verbatim: "Server: " + target.model.origin.url.absoluteString + "\nMessage: " +
-                     reviewedSubject(target.subject))
-                #else
-                Text("Only this synthetic message can be changed.")
-                #endif
+                status(model.status)
             }
-            #endif
-            #if FLAREMAIL_SELF_HOSTED_UI_TEST
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle("Mail")
+            #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             .toolbar {
-                if model?.reader != nil {
+                if model.mailboxEditsEnabled {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Practice drafting") { showPracticeDraft = true }
+                        Button {
+                            startNewOutbound(model)
+                        } label: {
+                            Label("New plain-text message", systemImage: "square.and.pencil")
+                        }
+                        .disabled(editorPresentationBusy)
                     }
                 }
             }
-            .sheet(isPresented: $showPracticeDraft) {
-                #if FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
-                SaveDraftPracticeView()
+            #endif
+        }
+    }
+
+    private func draftsWorkspace(_ model: SelfHostedInbox) -> some View {
+        NavigationStack {
+            Form {
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Section {
+                    if model.mailboxEditsEnabled {
+                        Button("New plain-text draft") { openInternalDraft(model) }
+                            .disabled(editorPresentationBusy)
+                    } else {
+                        Text("Enable mailbox changes in Settings to save plain-text drafts.")
+                    }
+                    if draftStartUnavailable {
+                        Text("Draft editor unavailable. A prior save may need to be checked on the server.")
+                    }
+                    Text("Draft listing is not available in this version.")
+                        .font(.caption)
+                }
+                #elseif FLAREMAIL_SELF_HOSTED_UI_TEST
+                Section {
+                    Button("Practice drafting") { showPracticeDraft = true }
+                    Text("Synthetic draft practice. No real mailbox is modified.")
+                        .font(.caption)
+                }
                 #else
-                OfflineDraftPracticeView()
+                ContentUnavailableView("Drafts unavailable", systemImage: "doc.text",
+                                       description: Text("This connection is read-only."))
                 #endif
             }
-            .onChange(of: model?.reader != nil) { _, isSignedIn in
-                if !isSignedIn { showPracticeDraft = false }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle("Drafts")
+        }
+    }
+
+    private func settingsWorkspace(_ model: SelfHostedInbox) -> some View {
+        NavigationStack {
+            Form {
+                serverSection
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Section("Mailbox changes") {
+                    Toggle("Allow mailbox changes for this session", isOn: Binding(
+                        get: { model.mailboxEditsEnabled },
+                        set: { model.setMailboxEditsEnabled($0) }
+                    ))
+                    .disabled(model.fixtureTriageStatus == .pending)
+                    Text("Off by default. Changes, draft saves and message submissions require explicit action.")
+                        .font(.caption)
+                }
+                #endif
+                status(model.status)
+                signOutButton(model)
+            }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle("Settings")
+        }
+    }
+
+    private var serverSection: some View {
+        Section("Server") {
+            if let reviewedOrigin {
+                Text(verbatim: reviewedOrigin.url.absoluteString)
+                    .accessibilityIdentifier("reviewed-server-origin")
+                if model == nil {
+                    Button("Change server") {
+                        self.reviewedOrigin = nil
+                        address = ""
+                        username = ""
+                        password = ""
+                    }
+                }
+            } else {
+                TextField("HTTPS service address", text: $address)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Review server address") { reviewAddress() }
+                    .disabled(address.isEmpty)
+            }
+            if badAddress { Text("Enter an HTTPS address without a path or query.") }
+        }
+    }
+
+    private func signOutButton(_ model: SelfHostedInbox) -> some View {
+        Button("Change server or sign out") {
+            guard !signingOut, self.model === model else { return }
+            signingOut = true
+            #if FLAREMAIL_SELF_HOSTED_UI_TEST
+            showPracticeDraft = false
+            #endif
+            password = ""
+            username = ""
+            searchDraft = ""
+            Task {
+                defer { signingOut = false }
+                await model.signOut()
+                guard self.model === model else { return }
+                remoteLogoutUnconfirmed = model.status == .localLogoutRemoteUnconfirmed
+                self.model = nil
+                reviewedOrigin = nil
+                address = ""
+            }
+        }
+        .disabled(signingOut)
+    }
+
+    private func mailboxSection(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
+        Section {
+            Picker("Mailbox", selection: Binding(
+                get: { model.folder }, set: { selection in Task { await model.show(selection) } }
+            )) {
+                Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
+                Text("Archive").tag(ReadOnlyClient.Mailbox.archive)
+                Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
+            }
+            .pickerStyle(.segmented)
+            Group {
+                Picker("Message filter", selection: Binding(
+                    get: { model.filter }, set: { selection in
+                        let folder = model.folder
+                        Task { await model.changeFilter(selection, in: folder) }
+                    }
+                )) {
+                    Text("All messages").tag(ReadOnlyClient.MailboxFilter.all)
+                    if model.folder == .sent {
+                        Text("Needs attention").tag(ReadOnlyClient.MailboxFilter.attention)
+                    } else {
+                        Text("Unread").tag(ReadOnlyClient.MailboxFilter.unread)
+                        Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+            TextField("Search this mailbox", text: $searchDraft)
+                .focused($searchFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { search(model) }
+            HStack {
+                Button("Search") { search(model) }
+                    .disabled(SelfHostedInbox.reviewSearch(searchDraft) == nil)
+                if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
+                    Button("Clear search") {
+                        searchDraft = ""
+                        search(model)
+                    }
+                }
+            }
+            .buttonStyle(.borderless)
+            if SelfHostedInbox.reviewSearch(searchDraft) == nil {
+                Text("Search must fit within 200 UTF-16 code units.")
+            }
+            if reader.page == nil {
+                if case .loading = reader.state {
+                    ProgressView()
+                }
+            } else if reader.page?.messages.isEmpty == true {
+                Text("No messages")
+            }
+            if let page = reader.page {
+                let query = model.activeSearch
+                let filter = model.filter
+                ForEach(page.messages, id: \.id) { row in
+                    if model.canOpenCurrentFolder {
+                        Button {
+                            Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
+                                                          expectedFilter: filter) }
+                        } label: {
+                            HStack(spacing: FlareMailDesign.Spacing.sm) {
+                                if row.source == .inbound && !row.read {
+                                    Image(systemName: "circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(FlareMailDesign.action)
+                                        .accessibilityHidden(true)
+                                }
+                                Text(verbatim: row.subject)
+                                    .font(row.source == .inbound && !row.read
+                                          ? FlareMailDesign.Typography.unreadSubject
+                                          : FlareMailDesign.Typography.body)
+                                    .foregroundStyle(FlareMailDesign.primaryText)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(FlareMailDesign.secondaryText)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(row.source == .inbound
+                                            ? (row.read ? Text("Read") : Text("Unread"))
+                                            : Text(verbatim: ""))
+                    } else {
+                        Text(verbatim: row.subject)
+                    }
+                    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+                    if model.showsFixtureTriage && row.source == .inbound {
+                        fixtureTriageMenu(model, reader: reader, row: row, query: query, filter: filter)
+                    }
+                    #endif
+                }
+            }
+            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+            if model.showsFixtureTriage {
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if model.fixtureTriageStatus == .pending { Text("Updating message…") }
+                if model.fixtureTriageStatus == .confirmed { Text("Message updated.") }
+                #else
+                if model.fixtureTriageStatus == .pending { Text("Updating test message…") }
+                if model.fixtureTriageStatus == .confirmed { Text("Test message updated.") }
+                #endif
+                if model.fixtureTriageStatus == .unconfirmed { Text("Update not confirmed. No automatic retry.") }
             }
             #endif
+            if !model.canOpenCurrentFolder {
+                Text("Sent message bodies are not available for this connection.")
+            }
+            if let body = reader.body {
+                if let delivered = reader.envelopeRecipient, !delivered.isEmpty {
+                    LabeledContent("Delivered to", value: delivered)
+                        .accessibilityIdentifier("envelope-recipient")
+                }
+                Text(verbatim: body)
+                if !reader.attachments.isEmpty || reader.hasOmittedAttachments {
+                    Text("Attachment information").font(.headline)
+                    ForEach(Array(reader.attachments.enumerated()), id: \.offset) { _, item in
+                        LabeledContent {
+                            Text(verbatim: ByteCountFormatter.string(
+                                fromByteCount: item.byteCount, countStyle: .file
+                            ))
+                        } label: {
+                            Text(verbatim: item.filename)
+                        }
+                    }
+                    Text("Downloading attachments is not available.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if reader.hasOmittedAttachments {
+                        Text("Some attachment details were omitted.").font(.caption)
+                    }
+                }
+            }
+            if reader.canLoadMore, let page = reader.page, let cursor = page.nextCursor {
+                let query = model.activeSearch
+                let filter = model.filter
+                if case .loading = reader.state {
+                    ProgressView()
+                } else {
+                    Button("Load more messages") {
+                        Task { await model.loadMore(in: page.folder, expectedSearch: query,
+                                                      cursor: cursor, expectedFilter: filter) }
+                    }
+                }
+            }
+            if case .failed(.attentionUnavailable) = reader.state {
+                Text("This server version doesn’t support Needs attention. Select All messages to change the filter.")
+            } else if case .failed(.unexpectedStatus(400)) = reader.state, !model.activeSearch.isEmpty {
+                Text("The server rejected this search. Try changing the search text.")
+            } else if case .failed = reader.state {
+                Text("Could not load mail or open this message.")
+            }
         }
     }
 
@@ -418,10 +563,27 @@ struct SelfHostedInboxView: View {
     #endif
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    // One root-owned editor route or asynchronous preparation at a time,
+    // even after the user switches tabs while preparing a draft or reply.
+    private var editorPresentationBusy: Bool {
+        let draftBusy = signingOut || openingDraft || draftEditor != nil
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        return draftBusy || preparingReply || outboundEditor != nil
+        #else
+        return draftBusy
+        #endif
+    }
+
     #if FLAREMAIL_INTERNAL_OUTBOUND
+    private func startNewOutbound(_ model: SelfHostedInbox) {
+        guard !editorPresentationBusy, self.model === model, model.reader != nil,
+              model.mailboxEditsEnabled else { return }
+        outboundEditor = .init(model: model, reply: nil)
+    }
+
     private func startInternalReply(_ target: FixtureTriageChoice) {
         pendingFixtureChoice = nil
-        guard !preparingReply, outboundEditor == nil else { return }
+        guard !editorPresentationBusy, self.model === target.model, target.model.reader != nil else { return }
         preparingReply = true
         replyUnavailable = false
         Task {
@@ -429,29 +591,30 @@ struct SelfHostedInboxView: View {
             do {
                 let plan = try await target.model.replyPlan(rowID: target.rowID, query: target.query,
                                                             filter: target.filter, pageToken: target.token)
-                guard model === target.model, target.model.reader != nil else { return }
+                guard !signingOut, model === target.model, target.model.reader != nil,
+                      draftEditor == nil, outboundEditor == nil else { return }
                 outboundEditor = .init(model: target.model, reply: plan)
-            } catch { if model === target.model { replyUnavailable = true } }
+            } catch { if !signingOut, model === target.model { replyUnavailable = true } }
         }
     }
 
     #endif
 
     private func openInternalDraft(_ model: SelfHostedInbox) {
-        guard !openingDraft, draftEditor == nil else { return }
+        guard !editorPresentationBusy, self.model === model, model.reader != nil else { return }
         openingDraft = true
         draftStartUnavailable = false
         Task {
             defer { openingDraft = false }
             do {
                 let id = try await model.beginPlainTextDraft()
-                guard self.model === model, model.reader != nil else {
+                guard !signingOut, self.model === model, model.reader != nil else {
                     await model.closePlainTextDraft(editor: id)
                     return
                 }
                 draftEditor = .init(model: model, id: id)
             } catch {
-                if self.model === model { draftStartUnavailable = model.reader != nil }
+                if !signingOut, self.model === model { draftStartUnavailable = model.reader != nil }
             }
         }
     }
@@ -472,6 +635,7 @@ struct SelfHostedInboxView: View {
     }
 
     private func search(_ model: SelfHostedInbox) {
+        searchFocused = false
         let query = searchDraft
         let folder = model.folder
         Task { await model.search(query, in: folder) }
@@ -484,7 +648,7 @@ struct SelfHostedInboxView: View {
     }
 
     private func connect() {
-        guard let origin = reviewedOrigin else { return }
+        guard !signingOut, model == nil, let origin = reviewedOrigin else { return }
         let enteredPassword = password
         let enteredUsername = username
         password = ""
