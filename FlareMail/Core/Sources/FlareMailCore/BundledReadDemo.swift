@@ -156,7 +156,7 @@ enum BundledReadDemo {
     #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
     /// A bounded, deterministic synthetic mailbox for list/layout regression.
     /// It is not an emulation of the upstream search implementation.
-    static func largeListResponse(for url: URL) throws -> ReadOnlyClient.Response {
+    static func largeListResponse(for url: URL, delayedReaderVisit: Int? = nil) throws -> ReadOnlyClient.Response {
         if url.path == "/api/workspace/mailbox" {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             guard let folder = items.first(where: { $0.name == "folder" })?.value,
@@ -192,8 +192,9 @@ enum BundledReadDemo {
             let identifier = url.path.dropFirst(prefix.count).dropLast(suffix.count)
             if let index = Int(identifier), (1...500).contains(index),
                identifier == String(format: "%03d", index) {
+                let visit = delayedReaderVisit.map { " Request \($0)." } ?? ""
                 return try encode(["detail": [
-                    "body": "Synthetic body for message \(identifier).",
+                    "body": "Synthetic body for message \(identifier)."+visit,
                     "envelopeRecipient": recipient
                 ]])
             }

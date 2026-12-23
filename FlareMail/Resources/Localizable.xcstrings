@@ -1,6 +1,8 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Could not verify this reply’s sender, recipient and thread." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法验证此回复的发件人、收件人和会话。" } } } },
+    "Message unavailable" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件不可用" } } } },
     "Selected" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已选中" } } } },
     "Loading message…" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在加载邮件…" } } } },
     "No subject" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无主题" } } } },

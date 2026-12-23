@@ -131,10 +131,9 @@ row has a visible selection symbol and explicit inline loading/error feedback.
 
 Only an already-openable summary has a row action. Existing selected-row
 triage stays separate and explicit; no Sent detail permission is added.
-The accepted body and attachment metadata appear immediately after the
-currently selected row as a transitional reader, so large mailboxes do not
-put detail below every message. Full reader navigation, contextual iPad
-split, and its back/anchor contract are the next slice. Server scopes,
+The list hierarchy slice initially presented the accepted body and attachment
+metadata immediately after the selected row. The dedicated reader slice
+below replaces that temporary presentation while retaining existing access. Server scopes,
 model-owned row IDs, selection, request/response handling, confirmation and
 editor/recovery paths are unchanged.
 
@@ -144,6 +143,38 @@ unread/star state and selecting a row after scrolling. It is a bounded,
 in-memory fixture, not an upstream search replica or performance claim.
 The actual rendered UI and cross-tab visible anchor are separately tested;
 hardware performance and owner acceptance remain pending.
+
+## Dedicated scoped reader slice
+
+Opening an already-openable summary now pushes a native Message destination
+inside the Mail navigation stack. The message header uses the existing summary's
+plain subject, sender, recipient, strict date and exact server origin; the
+accepted detail displays the actual delivered recipient, selectable plain body
+and available attachment metadata (never downloads). Both compact and regular
+windows use this native push in this slice; contextual regular iPad list/detail
+split is a later independent step.
+
+The root owns an ephemeral route ID, model and reader identity, message ID,
+folder, query and filter. The route never stores a copy of the body. The
+loading state belongs to that exact explicit open request; only a matching
+current selection and ready result can render detail. Returning, selecting
+another row, retiring the session or changing scope cannot reveal an old
+body, and tab switching does not itself re-request a message. The existing
+selected-row confirmation actions remain available from the reader only for
+the gated Inbox row. A confirmed triage choice returns to the scoped list
+before its existing model refresh, so the actual pending/confirmed/unconfirmed
+outcome remains visible. If reply preparation fails, the existing error is
+visible in a reader inset or the list only for the matching connection, row,
+scope, page token, and originating presentation route. Changing that scope
+or route clears the error; reply and draft authorization guards are unchanged.
+
+The local synthetic reader journey verifies normal native Back, viewport
+anchor preservation after scrolling a 500-row mailbox, retaining an accepted
+body across a tab switch and iPad rotation, counting explicit opens in the
+synthetic fixture to detect an unintended re-request, re-opening the same
+delayed row without displaying its old body, backing out while it loads, and
+opening a different row without accepting the late result. Further device-window resizing and full reader
+split, accessibility, and physical-performance acceptance remain separate.
 
 ## Acceptance
 

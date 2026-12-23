@@ -342,3 +342,34 @@ private actor HostFixture {
     #expect(reader.body == nil)
 }
 #endif
+
+
+#if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+@Test @MainActor func unavailableReplyPlanDoesNotReplaceTheAcceptedReaderOrPageScope() async throws {
+    let origin = try SelfHostedOrigin("https://first.synthetic.example")
+    let fixture = HostFixture(origin)
+    let session = try PREPasswordSession(origin: origin.url) { try await fixture.send($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "fixture", password: "synthetic-only")
+    model.setMailboxEditsEnabled(true)
+    let reader = try #require(model.reader)
+    let row = try #require(reader.page?.messages.first)
+    await model.open(messageID: row.id, in: .inbox, expectedSearch: "", expectedFilter: .all)
+    let body = try #require(reader.body)
+    let token = reader.fixtureTriagePageToken
+    let postsBeforeReply = await fixture.methods.filter { $0 == "POST" }.count
+    // This in-memory fixture has no managed sender or reply context route.
+    // The existing outbound reply verification must fail without mutation.
+    do {
+        _ = try await model.replyPlan(rowID: row.id, query: "", filter: .all, pageToken: token)
+        Issue.record("Expected the fixture's unavailable reply context to fail")
+    } catch {
+        #expect(model.reader === reader)
+        #expect(reader.body == body)
+        #expect(reader.fixtureTriagePageToken == token)
+        #expect(model.activeSearch.isEmpty && model.filter == .all)
+    }
+    #expect(await fixture.methods.filter { $0 == "POST" }.count == postsBeforeReply)
+    await model.signOut()
+}
+#endif
