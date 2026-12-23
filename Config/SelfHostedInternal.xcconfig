@@ -1,0 +1,5 @@
+// Explicit, unsigned internal read-only candidate. Never the default build.
+// Archive/export/upload require separate authorization and release preflight.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) FLAREMAIL_SELF_HOSTED
+// Xcode passes OTHER_SWIFT_FLAGS through to package targets as well.
+OTHER_SWIFT_FLAGS = $(inherited) -DFLAREMAIL_SELF_HOSTED

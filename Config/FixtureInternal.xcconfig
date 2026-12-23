@@ -1,0 +1,2 @@
+// This configuration builds the synthetic acceptance screen, not real PRE access.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) FLAREMAIL_INTERNAL_FIXTURE

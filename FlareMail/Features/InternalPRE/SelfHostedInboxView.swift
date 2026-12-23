@@ -1,0 +1,971 @@
+#if FLAREMAIL_SELF_HOSTED || FLAREMAIL_SELF_HOSTED_UI_TEST
+import FlareMailCore
+import SwiftUI
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+import UIKit
+#endif
+
+struct SelfHostedInboxView: View {
+    @State private var address = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var model: SelfHostedInbox?
+    @State private var reviewedOrigin: SelfHostedOrigin?
+    @State private var badAddress = false
+    @State private var remoteLogoutUnconfirmed = false
+    @State private var searchDraft = ""
+    #if FLAREMAIL_SELF_HOSTED_UI_TEST
+    @State private var showPracticeDraft = false
+    #endif
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    private struct FixtureTriageChoice {
+        let model: SelfHostedInbox
+        let rowID: String
+        let read: Bool
+        let starred: Bool?
+        let subject: String
+        let query: String
+        let filter: ReadOnlyClient.MailboxFilter
+        let token: UUID
+    }
+    @State private var pendingFixtureChoice: FixtureTriageChoice?
+    @State private var showFixtureChoices = false
+    #endif
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private struct DraftEditorRoute: Identifiable {
+        let model: SelfHostedInbox
+        let id: UUID
+    }
+    @State private var draftEditor: DraftEditorRoute?
+    @State private var openingDraft = false
+    @State private var draftStartUnavailable = false
+    #endif
+
+    #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private struct OutboundEditorRoute: Identifiable {
+        let id = UUID()
+        let model: SelfHostedInbox
+        let reply: InternalOutboundReply?
+    }
+    @State private var outboundEditor: OutboundEditorRoute?
+    @State private var preparingReply = false
+    @State private var replyUnavailable = false
+    #endif
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Server") {
+                    if let reviewedOrigin {
+                        Text(verbatim: reviewedOrigin.url.absoluteString)
+                            .accessibilityIdentifier("reviewed-server-origin")
+                        if model == nil {
+                            Button("Change server") {
+                                self.reviewedOrigin = nil
+                                address = ""
+                                username = ""
+                                password = ""
+                            }
+                        }
+                    } else {
+                        TextField("HTTPS service address", text: $address)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Review server address") { reviewAddress() }
+                            .disabled(address.isEmpty)
+                    }
+                    if badAddress { Text("Enter an HTTPS address without a path or query.") }
+                }
+                if let model {
+                    if let reader = model.reader {
+                        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                        Section("Mailbox changes") {
+                            Toggle("Allow mailbox changes for this session", isOn: Binding(
+                                get: { model.mailboxEditsEnabled },
+                                set: { model.setMailboxEditsEnabled($0) }
+                            ))
+                            .disabled(model.fixtureTriageStatus == .pending)
+                            Text("Off by default. Changes, draft saves and message submissions require explicit action.")
+                                .font(.caption)
+                            if model.mailboxEditsEnabled {
+                                Button("New plain-text draft") { openInternalDraft(model) }
+                                    .disabled(openingDraft)
+                                #if FLAREMAIL_INTERNAL_OUTBOUND
+                                Button("New plain-text message") { outboundEditor = .init(model: model, reply: nil) }
+                                    .disabled(preparingReply)
+                                if replyUnavailable {
+                                    Text("Could not verify this reply’s sender, recipient and thread.")
+                                }
+                                #endif
+                            }
+                            if draftStartUnavailable {
+                                Text("Draft editor unavailable. A prior save may need to be checked on the server.")
+                            }
+                        }
+                        #endif
+                        Section {
+                            Picker("Mailbox", selection: Binding(
+                                get: { model.folder }, set: { selection in Task { await model.show(selection) } }
+                            )) {
+                                Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
+                                Text("Archive").tag(ReadOnlyClient.Mailbox.archive)
+                                Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
+                            }
+                            .pickerStyle(.segmented)
+                            Group {
+                                Picker("Message filter", selection: Binding(
+                                    get: { model.filter }, set: { selection in
+                                        let folder = model.folder
+                                        Task { await model.changeFilter(selection, in: folder) }
+                                    }
+                                )) {
+                                    Text("All messages").tag(ReadOnlyClient.MailboxFilter.all)
+                                    if model.folder == .sent {
+                                        Text("Needs attention").tag(ReadOnlyClient.MailboxFilter.attention)
+                                    } else {
+                                        Text("Unread").tag(ReadOnlyClient.MailboxFilter.unread)
+                                        Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                            TextField("Search this mailbox", text: $searchDraft)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit { search(model) }
+                            HStack {
+                                Button("Search") { search(model) }
+                                    .disabled(SelfHostedInbox.reviewSearch(searchDraft) == nil)
+                                if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
+                                    Button("Clear search") {
+                                        searchDraft = ""
+                                        search(model)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            if SelfHostedInbox.reviewSearch(searchDraft) == nil {
+                                Text("Search must fit within 200 UTF-16 code units.")
+                            }
+                            if reader.page == nil {
+                                if case .loading = reader.state {
+                                    ProgressView()
+                                }
+                            } else if reader.page?.messages.isEmpty == true {
+                                Text("No messages")
+                            }
+                            if let page = reader.page {
+                                let query = model.activeSearch
+                                let filter = model.filter
+                                ForEach(page.messages, id: \.id) { row in
+                                    if model.canOpenCurrentFolder {
+                                        Button(row.subject) {
+                                            Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
+                                                                          expectedFilter: filter) }
+                                        }
+                                    } else {
+                                        Text(verbatim: row.subject)
+                                    }
+                                    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+                                    if model.showsFixtureTriage && row.source == .inbound {
+                                        fixtureTriageMenu(model, reader: reader, row: row, query: query, filter: filter)
+                                    }
+                                    #endif
+                                }
+                            }
+                            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+                            if model.showsFixtureTriage {
+                                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                                if model.fixtureTriageStatus == .pending { Text("Updating message…") }
+                                if model.fixtureTriageStatus == .confirmed { Text("Message updated.") }
+                                #else
+                                if model.fixtureTriageStatus == .pending { Text("Updating test message…") }
+                                if model.fixtureTriageStatus == .confirmed { Text("Test message updated.") }
+                                #endif
+                                if model.fixtureTriageStatus == .unconfirmed { Text("Update not confirmed. No automatic retry.") }
+                            }
+                            #endif
+                            if !model.canOpenCurrentFolder {
+                                Text("Sent message bodies are not available for this connection.")
+                            }
+                            if let body = reader.body {
+                                if let delivered = reader.envelopeRecipient, !delivered.isEmpty {
+                                    LabeledContent("Delivered to", value: delivered)
+                                        .accessibilityIdentifier("envelope-recipient")
+                                }
+                                Text(verbatim: body)
+                                if !reader.attachments.isEmpty || reader.hasOmittedAttachments {
+                                    Text("Attachment information").font(.headline)
+                                    ForEach(Array(reader.attachments.enumerated()), id: \.offset) { _, item in
+                                        LabeledContent {
+                                            Text(verbatim: ByteCountFormatter.string(
+                                                fromByteCount: item.byteCount, countStyle: .file
+                                            ))
+                                        } label: {
+                                            Text(verbatim: item.filename)
+                                        }
+                                    }
+                                    Text("Downloading attachments is not available.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if reader.hasOmittedAttachments {
+                                        Text("Some attachment details were omitted.").font(.caption)
+                                    }
+                                }
+                            }
+                            if reader.canLoadMore, let page = reader.page, let cursor = page.nextCursor {
+                                let query = model.activeSearch
+                                let filter = model.filter
+                                if case .loading = reader.state {
+                                    ProgressView()
+                                } else {
+                                    Button("Load more messages") {
+                                        Task { await model.loadMore(in: page.folder, expectedSearch: query,
+                                                                      cursor: cursor, expectedFilter: filter) }
+                                    }
+                                }
+                            }
+                            if case .failed(.attentionUnavailable) = reader.state {
+                                Text("This server version doesn’t support Needs attention. Select All messages to change the filter.")
+                            } else if case .failed(.unexpectedStatus(400)) = reader.state, !model.activeSearch.isEmpty {
+                                Text("The server rejected this search. Try changing the search text.")
+                            } else if case .failed = reader.state {
+                                Text("Could not load mail or open this message.")
+                            }
+                        }
+                    }
+                    status(model.status)
+                    Button("Change server or sign out") {
+                        #if FLAREMAIL_SELF_HOSTED_UI_TEST
+                        showPracticeDraft = false
+                        #endif
+                        password = ""
+                        username = ""
+                        searchDraft = ""
+                        Task {
+                            await model.signOut()
+                            remoteLogoutUnconfirmed = model.status == .localLogoutRemoteUnconfirmed
+                            self.model = nil
+                            reviewedOrigin = nil
+                            address = ""
+                        }
+                    }
+                } else {
+                    Section("Account") {
+                        if remoteLogoutUnconfirmed {
+                            Text("Signed out locally. The server did not confirm logout.")
+                        }
+                        if reviewedOrigin != nil {
+                            Text("Only sign in if this is your server.")
+                            TextField("Username", text: $username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("Password", text: $password)
+                            Button("Connect") { connect() }
+                                .disabled(username.isEmpty || password.isEmpty)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("FlareMail")
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            .sheet(item: $draftEditor) { editor in
+                InternalPlainTextDraftView(model: editor.model, editor: editor.id)
+            }
+            #if FLAREMAIL_INTERNAL_OUTBOUND
+            .sheet(item: $outboundEditor) { editor in
+                InternalOutboundEditorView(model: editor.model, reply: editor.reply)
+            }
+            #endif
+            .onChange(of: model?.reader != nil) { _, signedIn in
+                // An open draft editor must survive session retirement
+                // until its owner explicitly copies or discards the text.
+                if !signedIn { draftStartUnavailable = false }
+            }
+            #endif
+            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+            .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Button(target.read ? "Mark as unread" : "Mark as read") {
+                    runFixtureChoice(target.read ? .unread : .read, target: target)
+                }
+                if let starred = target.starred {
+                    Button(starred ? "Remove star" : "Star message") {
+                        runFixtureChoice(starred ? .unstar : .star, target: target)
+                    }
+                }
+                #if FLAREMAIL_INTERNAL_OUTBOUND
+                Button("Reply to this message") { startInternalReply(target) }
+                #endif
+                Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
+                #else
+                Button(target.read ? "Mark test message unread" : "Mark test message read") {
+                    runFixtureChoice(target.read ? .unread : .read, target: target)
+                }
+                Button("Star test message") { runFixtureChoice(.star, target: target) }
+                Button("Unstar test message") { runFixtureChoice(.unstar, target: target) }
+                Button("Archive test message") { runFixtureChoice(.archive, target: target) }
+                #endif
+                Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
+            } message: { target in
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Text(verbatim: "Server: " + target.model.origin.url.absoluteString + "\nMessage: " +
+                     reviewedSubject(target.subject))
+                #else
+                Text("Only this synthetic message can be changed.")
+                #endif
+            }
+            #endif
+            #if FLAREMAIL_SELF_HOSTED_UI_TEST
+            .toolbar {
+                if model?.reader != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Practice drafting") { showPracticeDraft = true }
+                    }
+                }
+            }
+            .sheet(isPresented: $showPracticeDraft) {
+                #if FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+                SaveDraftPracticeView()
+                #else
+                OfflineDraftPracticeView()
+                #endif
+            }
+            .onChange(of: model?.reader != nil) { _, isSignedIn in
+                if !isSignedIn { showPracticeDraft = false }
+            }
+            #endif
+        }
+    }
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    private func reviewedSubject(_ raw: String) -> String {
+        let clean = String(String.UnicodeScalarView(raw.unicodeScalars.prefix(160).map { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return " "
+            default: return scalar
+            }
+        })).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "(no subject)" : clean
+    }
+
+    private var triageDialogTitle: String {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        "Change this Inbox message?"
+        #else
+        "Test message actions"
+        #endif
+    }
+
+    private var triageActionLabel: String {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        "Message actions"
+        #else
+        "Test actions"
+        #endif
+    }
+
+    private func fixtureTriageMenu(
+        _ model: SelfHostedInbox, reader: OfflineReadPresentation, row: ReadOnlyClient.Summary,
+        query: String, filter: ReadOnlyClient.MailboxFilter
+    ) -> some View {
+        Button(triageActionLabel) {
+            pendingFixtureChoice = .init(model: model, rowID: row.id, read: row.read, starred: row.starred,
+                                         subject: row.subject, query: query, filter: filter,
+                                         token: reader.fixtureTriagePageToken)
+            showFixtureChoices = true
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("triage-menu-\(row.id)")
+        .disabled(model.fixtureTriageStatus == .pending)
+    }
+
+    private func runFixtureChoice(_ action: ReadOnlyClient.TriageAction, target: FixtureTriageChoice) {
+        pendingFixtureChoice = nil
+        Task { await target.model.triageFixture(action, rowID: target.rowID, query: target.query,
+                                                filter: target.filter, pageToken: target.token) }
+    }
+    #endif
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    #if FLAREMAIL_INTERNAL_OUTBOUND
+    private func startInternalReply(_ target: FixtureTriageChoice) {
+        pendingFixtureChoice = nil
+        guard !preparingReply, outboundEditor == nil else { return }
+        preparingReply = true
+        replyUnavailable = false
+        Task {
+            defer { preparingReply = false }
+            do {
+                let plan = try await target.model.replyPlan(rowID: target.rowID, query: target.query,
+                                                            filter: target.filter, pageToken: target.token)
+                guard model === target.model, target.model.reader != nil else { return }
+                outboundEditor = .init(model: target.model, reply: plan)
+            } catch { if model === target.model { replyUnavailable = true } }
+        }
+    }
+
+    #endif
+
+    private func openInternalDraft(_ model: SelfHostedInbox) {
+        guard !openingDraft, draftEditor == nil else { return }
+        openingDraft = true
+        draftStartUnavailable = false
+        Task {
+            defer { openingDraft = false }
+            do {
+                let id = try await model.beginPlainTextDraft()
+                guard self.model === model, model.reader != nil else {
+                    await model.closePlainTextDraft(editor: id)
+                    return
+                }
+                draftEditor = .init(model: model, id: id)
+            } catch {
+                if self.model === model { draftStartUnavailable = model.reader != nil }
+            }
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private func status(_ status: SelfHostedInbox.Status) -> some View {
+        switch status {
+        case .connecting: ProgressView()
+        case .disconnected: Text("Disconnected")
+        case .ready: EmptyView()
+        case .wrongCredentials: Text("The server rejected the account or password.")
+        case .unsupported: Text("This server does not support ordinary account sign-in.")
+        case .rateLimited: Text("Too many attempts. Wait before trying again.")
+        case .unavailable: Text("Cannot open the inbox. Check the server address and try again.")
+        case .localLogoutRemoteUnconfirmed: Text("Signed out locally. The server did not confirm logout.")
+        }
+    }
+
+    private func search(_ model: SelfHostedInbox) {
+        let query = searchDraft
+        let folder = model.folder
+        Task { await model.search(query, in: folder) }
+    }
+
+    private func reviewAddress() {
+        badAddress = false
+        do { reviewedOrigin = try SelfHostedOrigin(address) }
+        catch { badAddress = true }
+    }
+
+    private func connect() {
+        guard let origin = reviewedOrigin else { return }
+        let enteredPassword = password
+        let enteredUsername = username
+        password = ""
+        badAddress = false
+        remoteLogoutUnconfirmed = false
+        do {
+#if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && DEBUG
+            let connection = try SelfHostedInbox.expiredDraftUIFixture(origin: origin)
+#elseif FLAREMAIL_SELF_HOSTED_UI_TEST
+            let connection = try SelfHostedInbox.fixture(origin: origin)
+#else
+            let connection = try SelfHostedInbox(origin: origin)
+#endif
+            model = connection
+            Task { await connection.signIn(username: enteredUsername, password: enteredPassword) }
+        } catch {
+            badAddress = true
+        }
+    }
+}
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+#if FLAREMAIL_INTERNAL_OUTBOUND
+private struct InternalOutboundEditorView: View {
+    let model: SelfHostedInbox
+    let reply: InternalOutboundReply?
+    @Environment(\.dismiss) private var dismiss
+    @State private var choices: [InternalOutboundSender] = []
+    @State private var selected = ""
+    @State private var to = ""
+    @State private var subject = ""
+    @State private var text = ""
+    @State private var review: InternalOutboundReview?
+    @State private var state: State = .editing
+    @State private var showClose = false
+    @State private var copied = false
+
+    enum State { case editing, reviewing, submitting, accepted, acceptedWithCleanupWarning, uncertain, retired }
+    private var busy: Bool { state == .reviewing || state == .submitting }
+    private var canEdit: Bool { state == .editing }
+    private var sender: InternalOutboundSender? { choices.first { $0.id == selected } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Server") { Text(verbatim: model.origin.url.absoluteString) }
+                if let review {
+                    readback(review)
+                } else if state == .retired || state == .uncertain {
+                    recovery
+                } else {
+                    fields
+                }
+                status
+            }
+            .navigationTitle(reply == nil ? "Plain-text message" : "Reply")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { showClose = true }.disabled(busy)
+                }
+            }
+            .alert("Discard this local editor?", isPresented: $showClose) {
+                Button("Discard and close", role: .destructive) { clear(); dismiss() }
+                Button("Keep editing", role: .cancel) {}
+            }
+            .interactiveDismissDisabled()
+            .task { await load() }
+            .onChange(of: model.reader != nil) { _, active in
+                if !active && state != .accepted && state != .acceptedWithCleanupWarning { state = .retired; review = nil }
+            }
+        }
+    }
+
+    private var fields: some View {
+        Section {
+            Picker("Managed From", selection: $selected) {
+                Text("Choose a sender").tag("")
+                ForEach(choices) { choice in Text(verbatim: choice.email).tag(choice.id) }
+            }
+            .disabled(!canEdit || reply != nil)
+            TextField("To (one email address)", text: $to)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .keyboardType(.emailAddress).disabled(!canEdit || reply != nil)
+            TextField("Subject", text: $subject).disabled(!canEdit || reply != nil)
+            TextEditor(text: $text).frame(minHeight: 96).disabled(!canEdit)
+                .accessibilityLabel("Message body")
+            Button("Review message before sending", action: prepare)
+                .disabled(!canEdit || sender == nil || to.isEmpty || subject.isEmpty || text.isEmpty)
+        }
+    }
+
+    private func readback(_ review: InternalOutboundReview) -> some View {
+        Section("Final message") {
+            LabeledContent("From", value: review.from)
+            LabeledContent("To", value: review.to)
+            LabeledContent("Subject", value: review.subject)
+            Text(verbatim: review.body).textSelection(.enabled)
+            Button("Send confirmed message", role: .destructive) { send(review) }.disabled(state != .reviewing)
+            Button("Back to editing") { abandon() }.disabled(state != .reviewing)
+        }
+    }
+
+    private var recovery: some View {
+        Section("Original text on this device") {
+            Text(verbatim: subject)
+            Text(verbatim: text)
+            Button("Copy message text") {
+                UIPasteboard.general.setItems([["public.utf8-plain-text": subject + "\n\n" + text]],
+                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+                copied = true
+            }
+            if copied { Text("Copied to this device for five minutes.") }
+        }
+    }
+
+    @State private var preflightFailed = false
+
+    @ViewBuilder private var status: some View {
+        if preflightFailed { Text("Setup or message check failed. Nothing was submitted.") }
+        switch state {
+        case .editing, .reviewing: EmptyView()
+        case .submitting: Text("Submitting reviewed message…")
+        case .accepted: Text("Server accepted the message. Delivery is not confirmed.")
+        case .acceptedWithCleanupWarning:
+            Text("Server accepted the message. Delivery is not confirmed. Local send bookkeeping could not be verified. Do not send this message again.")
+        case .uncertain:
+            Text("Sending is paused for this server. Check Sent for an earlier submission. Signing in again does not clear an unresolved send, and there is no reset in this build.")
+        case .retired: Text("Session ended. No automatic resend. Copy the original text or discard this editor.")
+        }
+    }
+
+    private func load() async {
+        guard state == .editing, choices.isEmpty else { return }
+        do {
+            let senders = try await model.senderChoices()
+            guard model.reader != nil else { state = .retired; return }
+            choices = senders
+            if let reply {
+                selected = senders.first(where: { $0.id == reply.senderID })?.id ?? ""
+                to = reply.recipient
+                subject = reply.subject
+            }
+        } catch { if model.reader == nil { state = .retired } else { preflightFailed = true } }
+    }
+
+    private func prepare() {
+        guard let sender, canEdit else { return }
+        let snapshot = (to, subject, text)
+        state = .reviewing
+        preflightFailed = false
+        Task {
+            do {
+                let prepared = try await model.prepareOutboundReview(sender: sender, to: snapshot.0,
+                    subject: snapshot.1, body: snapshot.2, reply: reply)
+                guard model.reader != nil else { state = .retired; return }
+                review = prepared
+            } catch InternalOutboundReviewFailure.pendingReconciliation {
+                state = .uncertain
+            } catch {
+                state = model.reader != nil ? .editing : .retired
+                preflightFailed = state == .editing
+            }
+        }
+    }
+
+    private func send(_ confirmation: InternalOutboundReview) {
+        guard state == .reviewing, review == confirmation else { return }
+        state = .submitting
+        Task {
+            let result = await model.submitOutboundReview(confirmation)
+            review = nil
+            switch result {
+            case .accepted: state = .accepted
+            case .acceptedWithCleanupWarning: state = .acceptedWithCleanupWarning
+            case .rejected: state = .editing; preflightFailed = true
+            case .uncertain: state = .uncertain
+            case .retired: state = .retired
+            }
+        }
+    }
+
+    private func abandon() {
+        if let review { Task { await model.abandonOutboundReview(review) } }
+        review = nil
+        state = .editing
+    }
+
+    private func clear() {
+        if let review { Task { await model.abandonOutboundReview(review) } }
+        review = nil
+        subject = ""
+        text = ""
+    }
+}
+
+#endif
+
+private struct InternalPlainTextDraftView: View {
+    let model: SelfHostedInbox
+    let editor: UUID
+    @Environment(\.dismiss) private var dismiss
+    @State private var subject = ""
+    @State private var bodyText = ""
+    @State private var state: State = .editing
+    @State private var prompt: Prompt?
+    @State private var showingPrompt = false
+    @State private var copied = false
+
+    private enum State { case editing, busy, saved, conflict, rejected, uncertain, retired }
+    private enum Prompt { case save, replace, close }
+    private var editable: Bool { state != .busy && state != .retired }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Server") {
+                    Text(verbatim: model.origin.url.absoluteString)
+                    Text("Plain-text draft only. This does not send mail or add recipients or attachments.")
+                }
+                Section {
+                    if state == .retired {
+                        Text(verbatim: subject).accessibilityIdentifier("retired-draft-subject")
+                        Text(verbatim: bodyText).accessibilityIdentifier("retired-draft-body")
+                    } else {
+                        TextField("Subject", text: $subject).disabled(!editable)
+                        TextEditor(text: $bodyText).frame(minHeight: 96).disabled(!editable)
+                            .accessibilityLabel("Draft body")
+                    }
+                }
+                Section {
+                    Button("Save draft") { ask(.save) }
+                        .disabled(!editable || state == .saved || state == .conflict || state == .uncertain ||
+                                  (subject.isEmpty && bodyText.isEmpty) ||
+                                  subject.utf8.count > 998 || bodyText.utf8.count > 2048)
+                    status
+                }
+            }
+            .navigationTitle("Plain-text draft")
+            .onChange(of: model.reader != nil) { _, active in
+                if !active { retireEditor() }
+            }
+            .onChange(of: subject) { if state == .saved || state == .rejected { state = .editing } }
+            .onChange(of: bodyText) { if state == .saved || state == .rejected { state = .editing } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { ask(.close) }.disabled(state == .busy) } }
+            .alert(title, isPresented: $showingPrompt) {
+                switch prompt {
+                case .save: Button("Save to this server", action: save)
+                case .replace: Button("Replace with server draft", role: .destructive, action: reload)
+                case .close: Button("Close editor", role: .destructive) {
+                    subject = ""
+                    bodyText = ""
+                    dismiss()
+                }
+                case nil: EmptyView()
+                }
+                Button("Keep editing", role: .cancel) {}
+            } message: {
+                Text(verbatim: model.origin.url.absoluteString)
+            }
+            .interactiveDismissDisabled()
+            .onDisappear { Task { await model.closePlainTextDraft(editor: editor) } }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch state {
+        case .editing: EmptyView()
+        case .busy: ProgressView()
+        case .saved: Text("Draft saved. No mail was sent.")
+        case .conflict:
+            Text("A newer draft exists. Your edits remain here.")
+            Button("Reload server draft") { ask(.replace) }
+        case .rejected: Text("Check subject and body before saving.")
+        case .uncertain: Text("Save not confirmed. Check the draft on this server before trying again.")
+        case .retired:
+            Text("Session ended. Your text is still here. Copy it or close the editor; this draft cannot be saved again.")
+            Button("Copy draft text") {
+                UIPasteboard.general.setItems(
+                    [["public.utf8-plain-text": subject + "\n\n" + bodyText]],
+                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)]
+                )
+                copied = true
+            }
+            if copied { Text("Copied to this device for five minutes.") }
+        }
+    }
+
+    private var title: String {
+        switch prompt {
+        case .save: "Save draft to this server?"
+        case .replace: "Replace your unsaved text with the newer draft?"
+        case .close: "Close and discard unsaved changes?"
+        case nil: ""
+        }
+    }
+
+    private func retireEditor() {
+        state = .retired
+        showingPrompt = false
+        prompt = nil
+    }
+
+    private func ask(_ confirmation: Prompt) { prompt = confirmation; showingPrompt = true }
+
+    private func save() {
+        let snapshot = (subject, bodyText)
+        state = .busy
+        Task {
+            let outcome = await model.savePlainTextDraft(editor: editor, subject: snapshot.0, body: snapshot.1)
+            guard model.reader != nil else { retireEditor(); return }
+            switch outcome {
+            case .saved: state = .saved
+            case .conflict: state = .conflict
+            case .rejected: state = .rejected
+            case .uncertain: state = .uncertain
+            case .retired: state = .retired
+            }
+        }
+    }
+
+    private func reload() {
+        state = .busy
+        Task {
+            do {
+                let draft = try await model.reloadPlainTextDraft(editor: editor)
+                guard model.reader != nil else { retireEditor(); return }
+                subject = draft.0
+                bodyText = draft.1
+                state = .saved
+            } catch {
+                if model.reader == nil { retireEditor() }
+                else { state = .conflict }
+            }
+        }
+    }
+}
+#endif
+
+#if FLAREMAIL_SELF_HOSTED_UI_TEST
+#if FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+private struct SaveDraftPracticeView: View {
+    private enum State: Equatable { case editing, saving, saved, conflict, reloading, uncertain }
+    @Environment(\.dismiss) private var dismiss
+    @State private var practice = try? DraftSavePractice()
+    @State private var subject = "Synthetic draft"
+    @State private var bodyText = ""
+    @State private var state = State.editing
+    @State private var showReload = false
+    @State private var showClose = false
+    private var busy: Bool { state == .saving || state == .reloading }
+
+    private var saveControls: some View {
+        Group {
+            Button("Save test draft", action: save)
+                .disabled(busy || state == .saved || state == .conflict || state == .uncertain ||
+                          subject.utf8.count > 998 || bodyText.utf8.count > 2048)
+            statusView
+        }
+    }
+
+    @ViewBuilder private var statusView: some View {
+        switch state {
+        case .editing: EmptyView()
+        case .saving: Text("Saving test draft…")
+        case .saved: Text("Test draft saved in memory.")
+        case .conflict:
+            Text("A newer test draft exists. Your text is still here.")
+            Button("Reload newer test draft") { showReload = true }
+        case .reloading: Text("Reloading test draft…")
+        case .uncertain: Text("Save could not be confirmed. No automatic retry.")
+        }
+    }
+
+    private func save() {
+        guard let practice else { state = .uncertain; return }
+        let snapshot = (subject, bodyText)
+        state = .saving
+        Task {
+            switch await practice.save(subject: snapshot.0, body: snapshot.1) {
+            case .saved: state = .saved
+            case .conflict: state = .conflict
+            case .uncertain: state = .uncertain
+            }
+        }
+    }
+
+    private func reload() {
+        guard let practice else { return }
+        state = .reloading
+        Task {
+            do {
+                let updated = try await practice.reload()
+                subject = updated.subject
+                bodyText = updated.body
+                state = .editing
+            } catch { state = .conflict }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Synthetic test only. Saves are in memory and never sent.")
+                    TextField("Subject", text: $subject).disabled(busy)
+                    TextField("Draft body", text: $bodyText).disabled(busy)
+                }
+                Section { saveControls }
+
+            }
+            .navigationTitle("Save Draft Practice")
+            .onChange(of: subject) { if state == .saved { state = .editing } }
+            .onChange(of: bodyText) { if state == .saved { state = .editing } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { showClose = true }.disabled(busy)
+                }
+            }
+            .alert("Replace your current text with the newer test draft?", isPresented: $showReload) {
+                Button("Replace with newer text", role: .destructive, action: reload)
+                Button("Keep my text", role: .cancel) {}
+            }
+            .confirmationDialog("Discard this disposable test draft?", isPresented: $showClose, titleVisibility: .visible) {
+                Button("Discard test draft", role: .destructive) {
+                    if let practice { Task { await practice.retire() } }
+                    dismiss()
+                }
+                Button("Keep editing", role: .cancel) {}
+            }
+            .interactiveDismissDisabled()
+        }
+    }
+}
+#endif
+
+private struct OfflineDraftPracticeView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = OfflineComposeDraft()
+    @State private var issues: [OfflineComposeDraft.Issue]?
+    @State private var discard = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Practice with synthetic data only. Nothing is saved or sent.")
+                    LabeledContent("From", value: "reader@demo.example")
+                    recipient("To", value: $draft.to)
+                    recipient("Cc", value: $draft.cc)
+                    recipient("Bcc", value: $draft.bcc)
+                    TextField("Subject", text: $draft.subject)
+                    TextEditor(text: $draft.body)
+                        .frame(minHeight: 100)
+                        .accessibilityLabel("Plain-text message")
+                }
+                Section {
+                    Button("Check draft fields") { issues = draft.issues() }
+                    if let issues {
+                        if issues.isEmpty {
+                            Text("No field errors. This practice draft has not been saved or sent.")
+                        } else {
+                            ForEach(issues, id: \.self) { Text(message($0)) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Practice draft")
+            .onChange(of: draft) { issues = nil }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if [draft.to, draft.cc, draft.bcc, draft.subject, draft.body].allSatisfy(\.isEmpty) {
+                            dismiss()
+                        } else {
+                            discard = true
+                        }
+                    }
+                }
+            }
+            .confirmationDialog("Discard this practice draft?", isPresented: $discard, titleVisibility: .visible) {
+                Button("Discard draft", role: .destructive) {
+                    draft = OfflineComposeDraft()
+                    dismiss()
+                }
+                Button("Keep editing", role: .cancel) {}
+            }
+            .interactiveDismissDisabled()
+        }
+    }
+
+    private func recipient(_ title: String, value: Binding<String>) -> some View {
+        TextField(title, text: value)
+            .keyboardType(.emailAddress)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("practice-\(title.lowercased())")
+    }
+
+    private func message(_ issue: OfflineComposeDraft.Issue) -> String {
+        switch issue {
+        case .invalidTo: "Enter valid bare email addresses in To."
+        case .invalidCc: "Enter valid bare email addresses in Cc."
+        case .invalidBcc: "Enter valid bare email addresses in Bcc."
+        case .tooManyRecipients: "Use at most 50 unique recipients."
+        case .invalidSubject: "The subject has an invalid line break or exceeds 998 bytes."
+        case .bodyTooLong: "The message text exceeds 8 MiB."
+        }
+    }
+}
+#endif
+
+#endif

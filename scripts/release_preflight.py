@@ -71,10 +71,143 @@ def verify_bundle(info, market, build):
         raise ValueError("artifact's Info.plist version/build does not match the source")
 
 
+PRIVATE_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
+PRIVATE_DENYLIST_ERROR = "artifact verification requires a nonempty valid external private-host denylist"
+
+
+def normalize_private_hosts(values):
+    """Return validated ASCII host literals, without revealing values in errors."""
+    hosts = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError(PRIVATE_DENYLIST_ERROR)
+        host = value.strip().lower()
+        if not host:
+            continue
+        labels = host.split(".")
+        if len(host) > 253 or len(labels) < 2 or any(
+            not PRIVATE_HOST_LABEL.fullmatch(label) for label in labels
+        ):
+            raise ValueError(PRIVATE_DENYLIST_ERROR)
+        if host not in hosts:
+            hosts.append(host)
+    if not hosts:
+        raise ValueError(PRIVATE_DENYLIST_ERROR)
+    return tuple(hosts)
+
+
+def load_private_host_denylist(path):
+    """Read local artifact exclusions only; never echo paths or contents."""
+    if path is None:
+        raise ValueError(PRIVATE_DENYLIST_ERROR)
+    try:
+        resolved = path.resolve(strict=True)
+        if path.absolute().is_relative_to(ROOT) or resolved.is_relative_to(ROOT) or not resolved.is_file():
+            raise ValueError(PRIVATE_DENYLIST_ERROR)
+        with resolved.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError(PRIVATE_DENYLIST_ERROR)
+        return normalize_private_hosts(raw.decode("ascii").splitlines())
+    except (OSError, UnicodeError, ValueError):
+        raise ValueError(PRIVATE_DENYLIST_ERROR) from None
+
+
+def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=False, outbound=False):
+    """Artifact sentinel check, supplemental to independent source review."""
+    private_hosts = normalize_private_hosts(private_hosts)
+    lower_strings, lower_imports = strings.lower(), imports.lower()
+    if any(host in lower_strings or host in lower_imports for host in private_hosts):
+        raise ValueError("artifact contains a private-host exclusion")
+    required = {
+        "address entry": "HTTPS service address",
+        "inbound-only route": "/detail",
+        "mailbox route": "/api/workspace/mailbox",
+        "session route": "/api/workspace/session",
+    }
+    triage = {
+        "scoped mutation route": "/api/workspace/mailbox/mutate",
+        "per-session opt-in": "Allow mailbox changes for this session",
+        "plain-text draft entry": "New plain-text draft",
+        "draft save route": "/api/workspace/drafts",
+    }
+    if feature or outbound:
+        required.update(triage)
+    delivery = {
+        "explicit send confirmation": "Send confirmed message",
+        "durable outbound sentinel": "FlareMailOutboundWriteAhead-v1",
+        "outbound receipt type": "InternalSendReceipt",
+        "authoritative sender lookup": "/api/workspace/mail-identities",
+    }
+    if outbound:
+        required.update(delivery)
+    for label, marker in required.items():
+        if marker not in strings:
+            raise ValueError(f"read-only candidate missing {label}")
+    if "URLSession" not in imports:
+        raise ValueError("read-only candidate missing the native network transport")
+    excluded = {
+        "fixture compose": "Practice drafting",
+        "synthetic password sentinel": "synthetic-only",
+        "synthetic private-host sentinel": "private-pre.example.invalid",
+        "fallback Sent transport": "authorizedSentRead",
+    }
+    excluded.update({
+        "synthetic action UI": "Mark test message unread",
+        "loopback fake gateway": "/__native_fake_delivery/test",
+        "synthetic compose transport": "Save test draft",
+        "draft expiry test host": "draft-expiry.synthetic.example",
+        "outbound simulator storage probe": "Storage probe passed",
+    })
+    if not feature and not outbound:
+        excluded.update(triage)
+    if not outbound:
+        excluded.update(delivery)
+        excluded["send mutation path"] = "/api/send"
+    for label, marker in excluded.items():
+        if marker in strings or marker in imports:
+            raise ValueError(f"read-only candidate includes {label}")
+
+
+def verify_self_hosted_app(app, market, build, *, private_hosts=(), feature=False, outbound=False):
+    with (app / "Info.plist").open("rb") as stream:
+        info = plistlib.load(stream)
+    verify_bundle(info, market, build)
+    if info.get("CFBundleIdentifier") != "com.knowsky404.flaremail":
+        raise ValueError("read-only candidate has unexpected bundle identifier")
+    if info.get("NSAppTransportSecurity"):
+        raise ValueError("read-only candidate configures an App Transport Security exception")
+    executable = info.get("CFBundleExecutable")
+    if not isinstance(executable, str) or Path(executable).name != executable:
+        raise ValueError("read-only candidate has invalid executable name")
+    binary = app / executable
+    strings = subprocess.check_output(["/usr/bin/strings", "-a", str(binary)], text=True, errors="replace")
+    imports = subprocess.check_output(["/usr/bin/nm", "-u", str(binary)], text=True, errors="replace")
+    verify_self_hosted_profile(strings, imports, private_hosts=private_hosts, feature=feature, outbound=outbound)
+    manifest = app / "PrivacyInfo.xcprivacy"
+    if outbound:
+        with manifest.open("rb") as stream:
+            privacy = plistlib.load(stream)
+        required_reason = {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1"],
+        }
+        if privacy != {"NSPrivacyAccessedAPITypes": [required_reason]}:
+            raise ValueError("unexpected outbound required-reason manifest")
+    elif manifest.exists():
+        raise ValueError("non-outbound profile includes outbound storage privacy manifest")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate-tag", help="proposed tag, not created by this command")
     parser.add_argument("--info-plist", type=Path, help="Info.plist from an actual candidate")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--self-hosted-app", type=Path, help="unsigned or signed read-only .app to check")
+    profile.add_argument("--internal-feature-app", type=Path, help="explicit internal feature .app to check")
+    profile.add_argument("--internal-outbound-app", type=Path, help="explicit internal outbound .app to check")
+    parser.add_argument("--private-host-denylist", type=Path,
+                        help="external local file, one private DNS hostname per line; required for profile checks")
     args = parser.parse_args()
     try:
         # Permit exactly one conventional file terminator; reject other whitespace.
@@ -90,6 +223,17 @@ def main():
         if args.info_plist:
             with args.info_plist.open("rb") as stream:
                 verify_bundle(plistlib.load(stream), market, build)
+        if args.self_hosted_app or args.internal_feature_app or args.internal_outbound_app:
+            private_hosts = load_private_host_denylist(args.private_host_denylist)
+        if args.self_hosted_app:
+            verify_self_hosted_app(args.self_hosted_app, market, build, private_hosts=private_hosts)
+            print("Read-only self-hosted bundle profile passed (not distribution approval).")
+        if args.internal_feature_app:
+            verify_self_hosted_app(args.internal_feature_app, market, build, private_hosts=private_hosts, feature=True)
+            print("Internal selected-Inbox feature profile passed (not distribution approval).")
+        if args.internal_outbound_app:
+            verify_self_hosted_app(args.internal_outbound_app, market, build, private_hosts=private_hosts, outbound=True)
+            print("Internal outbound profile passed (not distribution approval).")
         print(f"FlareMail-Apple {version} (Apple marketing version {market}, build {build})")
     except (OSError, ValueError, subprocess.CalledProcessError, plistlib.InvalidFileException) as exc:
         print(f"release preflight: {exc}", file=sys.stderr)

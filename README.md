@@ -11,6 +11,7 @@ The first native milestone is an offline, read-only demo for iPhone on iOS 18 or
 Long-press a sample row to star or unstar it for the current session. No account or mail service is altered.
 
 - Switch between the sample Inbox, Archive and Sent. Search by sender in incoming mail or recipient in Sent, or by subject and preview. The selected sample domain or address stays visible above the list until you choose all identities.
+- The opt-in self-hosted reader can list Sent messages needing delivery attention. It does not resend messages or open live Sent bodies.
 - The inbox opens synthetic messages in a native reader. Both screens identify the demo, and message bodies render as plain text.
 - The interface supports English and Simplified Chinese. Sample messages are in English.
 - Live instance setup, authentication, syncing, server-side search, compose and reply, mailbox changes, HTML, and attachments are deferred. The demo makes no network requests and stores no credentials or user mail.

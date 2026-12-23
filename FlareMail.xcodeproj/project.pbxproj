@@ -12,6 +12,12 @@
 		F10000000000000000000104 /* DemoNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000204 /* DemoNotice.swift */; };
 		F10000000000000000000105 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000205 /* Localizable.xcstrings */; };
 		F10000000000000000000106 /* FlareMailCore in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000702 /* FlareMailCore */; };
+		F10000000000000000000107 /* PREInboxFixtureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000207 /* PREInboxFixtureView.swift */; };
+		F10000000000000000000108 = {isa = PBXBuildFile; fileRef = F10000000000000000000208; };
+		F10000000000000000000109 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000210 /* Assets.xcassets */; };
+		F10000000000000000000110 /* SelfHostedInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000211 /* SelfHostedInboxView.swift */; };
+		F10000000000000000000111 = {isa = PBXBuildFile; fileRef = F10000000000000000000212; };
+		F10000000000000000000112 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000213 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,6 +27,13 @@
 		F10000000000000000000204 /* DemoNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/DemoNotice.swift; sourceTree = "<group>"; };
 		F10000000000000000000205 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Resources/Localizable.xcstrings; sourceTree = "<group>"; };
 		F10000000000000000000206 /* FlareMail.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FlareMail.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000000000000000000207 /* PREInboxFixtureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/InternalPRE/PREInboxFixtureView.swift; sourceTree = "<group>"; };
+		F10000000000000000000208 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlareMailFixtureUITests/PREInboxFixtureUITests.swift; sourceTree = "<group>"; };
+        F10000000000000000000209 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FlareMailFixtureUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000000000000000000210 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Resources/Assets.xcassets; sourceTree = "<group>"; };
+		F10000000000000000000211 /* SelfHostedInboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/InternalPRE/SelfHostedInboxView.swift; sourceTree = "<group>"; };
+		F10000000000000000000212 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlareMailFixtureUITests/SelfHostedInboxUITests.swift; sourceTree = "<group>"; };
+		F10000000000000000000213 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -38,6 +51,7 @@
 			children = (
 				F10000000000000000000302 /* FlareMail */,
 				F10000000000000000000303 /* Products */,
+				F10000000000000000000208, F10000000000000000000212,
 			);
 			sourceTree = "<group>";
 		};
@@ -49,13 +63,17 @@
 				F10000000000000000000203 /* MessageDetailView.swift */,
 				F10000000000000000000204 /* DemoNotice.swift */,
 				F10000000000000000000205 /* Localizable.xcstrings */,
+				F10000000000000000000210 /* Assets.xcassets */,
+				F10000000000000000000207 /* PREInboxFixtureView.swift */,
+				F10000000000000000000211 /* SelfHostedInboxView.swift */,
+				F10000000000000000000213 /* PrivacyInfo.xcprivacy */,
 			);
 			path = FlareMail;
 			sourceTree = "<group>";
 		};
 		F10000000000000000000303 /* Products */ = {
 			isa = PBXGroup;
-			children = (F10000000000000000000206 /* FlareMail.app */,);
+			children = (F10000000000000000000206 /* FlareMail.app */, F10000000000000000000209,);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -78,6 +96,7 @@
 			productReference = F10000000000000000000206 /* FlareMail.app */;
 			productType = "com.apple.product-type.application";
 		};
+		F10000000000000000000503 = {isa = PBXNativeTarget; buildConfigurationList = F10000000000000000000603; buildPhases = (F10000000000000000000404,); buildRules = (); dependencies = (F10000000000000000000801,); name = FlareMailFixtureUITests; productName = FlareMailFixtureUITests; productReference = F10000000000000000000209; productType = "com.apple.product-type.bundle.ui-testing"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -93,7 +112,7 @@
 			productRefGroup = F10000000000000000000303 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (F10000000000000000000502 /* FlareMail */,);
+			targets = (F10000000000000000000502 /* FlareMail */, F10000000000000000000503,);
 		};
 /* End PBXProject section */
 
@@ -101,7 +120,7 @@
 		F10000000000000000000403 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (F10000000000000000000105 /* Localizable.xcstrings in Resources */,);
+			files = (F10000000000000000000105 /* Localizable.xcstrings in Resources */, F10000000000000000000109 /* Assets.xcassets in Resources */, F10000000000000000000112 /* PrivacyInfo.xcprivacy in Resources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -115,11 +134,20 @@
 				F10000000000000000000102 /* InboxView.swift in Sources */,
 				F10000000000000000000103 /* MessageDetailView.swift in Sources */,
 				F10000000000000000000104 /* DemoNotice.swift in Sources */,
+				F10000000000000000000107 /* PREInboxFixtureView.swift in Sources */,
+				F10000000000000000000110 /* SelfHostedInboxView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F10000000000000000000404 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F10000000000000000000108, F10000000000000000000111,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXContainerItemProxy section */
+        F10000000000000000000802 = {isa = PBXContainerItemProxy; containerPortal = F10000000000000000000501; proxyType = 1; remoteGlobalIDString = F10000000000000000000502; remoteInfo = FlareMail; };
+/* End PBXContainerItemProxy section */
+/* Begin PBXTargetDependency section */
+        F10000000000000000000801 = {isa = PBXTargetDependency; target = F10000000000000000000502; targetProxy = F10000000000000000000802; };
+/* End PBXTargetDependency section */
 /* Begin XCBuildConfiguration section */
 		F10000000000000000000611 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -150,7 +178,9 @@
 		F10000000000000000000621 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 2;
+				EXCLUDED_SOURCE_FILE_NAMES = PrivacyInfo.xcprivacy;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -170,7 +200,9 @@
 		F10000000000000000000622 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 2;
+				EXCLUDED_SOURCE_FILE_NAMES = PrivacyInfo.xcprivacy;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -187,6 +219,8 @@
 			};
 			name = Release;
 		};
+		F10000000000000000000631 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.knowsky404.flaremail.fixtureUITests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = FlareMail; }; name = Debug; };
+		F10000000000000000000632 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.knowsky404.flaremail.fixtureUITests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = FlareMail; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -208,6 +242,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		F10000000000000000000603 = {isa = XCConfigurationList; buildConfigurations = (F10000000000000000000631, F10000000000000000000632,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */

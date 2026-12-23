@@ -1,0 +1,896 @@
+import Foundation
+
+/// A scoped ordinary-password PRE session. The transport owns session cookies.
+/// This is not integrated into the standard app or workspace data client.
+actor PREPasswordSession {
+    enum Failure: Error, Equatable {
+        case invalidOrigin, unsupported, denied, rateLimited, invalidResponse, superseded
+        case revocationUnconfirmed
+    }
+
+    struct Reply: Sendable {
+        let status: Int
+        let body: Data
+    }
+
+    typealias Transport = @Sendable (URLRequest) async throws -> Reply
+    private let serviceOrigin: SelfHostedOrigin
+    private let sessionURL: URL
+    private let exchange: Transport
+    private var generation = UUID()
+    private var closed = false
+    private var signingIn = false
+    private var loginMayBeInFlight = false
+    private let invalidateTransport: @Sendable () -> Void
+    private(set) var authenticated = false
+
+    init(
+        origin: URL, invalidateTransport: @escaping @Sendable () -> Void = {},
+        exchange: @escaping Transport
+    ) throws {
+        guard var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil,
+              parts.fragment == nil, ["", "/"].contains(parts.percentEncodedPath)
+        else { throw Failure.invalidOrigin }
+        parts.path = "/api/workspace/session"
+        guard let url = parts.url else { throw Failure.invalidOrigin }
+        serviceOrigin = try SelfHostedOrigin(origin.absoluteString)
+        sessionURL = url
+        self.exchange = exchange
+        self.invalidateTransport = invalidateTransport
+    }
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    enum DraftSaveFailure: Error, Equatable {
+        case unsupported, unauthorized, concurrent, invalidFields, conflict, indeterminate, retired
+    }
+
+    struct DraftReceipt: Equatable, Sendable, Decodable {
+        let id: String
+        let sentAt: String
+    }
+
+    private struct DraftSavePayload: Encodable {
+        let draftId: String?
+        let expectedUpdatedAt: String?
+        let attachmentRevision: Int
+        let subject: String
+        let body: String
+    }
+
+    private struct DraftSaveReply: Decodable {
+        struct Data: Decodable {
+            let message: DraftReceipt
+            let bodyRevision: String?
+            let attachments: [EmptyAttachment]
+            let attachmentRevision: Int
+        }
+        struct EmptyAttachment: Decodable, Sendable {}
+        struct Failure: Decodable { let code: String }
+        let ok: Bool
+        let data: Data?
+        let error: Failure?
+    }
+
+    private var draftReceipt: DraftReceipt?
+    private var draftSaving = false
+    private var draftRequiresResolution = false
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private var draftEditorID: UUID?
+
+    func beginInternalDraftEditor() throws -> UUID {
+        guard authenticated, !closed, !draftSaving else { throw DraftSaveFailure.unauthorized }
+        guard !draftRequiresResolution else { throw DraftSaveFailure.indeterminate }
+        let editor = UUID()
+        draftReceipt = nil
+        draftEditorID = editor
+        return editor
+    }
+
+    func closeInternalDraftEditor(_ editor: UUID) {
+        if editor == draftEditorID { draftEditorID = nil }
+    }
+    #endif
+
+    private struct OwnedDraft: Decodable, Sendable {
+        let message: OwnedDraftMessage
+        let bodyRevision: String?
+        let attachments: [DraftSaveReply.EmptyAttachment]
+        let attachmentRevision: Int
+    }
+
+    struct OwnedDraftMessage: Decodable, Sendable {
+        let id: String
+        let sentAt: String
+        let body: String
+        let subject: String
+    }
+
+    func readOwnedInlineDraft(_ id: String, beginEditing: Bool = false) async throws -> OwnedDraftMessage {
+        struct Envelope: Decodable { let ok: Bool; let data: OwnedDraft }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard !beginEditing, id == draftReceipt?.id, draftEditorID != nil else {
+            throw DraftSaveFailure.retired
+        }
+        #else
+        guard serviceOrigin.url.host == "127.0.0.1", serviceOrigin.url.port != nil
+        else { throw DraftSaveFailure.unsupported }
+        #endif
+        guard id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil else { throw DraftSaveFailure.unsupported }
+        guard authenticated, !closed else { throw DraftSaveFailure.unauthorized }
+        guard !draftSaving else { throw DraftSaveFailure.concurrent }
+        let stamp = generation
+        let url = serviceOrigin.url.appending(path: "/api/workspace/drafts/" + id)
+        guard serviceOrigin.contains(url) else { throw DraftSaveFailure.unsupported }
+        let response = try await authenticatedGET(url)
+        guard stamp == generation, authenticated, !closed else { throw DraftSaveFailure.retired }
+        guard response.status == 200, response.data.count <= 256 * 1024,
+              let decoded = try? JSONDecoder().decode(Envelope.self, from: response.data),
+              decoded.ok, decoded.data.message.id == id,
+              decoded.data.message.sentAt.wholeMatch(of: #/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/#) != nil,
+              decoded.data.attachments.isEmpty, decoded.data.attachmentRevision == 0,
+              decoded.data.bodyRevision == nil else { throw DraftSaveFailure.unsupported }
+        if beginEditing {
+            guard !draftSaving, !draftRequiresResolution, draftReceipt == nil else {
+                throw DraftSaveFailure.concurrent
+            }
+            draftReceipt = .init(id: id, sentAt: decoded.data.message.sentAt)
+        }
+        return decoded.data.message
+    }
+
+    func reloadDraftExplicitly(editor: UUID? = nil) async throws -> OwnedDraftMessage {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard let editor, editor == draftEditorID else { throw DraftSaveFailure.retired }
+        #endif
+        guard !draftSaving, let receipt = draftReceipt else { throw DraftSaveFailure.unsupported }
+        let stamp = generation
+        let latest = try await readOwnedInlineDraft(receipt.id)
+        guard authenticated, !closed, generation == stamp, draftReceipt == receipt,
+              !draftSaving, latest.sentAt >= receipt.sentAt else { throw DraftSaveFailure.retired }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard editor == draftEditorID else { throw DraftSaveFailure.retired }
+        #endif
+        draftReceipt = .init(id: latest.id, sentAt: latest.sentAt)
+        draftRequiresResolution = false
+        return latest
+    }
+
+    /// Explicit, disposable test-only action. The only possible host is
+    /// loopback; the caller cannot select a path, owner, id, or an overwrite.
+    func saveDraftExplicitly(subject: String, body: String, editor: UUID? = nil) async throws -> DraftReceipt {
+        try Task.checkCancellation()
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard let editor, editor == draftEditorID else { throw DraftSaveFailure.retired }
+        #else
+        guard serviceOrigin.url.host == "127.0.0.1", serviceOrigin.url.port != nil else {
+            throw DraftSaveFailure.unsupported
+        }
+        #endif
+        guard authenticated, !closed else { throw DraftSaveFailure.unauthorized }
+        guard !draftSaving else { throw DraftSaveFailure.concurrent }
+        guard !draftRequiresResolution else { throw DraftSaveFailure.indeterminate }
+        let subject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Scope this first test slice to inline plain text, not canonical
+        // R2 objects, attachments, recipients, or sender changes.
+        guard subject.utf8.count <= 998, body.utf8.count <= 2048,
+              !subject.unicodeScalars.contains(where: { [0, 10, 13].contains($0.value) }) else {
+            throw DraftSaveFailure.invalidFields
+        }
+        let oldReceipt = draftReceipt
+        let payload = DraftSavePayload(draftId: oldReceipt?.id, expectedUpdatedAt: oldReceipt?.sentAt,
+                                       attachmentRevision: 0, subject: subject, body: body)
+        let url = serviceOrigin.url.appending(path: "/api/workspace/drafts")
+        guard serviceOrigin.contains(url) else { throw DraftSaveFailure.unsupported }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(payload)
+        let stamp = generation
+        draftSaving = true
+        defer { draftSaving = false }
+        let response: Reply
+        do { response = try await exchange(request) }
+        catch {
+            guard stamp == generation, authenticated, !closed else { throw DraftSaveFailure.retired }
+            draftRequiresResolution = true
+            throw DraftSaveFailure.indeterminate
+        }
+        guard stamp == generation, authenticated, !closed else { throw DraftSaveFailure.retired }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard editor == draftEditorID else {
+            draftRequiresResolution = true
+            throw DraftSaveFailure.retired
+        }
+        #endif
+        guard !Task.isCancelled else {
+            draftRequiresResolution = true
+            throw DraftSaveFailure.indeterminate
+        }
+        if response.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            draftReceipt = nil
+            invalidateTransport()
+            throw DraftSaveFailure.unauthorized
+        }
+        if response.status == 403 { throw DraftSaveFailure.unauthorized }
+        let decoded = response.body.count <= 256 * 1024
+            ? try? JSONDecoder().decode(DraftSaveReply.self, from: response.body) : nil
+        if response.status == 409, decoded?.ok == false,
+           decoded?.error?.code == "DRAFT_CONFLICT" {
+            // Never consume the advertised newer revision automatically.
+            draftRequiresResolution = true
+            throw DraftSaveFailure.conflict
+        }
+        guard response.status == 200, let decoded, decoded.ok, let data = decoded.data,
+              data.bodyRevision == nil, data.attachments.isEmpty, data.attachmentRevision == 0,
+              data.message.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil,
+              data.message.sentAt.wholeMatch(of: #/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/#) != nil,
+              oldReceipt == nil || (data.message.id == oldReceipt?.id &&
+                                    data.message.sentAt > (oldReceipt?.sentAt ?? "")) else {
+            // A response loss or incompatible success format may have
+            // committed on the server. Never retry and create duplicates.
+            draftRequiresResolution = true
+            throw DraftSaveFailure.indeterminate
+        }
+        draftReceipt = data.message
+        return data.message
+    }
+    #endif
+
+    private struct Snapshot: Decodable {
+        let authenticated: Bool
+        let authMode: String?
+        let authConfigured: Bool?
+    }
+
+    private struct Envelope: Decodable {
+        let ok: Bool
+        let data: Snapshot
+    }
+
+    private struct Login: Encodable {
+        let username: String
+        let password: String
+        let remember = false
+    }
+
+    private func request(_ method: String, body: Data? = nil) async throws -> Snapshot {
+        var request = URLRequest(url: sessionURL)
+        request.httpMethod = method
+        // The existing Worker requires a same-origin Origin on API mutations.
+        if method != "GET" {
+            request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+        }
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let reply = try await exchange(request)
+        try Task.checkCancellation()
+        switch reply.status {
+        case 200: break
+        case 401, 403: throw Failure.denied
+        case 429: throw Failure.rateLimited
+        default: throw Failure.invalidResponse
+        }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: reply.body),
+              envelope.ok else { throw Failure.invalidResponse }
+        return envelope.data
+    }
+
+    func signIn(username: String, password: String) async throws {
+        try Task.checkCancellation()
+        guard !closed, !signingIn, !authenticated else { throw Failure.unsupported }
+        signingIn = true
+        defer { signingIn = false }
+        let attempt = UUID()
+        generation = attempt
+        authenticated = false
+        let status = try await request("GET")
+        guard generation == attempt else { throw Failure.superseded }
+        guard status.authMode == "local", status.authConfigured == true,
+              !status.authenticated else { throw Failure.unsupported }
+        let payload = try JSONEncoder().encode(Login(username: username, password: password))
+        loginMayBeInFlight = true
+        let result = try await request("POST", body: payload)
+        loginMayBeInFlight = false
+        guard generation == attempt else { throw Failure.superseded }
+        guard result.authenticated else { throw Failure.invalidResponse }
+        let verified = try await request("GET")
+        guard generation == attempt else { throw Failure.superseded }
+        guard verified.authenticated, verified.authMode == "local",
+              verified.authConfigured == true else { throw Failure.invalidResponse }
+        authenticated = true
+    }
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    func performSelectedTriage(
+        _ action: ReadOnlyClient.TriageAction, selection: ReadOnlyClient.TriageSelection, expectedOrigin: URL
+    ) async throws {
+        struct Scope: Encodable {
+            let section = "inbox"
+            let threadScope = "selected"
+            enum CodingKeys: CodingKey { case section, threadScope, identityFilter }
+            func encode(to encoder: Encoder) throws {
+                var values = encoder.container(keyedBy: CodingKeys.self)
+                try values.encode(section, forKey: .section)
+                try values.encode(threadScope, forKey: .threadScope)
+                try values.encodeNil(forKey: .identityFilter)
+            }
+        }
+        struct Payload: Encodable { let action: String; let ids: [String]; let scope = Scope() }
+        struct ReplyBody: Decodable {
+            struct Data: Decodable { let result: Result }
+            struct Result: Decodable { let summaries: [Summary]; let movement: [Movement] }
+            struct Summary: Decodable {
+                let id: String
+                let source: String
+                let folder: String
+                let read: Bool
+                let starred: Bool
+                let archivedAt: String?
+            }
+            struct Movement: Decodable { let id: String; let from: String; let to: String }
+            let ok: Bool
+            let data: Data
+        }
+        try Task.checkCancellation()
+        #if !FLAREMAIL_INTERNAL_FEATURE || !FLAREMAIL_SELF_HOSTED
+        guard serviceOrigin.url.host == "127.0.0.1", serviceOrigin.url.port != nil
+        else { throw ReadOnlyClient.TriageFailure.unsupported }
+        #endif
+        guard serviceOrigin.url == expectedOrigin, selection.folder == .inbox else {
+            throw ReadOnlyClient.TriageFailure.unsupported
+        }
+        guard authenticated, !closed else { throw ReadOnlyClient.TriageFailure.denied }
+        let stamp = generation
+        let url = serviceOrigin.url.appending(path: "/api/workspace/mailbox/mutate")
+        guard serviceOrigin.contains(url) else { throw ReadOnlyClient.TriageFailure.unsupported }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(Payload(action: action.rawValue, ids: [selection.id]))
+        let reply: Reply
+        do { reply = try await exchange(req) }
+        catch { throw ReadOnlyClient.TriageFailure.unconfirmed }
+        guard generation == stamp, authenticated, !closed, !Task.isCancelled else {
+            throw ReadOnlyClient.TriageFailure.unconfirmed
+        }
+        if reply.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+            throw ReadOnlyClient.TriageFailure.denied
+        }
+        if reply.status == 403 { throw ReadOnlyClient.TriageFailure.denied }
+        if [400, 404, 409].contains(reply.status) { throw ReadOnlyClient.TriageFailure.rejected }
+        guard reply.status == 200, reply.body.count <= 64 * 1024,
+              let decoded = try? JSONDecoder().decode(ReplyBody.self, from: reply.body), decoded.ok,
+              decoded.data.result.summaries.count == 1, let changed = decoded.data.result.summaries.first,
+              changed.id == selection.id, changed.source == "inbound", changed.folder == "inbox"
+        else { throw ReadOnlyClient.TriageFailure.unconfirmed }
+        let consistent = switch action {
+        case .read: changed.read && decoded.data.result.movement.isEmpty
+        case .unread: !changed.read && decoded.data.result.movement.isEmpty
+        case .star: changed.starred && decoded.data.result.movement.isEmpty
+        case .unstar: !changed.starred && decoded.data.result.movement.isEmpty
+        case .archive: changed.archivedAt?.isEmpty == false && decoded.data.result.movement.count == 1 &&
+                       decoded.data.result.movement.first?.id == selection.id &&
+                       decoded.data.result.movement.first?.from == "inbox" &&
+                       decoded.data.result.movement.first?.to == "archive"
+        }
+        guard consistent else { throw ReadOnlyClient.TriageFailure.unconfirmed }
+    }
+    #endif
+
+    #if FLAREMAIL_LOOPBACK_DELIVERY_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+    enum FakeDeliveryFailure: Error { case unavailable, invalidSelection, unconfirmed }
+    struct FakeDeliveryReceipt: Decodable, Equatable, Sendable {
+        struct Result: Decodable, Equatable, Sendable {
+            struct Message: Decodable, Equatable, Sendable {
+                let id: String
+                let senderAddressId: String
+                let fromEmail: String
+                let toEmail: String
+                let inReplyTo: String?
+                let references: String?
+            }
+            let message: Message
+        }
+        let ok: Bool
+        let success: Bool
+        let id: String
+        let sentAt: String
+        let messageId: String
+        let data: Result
+    }
+
+    private struct FrozenFakeSubmission {
+        let body: Data
+        let key: String
+        let recipient: String
+        let thread: String?
+    }
+    private var fakeSubmission: FrozenFakeSubmission?
+    private var fakeSendPending = false
+
+    func submitSyntheticComposeExplicitly(
+        replaySameSubmission: Bool = false, replyToOwnedFixture: Bool = false
+    ) async throws -> FakeDeliveryReceipt {
+        struct Attestation: Decodable { let syntheticFakeProvider: Bool }
+        struct Compose: Encodable {
+            let to: String
+            let senderAddressId: String
+            let subject: String
+            let body: String
+            let inReplyTo: String?
+            let references: String?
+        }
+        struct DetailEnvelope: Decodable {
+            struct Data: Decodable { let detail: Detail }
+            struct Detail: Decodable {
+                struct Address: Decodable { let email: String }
+                let recipientAddressId: String?
+                let replyTo: [Address]
+                let messageId: String?
+            }
+            let ok: Bool
+            let data: Data
+        }
+
+        try Task.checkCancellation()
+        guard authenticated, !closed, !fakeSendPending,
+              serviceOrigin.url.host == "127.0.0.1", serviceOrigin.url.port != nil
+        else { throw FakeDeliveryFailure.unavailable }
+        let stamp = generation
+        fakeSendPending = true
+        defer { fakeSendPending = false }
+        let sender = "00000000-0000-4000-8000-000000000021"
+        let submission: FrozenFakeSubmission
+        if replaySameSubmission, !replyToOwnedFixture, let frozen = fakeSubmission {
+            submission = frozen
+        } else if !replaySameSubmission, fakeSubmission == nil {
+            let fixture: Compose
+            if replyToOwnedFixture {
+                guard var components = URLComponents(url: serviceOrigin.url, resolvingAgainstBaseURL: false)
+                else { throw FakeDeliveryFailure.unavailable }
+                components.percentEncodedPath = "/api/workspace/messages/email%3Ae2e-html-inbox-message/detail"
+                guard let url = components.url, serviceOrigin.contains(url) else { throw FakeDeliveryFailure.unavailable }
+                let owned = try await authorizedRead(url)
+                guard stamp == generation, authenticated, !closed, owned.status == 200, owned.data.count <= 256 * 1024,
+                      let decoded = try? JSONDecoder().decode(DetailEnvelope.self, from: owned.data), decoded.ok,
+                      decoded.data.detail.recipientAddressId == sender,
+                      decoded.data.detail.replyTo.map(\.email) == ["support@flaremail.test"],
+                      decoded.data.detail.messageId == "<e2e-html-inbox-message@flaremail.test>"
+                else { throw FakeDeliveryFailure.unavailable }
+                let messageID = "<e2e-html-inbox-message@flaremail.test>"
+                fixture = .init(to: "support@flaremail.test", senderAddressId: sender,
+                    subject: "Re: E2E HTML Safety", body: "Disposable synthetic reply.",
+                    inReplyTo: messageID, references: messageID)
+            } else {
+                fixture = .init(to: "recipient@flaremail.test", senderAddressId: sender,
+                    subject: "Synthetic native fake delivery", body: "Disposable plain-text fake-delivery fixture.",
+                    inReplyTo: nil, references: nil)
+            }
+            submission = .init(body: try JSONEncoder().encode(fixture), key: UUID().uuidString.lowercased(),
+                               recipient: fixture.to, thread: fixture.inReplyTo)
+        } else {
+            throw FakeDeliveryFailure.invalidSelection
+        }
+
+        let proof = URLRequest(url: serviceOrigin.url.appending(path: "/__native_fake_delivery/test"))
+        let verified = try await exchange(proof)
+        guard stamp == generation, authenticated, !closed, !Task.isCancelled,
+              verified.status == 200, verified.body.count <= 1024,
+              (try? JSONDecoder().decode(Attestation.self, from: verified.body))?.syntheticFakeProvider == true
+        else { throw FakeDeliveryFailure.unavailable }
+        let target = serviceOrigin.url.appending(path: "/api/send")
+        guard serviceOrigin.contains(target) else { throw FakeDeliveryFailure.unavailable }
+        var request = URLRequest(url: target)
+        request.httpMethod = "POST"
+        request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(submission.key, forHTTPHeaderField: "Idempotency-Key")
+        request.httpBody = submission.body
+        // Persist only in memory before dispatch; a failure cannot generate a
+        // new key. A second dispatch requires explicit identical replay.
+        fakeSubmission = submission
+        let result: Reply
+        do { result = try await exchange(request) }
+        catch { throw FakeDeliveryFailure.unconfirmed }
+        guard stamp == generation, authenticated, !closed, !Task.isCancelled,
+              result.status == 200, result.body.count <= 256 * 1024,
+              let decoded = try? JSONDecoder().decode(FakeDeliveryReceipt.self, from: result.body),
+              decoded.ok, decoded.success, decoded.id.hasPrefix("fake-"),
+              decoded.messageId == decoded.data.message.id, !decoded.sentAt.isEmpty,
+              decoded.data.message.fromEmail == "e2e-admin@flaremail.test",
+              decoded.data.message.senderAddressId == sender,
+              decoded.data.message.toEmail == submission.recipient,
+              decoded.data.message.inReplyTo == submission.thread,
+              decoded.data.message.references == submission.thread
+        else { throw FakeDeliveryFailure.unconfirmed }
+        return decoded
+    }
+    #endif
+
+    #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private struct InternalResult<T: Decodable>: Decodable { let ok: Bool; let data: T }
+    private struct InternalMailboxIdentities: Decodable {
+        struct Domain: Decodable {
+            let id: String
+            let name: String
+            let enabled: Int
+            let resendStatus: String?
+            let resendSendingStatus: String?
+            enum CodingKeys: String, CodingKey {
+                case id, enabled
+                case name = "domain_name", resendStatus = "resend_status", resendSendingStatus = "resend_sending_status"
+            }
+        }
+        let domains: [Domain]
+        let addresses: [InternalOutboundSender]
+    }
+
+    private struct InternalSendPayload: Encodable {
+        let senderAddressId: String
+        let to: String
+        let subject: String
+        let body: String
+        let inReplyTo: String?
+        let references: String?
+    }
+
+    private struct InternalSendReceipt: Decodable {
+        struct Data: Decodable { let message: Message }
+        struct Message: Decodable {
+            let id: String
+            let senderAddressId: String
+            let fromEmail: String
+            let toEmail: String
+            let subject: String
+            let body: String
+            let inReplyTo: String?
+            let references: String?
+        }
+        let ok: Bool
+        let success: Bool
+        let id: String
+        let messageId: String
+        let data: Data
+    }
+
+    private struct InternalFrozenReview {
+        let value: InternalOutboundReview
+        let sender: InternalOutboundSender
+        let reply: InternalOutboundReply?
+        let bytes: Data
+        let key: String
+        let stamp: UUID
+    }
+
+    private var internalOutboundReview: InternalFrozenReview?
+    private var internalOutboundInFlight = false
+    private var internalOutboundUncertain = false
+    #if DEBUG
+    private var internalOutboundTestLedger: InternalOutboundLedger?
+
+    func useOutboundLedgerForTests(_ ledger: InternalOutboundLedger) {
+        precondition(!authenticated && !internalOutboundInFlight)
+        internalOutboundTestLedger = ledger
+    }
+    #endif
+
+    private func outboundLedger() throws -> InternalOutboundLedger {
+        #if DEBUG
+        if let ledger = internalOutboundTestLedger { return ledger }
+        #endif
+        return try .appOwned()
+    }
+
+    func internalSenders() async throws -> [InternalOutboundSender] {
+        guard authenticated, !closed else { throw Failure.denied }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/mail-identities")
+        let response = try await authenticatedGET(url)
+        guard response.status == 200, response.data.count <= 512 * 1024,
+              let decoded = try? JSONDecoder().decode(InternalResult<InternalMailboxIdentities>.self, from: response.data),
+              decoded.ok else { throw Failure.invalidResponse }
+        let identities = decoded.data
+        guard Set(identities.addresses.map(\.id)).count == identities.addresses.count,
+              Set(identities.domains.map(\.id)).count == identities.domains.count else { throw Failure.invalidResponse }
+        return identities.addresses.filter { address in
+            guard address.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil,
+                  address.sendEnabled == 1, address.lifecycle == "active", address.signature.isEmpty,
+                  let domain = identities.domains.first(where: { $0.id == address.domainID }),
+                  domain.enabled == 1, domain.resendStatus == "verified", domain.resendSendingStatus == "enabled"
+            else { return false }
+            return InternalOutboundRules.mailbox(address.email) == "\(address.localPart)@\(domain.name)".lowercased()
+        }.sorted { $0.email < $1.email }
+    }
+
+    func ownedReplyPlan(selection: ReadOnlyClient.OutboundReplySelection) async throws -> InternalOutboundReply {
+        struct DetailEnvelope: Decodable { let detail: Detail }
+        struct Detail: Decodable {
+            struct Address: Decodable { let email: String }
+            let recipientAddressId: String?
+            let envelopeRecipient: String
+            let replyTo: [Address]
+            let messageId: String?
+            let inReplyTo: String?
+            let references: String?
+        }
+        guard selection.origin == serviceOrigin.url,
+              selection.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil
+        else { throw Failure.invalidOrigin }
+        guard var url = URLComponents(url: serviceOrigin.url, resolvingAgainstBaseURL: false)
+        else { throw Failure.invalidOrigin }
+        url.percentEncodedPath = "/api/workspace/messages/" + selection.id.replacingOccurrences(of: ":", with: "%3A") + "/detail"
+        guard let path = url.url else { throw Failure.invalidOrigin }
+        let reply = try await authorizedRead(path)
+        guard reply.status == 200, reply.data.count <= 512 * 1024,
+              let data = try? JSONDecoder().decode(InternalResult<DetailEnvelope>.self, from: reply.data),
+              data.ok else { throw Failure.invalidResponse }
+        let detail = data.data.detail
+        guard detail.replyTo.count <= 1, let sender = detail.recipientAddressId,
+              let envelope = InternalOutboundRules.mailbox(detail.envelopeRecipient),
+              let messageID = detail.messageId.flatMap(InternalOutboundRules.messageID),
+              let references = InternalOutboundRules.replyReferences(raw: detail.references,
+                    previous: detail.inReplyTo, current: messageID),
+              let recipient = InternalOutboundRules.mailbox(detail.replyTo.first?.email ?? selection.from),
+              let subject = InternalOutboundRules.subject(selection.subject.lowercased().hasPrefix("re:")
+                    ? selection.subject : "Re: " + selection.subject),
+              (try await internalSenders()).contains(where: { $0.id == sender &&
+                        InternalOutboundRules.mailbox($0.email) == envelope })
+        else { throw Failure.unsupported }
+        return .init(recipient: recipient, subject: subject, senderID: sender, messageID: messageID,
+                     references: references, sourceID: selection.id, fromFallback: selection.from)
+    }
+
+    func prepareInternalSend(
+        sender: InternalOutboundSender, to: String, subject: String, body: String,
+        reply: InternalOutboundReply?
+    ) async throws -> InternalOutboundReview {
+        guard authenticated, !closed, !internalOutboundInFlight, !internalOutboundUncertain,
+              let target = InternalOutboundRules.mailbox(to), let subject = InternalOutboundRules.subject(subject),
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              body.utf8.count <= 2048,
+              !body.unicodeScalars.contains(where: { $0.value == 0 }),
+              reply == nil || (reply?.senderID == sender.id && reply?.recipient == target && reply?.subject == subject)
+        else { throw Failure.unsupported }
+        let stamp = generation
+        let previouslyPending: Bool
+        do { previouslyPending = try outboundLedger().isPending(origin: serviceOrigin.url) }
+        catch { throw InternalOutboundReviewFailure.pendingReconciliation }
+        guard !previouslyPending else { throw InternalOutboundReviewFailure.pendingReconciliation }
+        guard try await internalSenders().contains(sender), generation == stamp, authenticated,
+              !closed, !internalOutboundInFlight, !internalOutboundUncertain else { throw Failure.superseded }
+        let exactText = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = InternalSendPayload(senderAddressId: sender.id, to: target, subject: subject, body: exactText,
+                                          inReplyTo: reply?.messageID, references: reply?.references)
+        let plan = InternalOutboundReview(origin: serviceOrigin.url, from: sender.email, to: target,
+                                          subject: subject, body: exactText, token: UUID())
+        internalOutboundReview = .init(value: plan, sender: sender, reply: reply, bytes: try JSONEncoder().encode(payload),
+                                       key: UUID().uuidString.lowercased(), stamp: stamp)
+        return plan
+    }
+
+    func abandonInternalSend(_ review: InternalOutboundReview) {
+        if internalOutboundReview?.value == review { internalOutboundReview = nil }
+    }
+
+    func confirmInternalSend(_ review: InternalOutboundReview) async -> InternalOutboundOutcome {
+        guard authenticated, !closed else { return .retired }
+        guard !internalOutboundInFlight, !internalOutboundUncertain, !Task.isCancelled,
+              let frozen = internalOutboundReview, frozen.value == review,
+              frozen.stamp == generation, frozen.value.origin == serviceOrigin.url else { return .rejected }
+        internalOutboundInFlight = true
+        defer { internalOutboundInFlight = false }
+        do {
+            guard try await internalSenders().contains(frozen.sender) else { return .rejected }
+            if let prior = frozen.reply {
+                let checked = try await ownedReplyPlan(selection: .initForRevalidation(
+                    origin: serviceOrigin.url, id: prior.sourceID, from: prior.fromFallback, subject: prior.subject))
+                guard checked == prior else { return .rejected }
+            }
+        } catch { return authenticated ? .rejected : .retired }
+        guard generation == frozen.stamp, authenticated, !closed,
+              internalOutboundReview?.value == review, !Task.isCancelled else { return .retired }
+        let url = serviceOrigin.url.appending(path: "/api/send")
+        guard serviceOrigin.contains(url) else { return .rejected }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(frozen.key, forHTTPHeaderField: "Idempotency-Key")
+        req.httpBody = frozen.bytes
+        // Exclusive write-ahead marker must be durable before dispatch.
+        // Neither relaunch nor a new cookie jar can silently discard it.
+        let ledger: InternalOutboundLedger
+        let ticket: InternalOutboundLedger.Ticket
+        do {
+            ledger = try outboundLedger()
+            ticket = try ledger.reserve(origin: serviceOrigin.url)
+        } catch {
+            internalOutboundReview = nil
+            internalOutboundUncertain = true
+            return .uncertain
+        }
+        internalOutboundReview = nil
+        internalOutboundUncertain = true
+        let result: Reply
+        do { result = try await exchange(req) }
+        catch { return authenticated ? .uncertain : .retired }
+        guard authenticated, !closed, generation == frozen.stamp, !Task.isCancelled else { return .retired }
+        if result.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+            return .retired
+        }
+        guard result.status == 200, result.body.count <= 256 * 1024,
+              let receipt = try? JSONDecoder().decode(InternalSendReceipt.self, from: result.body),
+              receipt.ok, receipt.success, !receipt.id.isEmpty, !receipt.messageId.isEmpty,
+              receipt.messageId == receipt.data.message.id, receipt.data.message.senderAddressId == frozen.sender.id,
+              receipt.data.message.fromEmail == review.from, receipt.data.message.toEmail == review.to,
+              receipt.data.message.subject == review.subject, receipt.data.message.body == review.body,
+              receipt.data.message.inReplyTo == frozen.reply?.messageID,
+              receipt.data.message.references == frozen.reply?.references else { return .uncertain }
+        do { try ledger.confirmAccepted(ticket) }
+        catch {
+            // The matching receipt already proves server acceptance. Storage
+            // cleanup cannot turn acknowledged delivery submission into ambiguity.
+            return .acceptedWithCleanupWarning
+        }
+        internalOutboundUncertain = false
+        return .accepted
+    }
+    #endif
+
+    func authorizedRead(_ url: URL) async throws -> ReadOnlyClient.Response {
+        guard authenticated, !closed, serviceOrigin.contains(url),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              Self.supportsRead(parts)
+        else { throw ReadOnlyClient.Failure.authorizationDenied }
+        return try await authenticatedGET(url)
+    }
+
+    #if !FLAREMAIL_SELF_HOSTED || DEBUG
+    // Used only by ReadOnlyClient after opening a workspace row that came
+    // from this client's verified Sent page; not a general-purpose GET.
+    func authorizedSentRead(_ url: URL) async throws -> ReadOnlyClient.Response {
+        guard authenticated, !closed, serviceOrigin.contains(url),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.query == nil,
+              parts.percentEncodedPath.wholeMatch(
+                  of: #/\/api\/workspace\/messages\/[A-Za-z0-9_-]{1,128}\/body/#
+              ) != nil else { throw ReadOnlyClient.Failure.authorizationDenied }
+        return try await authenticatedGET(url)
+    }
+
+    #endif
+
+    private func authenticatedGET(_ url: URL) async throws -> ReadOnlyClient.Response {
+        let current = generation
+        let result = try await exchange(URLRequest(url: url))
+        try Task.checkCancellation()
+        guard generation == current, authenticated, !closed
+        else { throw ReadOnlyClient.Failure.authorizationRequired }
+        if result.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+        }
+        return .init(status: result.status, data: result.body)
+    }
+
+    private static func supportsRead(_ parts: URLComponents) -> Bool {
+        let path = parts.percentEncodedPath
+        if path == "/api/workspace/mailbox" {
+            var names = Set<String>()
+            var folder: String?
+            var filter = "all"
+            for item in parts.queryItems ?? [] {
+                guard ["folder", "cursor", "q", "filter"].contains(item.name),
+                      names.insert(item.name).inserted, let value = item.value
+                else { return false }
+                if item.name == "folder" { folder = value }
+                if item.name == "filter" { filter = value }
+            }
+            guard let folder, let mailbox = ReadOnlyClient.Mailbox(rawValue: folder),
+                  let scope = ReadOnlyClient.MailboxFilter(rawValue: filter) else { return false }
+            return scope.isSupported(in: mailbox)
+        }
+        guard parts.query == nil else { return false }
+        return path.wholeMatch(of: #/\/api\/workspace\/messages\/email%3[Aa][A-Za-z0-9_-]{1,128}\/detail/#) != nil
+    }
+
+    func signOut() async throws {
+        guard !closed else { return }
+        closed = true
+        defer { invalidateTransport() }
+        generation = UUID()
+        authenticated = false
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_DRAFT_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        draftReceipt = nil
+        #endif
+        #if FLAREMAIL_LOOPBACK_DELIVERY_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+        fakeSubmission = nil
+        #endif
+        #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        internalOutboundReview = nil
+        #endif
+        // A DELETE dispatched while a login is unresolved may overtake the
+        // POST on the server. Local access is already retired; report that
+        // remote revocation cannot be inferred, even if DELETE returns 200.
+        let mayOvertakeLogin = loginMayBeInFlight
+        do {
+            let result = try await request("DELETE")
+            guard !result.authenticated, !mayOvertakeLogin else { throw Failure.revocationUnconfirmed }
+        } catch {
+            throw Failure.revocationUnconfirmed
+        }
+    }
+}
+
+#if (FLAREMAIL_PRE_SESSION && DEBUG) || FLAREMAIL_SELF_HOSTED || (FLAREMAIL_LOOPBACK_TLS_TEST && DEBUG)
+/// Allocated only upon explicit sign-in for the exact reviewed origin.
+/// No browser cookies, redirects, or non-HTTPS transport.
+extension PREPasswordSession {
+    static func isolated(origin: URL, allowedOrigin: URL) throws -> PREPasswordSession {
+        try makeSession(origin: origin, allowedOrigin: allowedOrigin, delegate: NoRedirects())
+    }
+
+#if FLAREMAIL_LOOPBACK_TLS_TEST && DEBUG
+    static func loopbackFixture(origin: URL, delegate: NoRedirects) throws -> PREPasswordSession {
+        guard let host = origin.host, ["localhost", "127.0.0.1"].contains(host), origin.port != nil else { throw Failure.invalidOrigin }
+        return try makeSession(origin: origin, allowedOrigin: origin, delegate: delegate)
+    }
+#endif
+
+    private static func makeSession(
+        origin: URL, allowedOrigin: URL, delegate: NoRedirects
+    ) throws -> PREPasswordSession {
+        guard origin == allowedOrigin else { throw Failure.invalidOrigin }
+        let accepted = try SelfHostedOrigin(origin.absoluteString)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        do {
+            return try PREPasswordSession(origin: origin, invalidateTransport: {
+                session.invalidateAndCancel()
+            }) { request in
+                guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
+                let (data, reply) = try await session.data(for: request)
+                guard let http = reply as? HTTPURLResponse, http.url == request.url else {
+                    throw Failure.invalidResponse
+                }
+                return Reply(status: http.statusCode, body: data)
+            }
+        } catch {
+            session.invalidateAndCancel()
+            throw error
+        }
+    }
+}
+
+// This delegate has no mutable state. The test-only subclass adds an
+// immutable certificate without overriding the redirect policy.
+class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    final func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+#endif

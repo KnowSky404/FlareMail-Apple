@@ -1,0 +1,374 @@
+import Foundation
+import Observation
+
+/// Owns precisely one local session and its volatile presentation. A new
+/// connection requires a fresh object and transport, even for the same host.
+@MainActor @Observable
+public final class SelfHostedInbox {
+    public enum Status: Equatable {
+        case disconnected, connecting, ready, wrongCredentials, unsupported,
+             rateLimited, unavailable, localLogoutRemoteUnconfirmed
+    }
+
+    public let origin: SelfHostedOrigin
+    public private(set) var status: Status = .disconnected
+    public private(set) var reader: OfflineReadPresentation?
+    public private(set) var folder: ReadOnlyClient.Mailbox = .inbox
+    public private(set) var activeSearch = ""
+    public private(set) var filter: ReadOnlyClient.MailboxFilter = .all
+    private let session: PREPasswordSession
+    #if FLAREMAIL_SELF_HOSTED && !DEBUG
+    private let allowsSentText = false
+    #else
+    private let allowsSentText: Bool
+    #endif
+
+    public var canOpenCurrentFolder: Bool { folder != .sent || allowsSentText }
+    private var generation = UUID()
+    private var retired = false
+
+    init(origin: SelfHostedOrigin, session: PREPasswordSession, allowsSentText: Bool = false) {
+        self.origin = origin
+        self.session = session
+        #if !FLAREMAIL_SELF_HOSTED || DEBUG
+        self.allowsSentText = allowsSentText
+        #endif
+    }
+
+#if FLAREMAIL_SELF_HOSTED
+    public convenience init(origin: SelfHostedOrigin) throws {
+        try self.init(origin: origin, session: PREPasswordSession.isolated(
+            origin: origin.url, allowedOrigin: origin.url
+        ))
+    }
+#endif
+
+    public func signIn(username: String, password: String) async {
+        guard !retired, status != .connecting, status != .ready else { return }
+        status = .connecting
+        let attempt = UUID()
+        generation = attempt
+        do {
+            try await session.signIn(username: username, password: password)
+            guard generation == attempt else { return }
+            // Local capability binding only. The server binds real Owner
+            // through its verified cookie on every request.
+            let scope = UUID().uuidString
+            #if FLAREMAIL_SELF_HOSTED && !DEBUG
+            let capabilities: Set<ReadOnlyClient.Capability> = [.mailbox, .inboundDetail]
+            let sentReader: ReadOnlyClient.AuthorizedGET? = nil
+            #else
+            let capabilities: Set<ReadOnlyClient.Capability> = allowsSentText
+                ? [.mailbox, .inboundDetail, .sentBody] : [.mailbox, .inboundDetail]
+            let sentReader: ReadOnlyClient.AuthorizedGET?
+            if allowsSentText {
+                sentReader = { [session] url in try await session.authorizedSentRead(url) }
+            } else {
+                sentReader = nil
+            }
+            #endif
+            let client = try ReadOnlyClient(
+                origin: origin.url, ownerID: scope,
+                session: .authorized(origin: origin.url, ownerID: scope,
+                                     capabilities: capabilities, expiresAt: .distantFuture),
+                now: { Date() },
+                authorizedGET: { [session] url in try await session.authorizedRead(url) },
+                authorizedSentGET: sentReader
+            )
+            #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            await client.bindTriageSession(session)
+            #else
+            if origin.url.host == "127.0.0.1", origin.url.port != nil { await client.bindTriageSession(session) }
+            #endif
+            #endif
+            let presentation = OfflineReadPresentation(client: client)
+            await presentation.load(.inbox)
+            guard generation == attempt else {
+                await presentation.signOut()
+                return
+            }
+            guard case .ready = presentation.state else {
+                await presentation.signOut()
+                guard generation == attempt else { return }
+                retired = true
+                try? await session.signOut()
+                guard generation == attempt else { return }
+                status = .unavailable
+                return
+            }
+            reader = presentation
+            status = .ready
+        } catch {
+            guard generation == attempt else { return }
+            switch error as? PREPasswordSession.Failure {
+            case .denied: status = .wrongCredentials
+            case .unsupported: status = .unsupported
+            case .rateLimited: status = .rateLimited
+            default: status = .unavailable
+            }
+        }
+    }
+
+    public func show(_ selection: ReadOnlyClient.Mailbox) async {
+        guard !retired, let reader, selection != folder else { return }
+        folder = selection
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        fixtureTriageScope = UUID()
+        if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
+        #endif
+        if !filter.isSupported(in: selection) { filter = .all }
+        await reader.load(selection, query: activeSearch, filter: filter)
+        if case .signedOut = reader.state, self.reader === reader {
+            await signOut()
+        }
+    }
+
+    public func changeFilter(_ selected: ReadOnlyClient.MailboxFilter, in expectedFolder: ReadOnlyClient.Mailbox) async {
+        guard !retired, let reader, folder == expectedFolder, selected.isSupported(in: expectedFolder), selected != filter else { return }
+        filter = selected
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        fixtureTriageScope = UUID()
+        if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
+        #endif
+        await reader.load(expectedFolder, query: activeSearch, filter: selected)
+        if case .signedOut = reader.state, self.reader === reader {
+            await signOut()
+        }
+    }
+
+    public func search(_ draft: String, in expectedFolder: ReadOnlyClient.Mailbox) async {
+        guard !retired, let reader, expectedFolder == folder,
+              let reviewed = Self.reviewSearch(draft) else { return }
+        activeSearch = reviewed
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        fixtureTriageScope = UUID()
+        if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
+        #endif
+        await reader.load(expectedFolder, query: reviewed, filter: filter)
+        if case .signedOut = reader.state, self.reader === reader {
+            await signOut()
+        }
+    }
+
+    public static func reviewSearch(_ draft: String) -> String? {
+        // JavaScript's string.length uses UTF-16 code units on the server.
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.utf16.count <= 200 ? trimmed : nil
+    }
+
+    public func loadMore(
+        in expectedFolder: ReadOnlyClient.Mailbox, expectedSearch: String, cursor: String,
+        expectedFilter: ReadOnlyClient.MailboxFilter = .all
+    ) async {
+        guard let reader, !retired, folder == expectedFolder, activeSearch == expectedSearch, filter == expectedFilter,
+              reader.page?.folder == expectedFolder, reader.page?.nextCursor == cursor
+        else { return }
+        await reader.loadMore(expectedFolder: expectedFolder, expectedQuery: expectedSearch,
+                              expectedCursor: cursor, expectedFilter: expectedFilter)
+        if case .signedOut = reader.state, self.reader === reader {
+            await signOut()
+        }
+    }
+
+    public func open(
+        messageID: String, in expectedFolder: ReadOnlyClient.Mailbox,
+        expectedSearch: String? = nil, expectedFilter: ReadOnlyClient.MailboxFilter? = nil
+    ) async {
+        guard let reader, !retired, folder == expectedFolder, canOpenCurrentFolder,
+              expectedSearch == nil || activeSearch == expectedSearch,
+              expectedFilter == nil || filter == expectedFilter,
+              let page = reader.page, page.folder == expectedFolder,
+              let row = page.messages.firstIndex(where: { $0.id == messageID })
+        else { return }
+        await reader.open(row: row, expectedID: messageID, expectedFolder: expectedFolder,
+                          expectedFilter: expectedFilter)
+        if case .signedOut = reader.state, self.reader === reader {
+            await signOut()
+        }
+    }
+
+    #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    public enum FixtureTriageStatus: Equatable { case idle, pending, confirmed, unconfirmed }
+    private var fixtureTriageScope = UUID()
+    public private(set) var fixtureTriageStatus: FixtureTriageStatus = .idle
+    public var showsFixtureTriage: Bool {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        return !retired && mailboxEditsEnabled && folder == .inbox
+        #else
+        return !retired && origin.url.host == "127.0.0.1" && origin.url.port != nil && folder == .inbox
+        #endif
+    }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    public private(set) var mailboxEditsEnabled = false
+    public func setMailboxEditsEnabled(_ enabled: Bool) {
+        guard !retired, status == .ready, fixtureTriageStatus != .pending else { return }
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        guard !outboundOperationPending else { return }
+        #endif
+        mailboxEditsEnabled = enabled
+        fixtureTriageScope = UUID()
+        fixtureTriageStatus = .idle
+    }
+
+    public enum DraftEditorOutcome: Sendable {
+        case saved, conflict, rejected, uncertain, retired
+    }
+
+    public func beginPlainTextDraft() async throws -> UUID {
+        guard status == .ready, mailboxEditsEnabled, !retired else { throw CancellationError() }
+        let stamp = generation
+        let editor = try await session.beginInternalDraftEditor()
+        guard stamp == generation, mailboxEditsEnabled, !retired else {
+            await session.closeInternalDraftEditor(editor)
+            throw CancellationError()
+        }
+        return editor
+    }
+
+    public func savePlainTextDraft(editor: UUID, subject: String, body: String) async -> DraftEditorOutcome {
+        guard status == .ready, mailboxEditsEnabled, !retired else { return .retired }
+        let stamp = generation
+        do {
+            _ = try await session.saveDraftExplicitly(subject: subject, body: body, editor: editor)
+            return stamp == generation && !retired ? .saved : .retired
+        } catch PREPasswordSession.DraftSaveFailure.conflict { return .conflict }
+        catch PREPasswordSession.DraftSaveFailure.invalidFields { return .rejected }
+        catch PREPasswordSession.DraftSaveFailure.unauthorized {
+            if await !session.authenticated { await signOut() }
+            return .retired
+        } catch PREPasswordSession.DraftSaveFailure.retired { return .retired }
+        catch { return .uncertain }
+    }
+
+    public func reloadPlainTextDraft(editor: UUID) async throws -> (String, String) {
+        guard status == .ready, mailboxEditsEnabled, !retired else { throw CancellationError() }
+        let stamp = generation
+        let saved = try await session.reloadDraftExplicitly(editor: editor)
+        guard stamp == generation, mailboxEditsEnabled, !retired else { throw CancellationError() }
+        return (saved.subject, saved.body)
+    }
+
+    public func closePlainTextDraft(editor: UUID) async { await session.closeInternalDraftEditor(editor) }
+
+
+
+#if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private var outboundOperationPending = false
+
+    public func senderChoices() async throws -> [InternalOutboundSender] {
+        guard mailboxEditsEnabled, status == .ready, !retired else { throw CancellationError() }
+        let stamp = generation
+        let senders: [InternalOutboundSender]
+        do { senders = try await session.internalSenders() }
+        catch { if await !session.authenticated { await signOut() }; throw error }
+        guard stamp == generation, mailboxEditsEnabled, !retired else { throw CancellationError() }
+        return senders
+    }
+
+    public func replyPlan(rowID: String, query: String, filter expectedFilter: ReadOnlyClient.MailboxFilter,
+                          pageToken: UUID) async throws -> InternalOutboundReply {
+        guard showsFixtureTriage, let reader, activeSearch == query, filter == expectedFilter,
+              reader.fixtureTriagePageToken == pageToken,
+              let row = reader.page?.messages.first(where: { $0.id == rowID && $0.source == .inbound })
+        else { throw CancellationError() }
+        let stamp = generation
+        let plan: InternalOutboundReply
+        do { plan = try await reader.replyPlan(for: row) }
+        catch { if await !session.authenticated { await signOut() }; throw error }
+        guard stamp == generation, showsFixtureTriage, self.reader === reader,
+              activeSearch == query, filter == expectedFilter, reader.fixtureTriagePageToken == pageToken
+        else { throw CancellationError() }
+        return plan
+    }
+
+    public func prepareOutboundReview(sender: InternalOutboundSender, to: String, subject: String, body: String,
+                                      reply: InternalOutboundReply?) async throws -> InternalOutboundReview {
+        guard mailboxEditsEnabled, status == .ready, !retired else { throw CancellationError() }
+        let stamp = generation
+        let prepared: InternalOutboundReview
+        do { prepared = try await session.prepareInternalSend(sender: sender, to: to, subject: subject, body: body, reply: reply) }
+        catch { if await !session.authenticated { await signOut() }; throw error }
+        guard stamp == generation, mailboxEditsEnabled, !retired else {
+            await session.abandonInternalSend(prepared)
+            throw CancellationError()
+        }
+        return prepared
+    }
+
+    public func abandonOutboundReview(_ review: InternalOutboundReview) async {
+        await session.abandonInternalSend(review)
+    }
+
+    public func submitOutboundReview(_ review: InternalOutboundReview) async -> InternalOutboundOutcome {
+        guard mailboxEditsEnabled, status == .ready, !retired else { return .retired }
+        guard !outboundOperationPending else { return .rejected }
+        outboundOperationPending = true
+        defer { outboundOperationPending = false }
+        let stamp = generation
+        let result = await session.confirmInternalSend(review)
+        if await !session.authenticated { await signOut() }
+        return stamp == generation && !retired ? result : .retired
+    }
+    #endif
+    #endif
+
+    public func triageFixture(
+        _ action: ReadOnlyClient.TriageAction, rowID: String,
+        query: String, filter expectedFilter: ReadOnlyClient.MailboxFilter, pageToken: UUID
+    ) async {
+        guard showsFixtureTriage, fixtureTriageStatus != .pending, let reader,
+              activeSearch == query, filter == expectedFilter,
+              reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,
+              let page = reader.page, page.folder == .inbox,
+              let row = page.messages.first(where: { $0.id == rowID && $0.source == .inbound })
+        else { return }
+        let scope = fixtureTriageScope
+        fixtureTriageStatus = .pending
+        do {
+            try await reader.triageFixture(action, row: row)
+            guard !retired, self.reader === reader, fixtureTriageScope == scope,
+                  showsFixtureTriage, activeSearch == query, filter == expectedFilter,
+                  reader.fixtureTriagePageToken == pageToken else {
+                if !retired { fixtureTriageStatus = .idle }
+                return
+            }
+            await reader.load(.inbox, query: query, filter: expectedFilter)
+            guard !retired, self.reader === reader, fixtureTriageScope == scope, folder == .inbox,
+                  activeSearch == query, filter == expectedFilter else {
+                if !retired { fixtureTriageStatus = .idle }
+                return
+            }
+            if case .signedOut = reader.state { await signOut(); return }
+            if case .ready = reader.state { fixtureTriageStatus = .confirmed }
+            else { fixtureTriageStatus = .unconfirmed }
+        } catch {
+            if !retired {
+                if await !session.authenticated { await signOut(); return }
+                fixtureTriageStatus = fixtureTriageScope == scope ? .unconfirmed : .idle
+            }
+        }
+    }
+    #endif
+
+    public func signOut() async {
+        guard !retired else { return }
+        retired = true
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        fixtureTriageStatus = .idle
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        mailboxEditsEnabled = false
+        #endif
+        #endif
+        generation = UUID()
+        let oldReader = reader
+        reader = nil
+        activeSearch = ""
+        filter = .all
+        status = .disconnected
+        await oldReader?.signOut()
+        do { try await session.signOut() }
+        catch { status = .localLogoutRemoteUnconfirmed }
+    }
+}

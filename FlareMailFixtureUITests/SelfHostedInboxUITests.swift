@@ -1,0 +1,287 @@
+import XCTest
+
+final class SelfHostedInboxUITests: XCTestCase {
+    @MainActor func testOutboundStorageSurvivesColdAppRelaunch() {
+        let app = XCUIApplication(bundleIdentifier: "com.knowsky404.flaremail.outboundstorageprobe")
+        let probeID = UUID().uuidString
+        app.launchArguments = [probeID]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
+        app.terminate()
+        app.launchArguments = ["--verify-storage-probe", probeID]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
+    }
+
+    @MainActor func testDraftSave401RetainsTextUntilExplicitDiscard() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://draft-expiry.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let enable = app.switches["Allow mailbox changes for this session"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        enable.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let start = app.buttons["New plain-text draft"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        start.tap()
+        let subject = app.textFields["Subject"]
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        subject.tap()
+        subject.typeText("Unsaved subject")
+        let body = app.textViews["Draft body"]
+        body.tap()
+        body.typeText("Unsaved body must remain")
+        let save = app.buttons["Save draft"]
+        save.tap()
+        app.alerts.buttons["Save to this server"].tap()
+        let retiredSubject = app.staticTexts["retired-draft-subject"]
+        XCTAssertTrue(retiredSubject.waitForExistence(timeout: 8))
+        XCTAssertEqual(retiredSubject.label, "Unsaved subject")
+        XCTAssertEqual(app.staticTexts["retired-draft-body"].label, "Unsaved body must remain")
+        XCTAssertTrue(app.buttons["Copy draft text"].exists)
+        XCTAssertFalse(save.isEnabled)
+        app.buttons["Close"].tap()
+        app.alerts.buttons["Keep editing"].tap()
+        XCTAssertTrue(retiredSubject.exists)
+        app.buttons["Close"].tap()
+        app.alerts.buttons["Close editor"].tap()
+        XCTAssertTrue(app.buttons["Change server or sign out"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["retired-draft-body"].exists)
+        XCTAssertFalse(start.exists)
+        app.buttons["Change server or sign out"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(retiredSubject.exists)
+    }
+
+    @MainActor func testSyntheticTriageUsesAnExplicitInboxRowAndRefreshes() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://127.0.0.1:44444")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let menu = app.buttons["triage-menu-email:demo-inbound"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        app.alerts.buttons["Mark test message unread"].tap()
+        XCTAssertTrue(app.staticTexts["Test message updated."].waitForExistence(timeout: 8))
+        menu.tap()
+        XCTAssertTrue(app.alerts.buttons["Mark test message read"].exists)
+        app.alerts.buttons["Unstar test message"].tap()
+        XCTAssertTrue(app.staticTexts["Test message updated."].waitForExistence(timeout: 8))
+        app.buttons["Starred"].tap()
+        XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
+        app.buttons["All messages"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        menu.tap()
+        app.alerts.buttons["Star test message"].tap()
+        XCTAssertTrue(app.staticTexts["Test message updated."].waitForExistence(timeout: 8))
+        menu.tap()
+        app.alerts.buttons["Archive test message"].tap()
+        XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
+        app.buttons["Archive"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(menu.exists)
+    }
+
+    @MainActor func testSyntheticSaveConflictKeepsTextUntilExplicitReload() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let practice = app.buttons["Practice drafting"]
+        XCTAssertTrue(practice.waitForExistence(timeout: 10))
+        practice.tap()
+        let body = app.textFields["Draft body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        body.tap()
+        body.typeText("my local note")
+        let save = app.buttons["Save test draft"]
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Test draft saved in memory."].waitForExistence(timeout: 8))
+        body.tap()
+        body.typeText(" updated")
+        save.tap()
+        XCTAssertTrue(app.staticTexts["A newer test draft exists. Your text is still here."].waitForExistence(timeout: 8))
+        XCTAssertEqual(body.value as? String, "my local note updated")
+        XCTAssertFalse(save.isEnabled)
+        app.buttons["Reload newer test draft"].tap()
+        XCTAssertTrue(app.alerts.buttons["Keep my text"].waitForExistence(timeout: 8))
+        app.alerts.buttons["Keep my text"].tap()
+        XCTAssertEqual(body.value as? String, "my local note updated")
+        app.buttons["Reload newer test draft"].tap()
+        XCTAssertTrue(app.alerts.buttons["Replace with newer text"].waitForExistence(timeout: 8))
+        app.alerts.buttons["Replace with newer text"].tap()
+        let changed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Newer content from the disposable fixture"), object: body)
+        wait(for: [changed], timeout: 8)
+        XCTAssertEqual(app.textFields["Subject"].value as? String, "Newer synthetic subject")
+        XCTAssertFalse(app.buttons["Send"].exists)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Test draft saved in memory."].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testOfflineAddressReviewDoesNotExposeFixtureOrMailbox() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.textFields["Username"].exists)
+        address.tap()
+        address.typeText("http://blocked.invalid")
+        app.buttons["Review server address"].tap()
+        XCTAssertTrue(app.staticTexts["Enter an HTTPS address without a path or query."].exists)
+        XCTAssertFalse(app.textFields["Username"].exists)
+        if let value = address.value as? String {
+            address.tap()
+            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
+        }
+        address.typeText("https://example.invalid")
+        app.buttons["Review server address"].tap()
+        let reviewed = app.staticTexts["reviewed-server-origin"]
+        XCTAssertTrue(reviewed.waitForExistence(timeout: 8))
+        XCTAssertEqual(reviewed.label, "https://example.invalid")
+        XCTAssertTrue(app.textFields["Username"].exists)
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        XCTAssertFalse(app.buttons["Practice drafting"].exists)
+        XCTAssertFalse(app.buttons["Your library hold is ready"].exists)
+        app.buttons["Change server"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.textFields["Username"].exists)
+    }
+
+    @MainActor func testConfiguredAddressLoginAndSwitchesWithoutStaleMail() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        let username = app.textFields["Username"]
+        XCTAssertFalse(username.exists)
+        app.buttons["Review server address"].tap()
+        XCTAssertTrue(app.staticTexts["reviewed-server-origin"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://first.synthetic.example")
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        app.buttons["Practice drafting"].tap()
+        XCTAssertTrue(app.navigationBars["Practice draft"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Nothing is saved or sent."].exists ||
+                      app.staticTexts["Practice with synthetic data only. Nothing is saved or sent."].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        let to = app.textFields["practice-to"]
+        to.tap()
+        to.typeText("fixture@example.invalid")
+        app.buttons["Cancel"].tap()
+        app.buttons["Discard draft"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        app.buttons["Practice drafting"].tap()
+        XCTAssertTrue(to.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(to.value as? String, "fixture@example.invalid")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let body = app.staticTexts["The book is at the front desk through Sunday."]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["envelope-recipient"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
+        app.buttons["Load more messages"].tap()
+        let second = app.buttons["Second test message"]
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertTrue(row.exists)
+        let search = app.textFields["Search this mailbox"]
+        search.tap()
+        search.typeText("Second test")
+        app.buttons["Search"].tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
+        wait(for: [removed], timeout: 8)
+        XCTAssertTrue(second.exists)
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        app.buttons["Unread"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertFalse(row.exists)
+        app.buttons["Starred"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        app.buttons["All messages"].tap()
+        app.buttons["Archive"].tap()
+        let archived = app.buttons["Archived test message"]
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+        XCTAssertFalse(row.exists)
+        archived.tap()
+        XCTAssertTrue(app.staticTexts["This test message is archived."].waitForExistence(timeout: 8))
+        app.buttons["Sent"].tap()
+        let sent = app.buttons["Thanks for holding the book"]
+        XCTAssertTrue(sent.waitForExistence(timeout: 8))
+        XCTAssertFalse(archived.exists)
+        app.buttons["Needs attention"].tap()
+        XCTAssertTrue(app.buttons["Delivery needs attention"].waitForExistence(timeout: 8))
+        XCTAssertFalse(sent.exists)
+        app.buttons["All messages"].tap()
+        XCTAssertTrue(sent.waitForExistence(timeout: 8))
+        sent.tap()
+        XCTAssertTrue(app.staticTexts["Thanks. I’ll stop by before Sunday."].waitForExistence(timeout: 8))
+        app.buttons["Change server or sign out"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(username.exists)
+        XCTAssertFalse(row.exists)
+        XCTAssertFalse(second.exists)
+        XCTAssertFalse(body.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["envelope-recipient"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["library-note.txt"].exists)
+        address.tap()
+        address.typeText("https://second.synthetic.example")
+        XCTAssertFalse(row.exists)
+        XCTAssertFalse(body.exists)
+        XCTAssertFalse(app.buttons["Connect"].exists)
+        app.buttons["Review server address"].tap()
+        XCTAssertTrue(app.staticTexts["reviewed-server-origin"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://second.synthetic.example")
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+    }
+}

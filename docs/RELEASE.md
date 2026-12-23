@@ -58,3 +58,91 @@ evidence where affected. PRO/App Store distribution requires explicit Owner
 authorization, signing and independent release/security review. An unsigned
 simulator build does not prove device acceptance. Never use real mail or
 production credentials to validate a candidate without separate authorization.
+
+## First internal TestFlight milestone
+
+The offline sample app is useful for checking the archive and signing pipeline,
+but is not a mailbox beta. The first tester build should support signing in
+with the isolated PRE instance's normal account, reading its synthetic inbox
+and a message, signing out, and confirming a subsequent relaunch cannot
+display the retired session's data. Reuse verified native candidate source
+rather than assuming it is on main. Verify rejection of expired sessions,
+including late responses, and no production fallback. Do not use live mail,
+restore a browser session, or include sending or other mailbox writes in this
+candidate.
+
+Record the exact native SHA and PRE server SHA, the authorized isolated
+environment, clean and relaunch results, and code/security review outcomes.
+Keep unsigned build, signed distribution archive, Apple processing and tester
+installation as separate evidence. The artifact must not bundle a real
+credential, live mail or private development configuration. Check the exact
+archive's privacy report against its actual behavior and resolve any export
+compliance question before tester distribution.
+
+Check the existing App Store Connect record and bundle ID, current highest
+build number, valid distribution identity and matching distribution profile.
+For this first build choose Xcode's TestFlight Internal Only distribution,
+and verify the intended testers and any automatically distributed groups
+before upload. This route does not permit public or external testing. See
+[Apple's internal tester guide](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/).
+A successful upload is not verification of installation; record the private
+tester acceptance separately.
+
+Use the existing opt-in `Config/SelfHostedInternal.xcconfig` with the
+ordinary `FlareMail` scheme and Release configuration to produce the
+**real read-only self-hosted candidate**. This is distinct from normal Release
+and both synthetic profiles. It requires reviewing an explicitly entered HTTPS
+origin before asking for ordinary account credentials; there is no embedded
+server. The candidate rejects redirects and uses an isolated ephemeral cookie
+store. Its only writes are the session login and logout operations. The real
+authenticated Sent text fallback is excluded from this build, as is synthetic
+draft practice. Server authorization remains authoritative.
+
+```sh
+xcodebuild -project FlareMail.xcodeproj -scheme FlareMail -configuration Release \
+  -xcconfig Config/SelfHostedInternal.xcconfig \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath <local-output> \
+  CODE_SIGNING_ALLOWED=NO build
+python3 scripts/release_preflight.py --self-hosted-app <local-output>/Build/Products/Release-iphonesimulator/FlareMail.app \
+  --private-host-denylist <external-local-file>
+```
+
+All self-hosted, internal-feature and internal-outbound artifact checks
+require a local file outside the repository with one literal ASCII DNS
+hostname per line (including every prior private test or PRE hostname).
+Keep this file private and untracked; never put its contents in a command
+line, PR, log, fixture or release artifact. Missing, empty or invalid files
+fail closed; the executable's strings and imported symbols are both checked
+without revealing excluded values. Generic fixture sentinels remain built in.
+Use synthetic `.invalid` hostnames only for synthetic test runs. The version-only
+preflight does not require this file. This check cannot infer whether the
+operator's private list is complete.
+
+The binary preflight is a sentinel check, not a comprehensive credential
+scanner or permission proof. For distribution, also inspect the exact source
+configuration and archive and record protected, same-origin transport, no
+unexpected services or entitlements, test-account authorization, and the
+release gates above. Native transport has passed real-worker local HTTPS
+verification (see [acceptance](SELF_HOSTED_ACCEPTANCE.md)); this does not
+establish a hosted interop run or physical iPhone acceptance.
+
+For the synthetic UI smoke test only, run Xcode with
+`-xcconfig Config/FixtureInternal.xcconfig`. The normal build does not select
+this screen. Enter the fixture credentials shown on screen, open the bundled
+inbox message, then sign out. This path never connects to a server. Do not
+upload the fixture-only artifact as the first usable internal mailbox build;
+it verifies neither the authenticated hosted transport nor device acceptance.
+
+Run the dedicated UI smoke without adding it to the normal application scheme:
+
+```sh
+xcodebuild -project FlareMail.xcodeproj -scheme FlareMailFixture \
+  -xcconfig Config/FixtureInternal.xcconfig \
+  -destination 'platform=iOS Simulator,id=<disposable simulator ID>' \
+  -only-testing:FlareMailFixtureUITests/PREInboxFixtureUITests \
+  -parallel-testing-enabled NO test
+```
+
+The native AppIcon adapts the owner-approved [Web favicon](https://github.com/KnowSky404/FlareMail/blob/9e0dbaac2a0724c13f33dc9f776c5d6d468a7d46/static/favicon.svg):
+the existing orange mark is drawn on an opaque graphite tile. To regenerate,
+run `swift scripts/render_app_icon.swift FlareMail/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
