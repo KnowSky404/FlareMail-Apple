@@ -20,8 +20,8 @@ extension OfflineReadPresentation {
 enum BundledReadDemo {
     private struct Row: Encodable {
         let id, source, folder, fromName, fromEmail, toEmail, subject: String
-        let preview = ""
-        let sentAt = "2026-01-01T10:00:00Z"
+        var preview = ""
+        var sentAt = "2026-01-01T10:00:00Z"
         var read = true
         var starred = false
         var needsAttention = false
@@ -52,12 +52,14 @@ enum BundledReadDemo {
     private static let inbound = Row(
         id: "email:demo-inbound", source: "inbound", folder: "inbox",
         fromName: "Juniper Library", fromEmail: "desk@juniper.example",
-        toEmail: recipient, subject: "Your library hold is ready", starred: true
+        toEmail: recipient, subject: "Your library hold is ready",
+        preview: "The book is at the front desk through Sunday.", starred: true
     )
     private static let secondInbound = Row(
         id: "email:demo-inbound-second", source: "inbound", folder: "inbox",
         fromName: "Second Test Sender", fromEmail: "sender@demo.example",
-        toEmail: recipient, subject: "Second test message", read: false
+        toEmail: recipient, subject: "Second test message",
+        preview: "Your second test message is ready.", read: false
     )
     private static let archived = Row(
         id: "email:demo-archive", source: "inbound", folder: "inbox",
@@ -67,7 +69,8 @@ enum BundledReadDemo {
     private static let sent = Row(
         id: "demo-sent", source: "workspace", folder: "sent",
         fromName: "Demo Reader", fromEmail: recipient,
-        toEmail: "desk@juniper.example", subject: "Thanks for holding the book"
+        toEmail: "desk@juniper.example", subject: "Thanks for holding the book",
+        preview: "Thanks. I’ll stop by before Sunday."
     )
 
     private static let deliveryIssue = Row(
@@ -147,6 +150,55 @@ enum BundledReadDemo {
         let matchesFilter = filter == "all" || (filter == "starred" && starred) || (filter == "unread" && !read)
         let matchesQuery = query.isEmpty || row.subject.localizedCaseInsensitiveContains(query)
         return try page(folder, rows: matchesFolder && matchesFilter && matchesQuery ? [row] : [])
+    }
+    #endif
+
+    #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+    /// A bounded, deterministic synthetic mailbox for list/layout regression.
+    /// It is not an emulation of the upstream search implementation.
+    static func largeListResponse(for url: URL) throws -> ReadOnlyClient.Response {
+        if url.path == "/api/workspace/mailbox" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard let folder = items.first(where: { $0.name == "folder" })?.value,
+                  ["inbox", "archive", "sent"].contains(folder),
+                  !items.contains(where: { $0.name == "cursor" }) else {
+                return .init(status: 400, data: Data())
+            }
+            guard folder == "inbox" else { return try response(for: url, paginated: true) }
+            let query = items.first(where: { $0.name == "q" })?.value ?? ""
+            let filter = items.first(where: { $0.name == "filter" })?.value ?? "all"
+            let rows: [Row] = (1...500).map { index in
+                let number = String(format: "%03d", index)
+                return Row(
+                    id: "email:large-list-\(number)", source: "inbound", folder: "inbox",
+                    fromName: index == 3 ? "Long synthetic sender with several words and a very long name" : "Synthetic Sender \(number)",
+                    fromEmail: "sender-\(number)@mailbox.example",
+                    toEmail: recipient, subject: "Synthetic message \(number)",
+                    preview: index.isMultiple(of: 5) ? "" : "A synthetic preview for message \(number). No real mail.",
+                    sentAt: index == 4 ? "2026-02-31T10:00:00Z" :
+                        (index == 2 ? "2025-01-01T10:00:00Z" : "2026-01-01T10:00:00Z"),
+                    read: index.isMultiple(of: 2), starred: index.isMultiple(of: 7)
+                )
+            }.filter { row in
+                let matchesFilter = filter == "all" || (filter == "unread" && !row.read) || (filter == "starred" && row.starred)
+                let matchesQuery = query.isEmpty || row.subject.localizedCaseInsensitiveContains(query)
+                return matchesFilter && matchesQuery
+            }
+            return try page(folder, rows: rows)
+        }
+        let prefix = "/api/workspace/messages/email:large-list-"
+        let suffix = "/detail"
+        if url.path.hasPrefix(prefix), url.path.hasSuffix(suffix) {
+            let identifier = url.path.dropFirst(prefix.count).dropLast(suffix.count)
+            if let index = Int(identifier), (1...500).contains(index),
+               identifier == String(format: "%03d", index) {
+                return try encode(["detail": [
+                    "body": "Synthetic body for message \(identifier).",
+                    "envelopeRecipient": recipient
+                ]])
+            }
+        }
+        return try response(for: url, paginated: true)
     }
     #endif
 

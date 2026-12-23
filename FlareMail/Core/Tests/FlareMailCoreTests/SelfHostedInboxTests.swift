@@ -313,3 +313,32 @@ private actor HostFixture {
     }
     #expect(actual == expected)
 }
+
+
+#if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+@Test @MainActor func largeSyntheticMailboxPreservesAll500OrderedIdentitiesAndScope() async throws {
+    let model = try SelfHostedInbox.fixture(origin: SelfHostedOrigin("https://large-list.synthetic.example"))
+    await model.signIn(username: "fixture", password: "synthetic-only")
+    let reader = try #require(model.reader)
+    let page = try #require(reader.page)
+    #expect(page.messages.count == 500)
+    #expect(page.messages.map(\.id) == (1...500).map { "email:large-list-" + String(format: "%03d", $0) })
+    #expect(MailSummaryTimestamp.parse(page.messages[3].sentAt) == nil)
+    #expect(MailSummaryTimestamp.parse(page.messages[1].sentAt) != nil)
+    #expect(page.messages[4].preview.isEmpty)
+    await model.open(messageID: "email:large-list-010", in: .inbox, expectedSearch: "", expectedFilter: .all)
+    #expect(reader.body == "Synthetic body for message 010.")
+    #expect(reader.selection == 9)
+    await model.changeFilter(.unread, in: .inbox)
+    #expect(reader.page?.messages.count == 250)
+    #expect(reader.body == nil)
+    await model.changeFilter(.starred, in: .inbox)
+    #expect(reader.page?.messages.count == 71)
+    #expect(reader.page?.messages.allSatisfy { $0.starred == true } == true)
+    await model.search("Synthetic message 014", in: .inbox)
+    #expect(reader.page?.messages.map(\.id) == ["email:large-list-014"])
+    await model.signOut()
+    #expect(reader.page == nil)
+    #expect(reader.body == nil)
+}
+#endif

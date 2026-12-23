@@ -1,6 +1,14 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Selected" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已选中" } } } },
+    "Loading message…" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在加载邮件…" } } } },
+    "No subject" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无主题" } } } },
+    "Sender unavailable" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发件人未知" } } } },
+    "Recipient unavailable" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收件人未知" } } } },
+    "To: %@" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收件人：%@" } } } },
+    "Message actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件操作" } } } },
+    "Test actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "测试操作" } } } },
     "Mail" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件" } } } },
     "Drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿" } } } },
     "Settings" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } } } },

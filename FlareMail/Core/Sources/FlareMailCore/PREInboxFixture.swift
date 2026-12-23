@@ -107,11 +107,19 @@ private actor FixtureService {
         return .init(status: 200, body: payload)
     }
 
-    func get(_ url: URL) throws -> ReadOnlyClient.Response {
+    func get(_ url: URL) async throws -> ReadOnlyClient.Response {
         guard active, acceptsOrigin(url) else { return .init(status: 401, data: Data()) }
         #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
         if origin.url.host == "127.0.0.1", url.path == "/api/workspace/mailbox" {
             return try BundledReadDemo.triagePage(url, read: targetRead, starred: starred, archived: archived)
+        }
+        #endif
+        #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+        if origin.url.host == "large-list.synthetic.example" {
+            if url.path == "/api/workspace/messages/email:large-list-020/detail" {
+                try await Task.sleep(for: .seconds(3))
+            }
+            return try BundledReadDemo.largeListResponse(for: url)
         }
         #endif
         return try BundledReadDemo.response(for: url, paginated: paginated)
@@ -167,7 +175,7 @@ extension SelfHostedInbox {
     public static func fixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         var allowed = ["first.synthetic.example", "second.synthetic.example"]
         #if DEBUG && !FLAREMAIL_SELF_HOSTED
-        allowed.append("logout-delay.synthetic.example")
+        allowed.append(contentsOf: ["logout-delay.synthetic.example", "large-list.synthetic.example"])
         #endif
         #if FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
         if origin.url.port != nil { allowed.append("127.0.0.1") }

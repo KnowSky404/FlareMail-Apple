@@ -112,6 +112,39 @@ scroll anchoring, full reader split and user-selectable appearance are later
 slices. The ordinary offline demo remains separate from the authenticated
 workspace.
 
+## Mail list hierarchy slice
+
+The authenticated Mail destination uses a continuous native list rather than
+inset Form cards. The exact reviewed origin and server-supported mailbox,
+filter and explicitly submitted search remain visible in the list controls;
+the controls use a more compact regular-width layout and reflow at accessibility
+sizes. Each identified summary displays the existing sender (Inbox/Archive)
+or recipient (Sent), subject, optional preview and parsed date, with aligned
+unread and star indicators. Mail text remains bounded, plain and untrusted.
+Dates pass strict full-string canonical RFC 3339 and calendar-range validation
+before formatting, so impossible dates and invalid suffixes are not normalized
+into a misleading date. Unknown offsets and leap seconds are omitted by the
+display policy, as are civil or normalized UTC years outside 1900–9999
+(to avoid historical calendar cutover ambiguities). Absent previews are not fabricated. State and counterpart
+information are also accessible, not represented by color alone; the selected
+row has a visible selection symbol and explicit inline loading/error feedback.
+
+Only an already-openable summary has a row action. Existing selected-row
+triage stays separate and explicit; no Sent detail permission is added.
+The accepted body and attachment metadata appear immediately after the
+currently selected row as a transitional reader, so large mailboxes do not
+put detail below every message. Full reader navigation, contextual iPad
+split, and its back/anchor contract are the next slice. Server scopes,
+model-owned row IDs, selection, request/response handling, confirmation and
+editor/recovery paths are unchanged.
+
+The synthetic large-mailbox fixture contains 500 deterministic ordered
+summaries and exercises long sender strings, absent previews, malformed date,
+unread/star state and selecting a row after scrolling. It is a bounded,
+in-memory fixture, not an upstream search replica or performance claim.
+The actual rendered UI and cross-tab visible anchor are separately tested;
+hardware performance and owner acceptance remain pending.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13
