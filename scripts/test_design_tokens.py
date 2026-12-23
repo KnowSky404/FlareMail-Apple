@@ -80,6 +80,18 @@ class NativeDesignTokensTests(unittest.TestCase):
         self.assertLess(contrast(p["Brand"]["light"], p["Surface"]["light"]), 3)
         self.assertGreaterEqual(contrast(p["StrongBrand"]["light"], p["SelectedSurface"]["light"]), 3)
 
+    def test_native_iphone_ipad_device_projection(self):
+        project = (ROOT / "FlareMail.xcodeproj/project.pbxproj").read_text()
+        families = re.findall(r'TARGETED_DEVICE_FAMILY\s*=\s*"([^"]+)"\s*;', project)
+        self.assertEqual(families, ["1,2"] * 4)  # app and UI-test Debug/Release
+        orientations = re.findall(r'INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad\s*=\s*"([^"]+)"\s*;', project)
+        expected = {
+            "UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
+            "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight",
+        }
+        self.assertEqual(len(orientations), 2)
+        self.assertTrue(all(set(value.split()) == expected for value in orientations))
+
     def test_single_swift_asset_lookup_boundary(self):
         design_token_source = ROOT / "FlareMail/Design/FlareMailDesign.swift"
         source = design_token_source.read_text()

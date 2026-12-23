@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class SelfHostedInboxUITests: XCTestCase {
     @MainActor func testOutboundStorageSurvivesColdAppRelaunch() {
@@ -30,9 +31,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         password.tap()
         password.typeText("synthetic-only")
         app.buttons["Connect"].tap()
+        selectWorkspaceTab(app, "Settings")
         let enable = app.switches["Allow mailbox changes for this session"]
         XCTAssertTrue(enable.waitForExistence(timeout: 8))
         enable.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(app, "Drafts")
         let start = app.buttons["New plain-text draft"]
         XCTAssertTrue(start.waitForExistence(timeout: 8))
         start.tap()
@@ -60,6 +63,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Change server or sign out"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["retired-draft-body"].exists)
         XCTAssertFalse(start.exists)
+        XCTAssertFalse(workspaceTab(app, "Mail").exists)
         app.buttons["Change server or sign out"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 8))
         XCTAssertFalse(retiredSubject.exists)
@@ -125,6 +129,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         password.tap()
         password.typeText("synthetic-only")
         app.buttons["Connect"].tap()
+        selectWorkspaceTab(app, "Drafts")
         let practice = app.buttons["Practice drafting"]
         XCTAssertTrue(practice.waitForExistence(timeout: 10))
         practice.tap()
@@ -209,7 +214,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         let row = app.buttons["Your library hold is ready"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertEqual(row.value as? String, "Read")
+        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
         keepSyntheticScreenshot(app, name: "Quiet Precision mailbox")
+        selectWorkspaceTab(app, "Drafts")
+        keepSyntheticScreenshot(app, name: "Quiet Precision drafts")
         app.buttons["Practice drafting"].tap()
         XCTAssertTrue(app.navigationBars["Practice draft"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Nothing is saved or sent."].exists ||
@@ -220,11 +228,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         to.typeText("fixture@example.invalid")
         app.buttons["Cancel"].tap()
         app.buttons["Discard draft"].tap()
-        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Practice drafting"].waitForExistence(timeout: 8))
         app.buttons["Practice drafting"].tap()
         XCTAssertTrue(to.waitForExistence(timeout: 8))
         XCTAssertNotEqual(to.value as? String, "fixture@example.invalid")
         app.buttons["Cancel"].tap()
+        selectWorkspaceTab(app, "Mail")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.tap()
         let body = app.staticTexts["The book is at the front desk through Sunday."]
@@ -232,6 +241,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["envelope-recipient"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
         keepSyntheticScreenshot(app, name: "Quiet Precision reader")
+        selectWorkspaceTab(app, "Settings")
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://first.synthetic.example")
+        keepSyntheticScreenshot(app, name: "Quiet Precision settings")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
         app.buttons["Load more messages"].tap()
         let second = app.buttons["Second test message"]
         XCTAssertTrue(second.waitForExistence(timeout: 8))
@@ -244,6 +259,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
         wait(for: [removed], timeout: 8)
         XCTAssertTrue(second.exists)
+        selectWorkspaceTab(app, "Settings")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertFalse(row.exists)
+        XCTAssertEqual(search.value as? String, "Second test")
         app.buttons["Clear search"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         app.buttons["Unread"].tap()
@@ -270,8 +290,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
         sent.tap()
         XCTAssertTrue(app.staticTexts["Thanks. I’ll stop by before Sunday."].waitForExistence(timeout: 8))
+        selectWorkspaceTab(app, "Settings")
         app.buttons["Change server or sign out"].tap()
         XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(workspaceTab(app, "Mail").exists)
         XCTAssertFalse(username.exists)
         XCTAssertFalse(row.exists)
         XCTAssertFalse(second.exists)
@@ -289,10 +311,161 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Connect"].isEnabled)
     }
 
+    @MainActor func testRetiringSessionBlocksRepeatedLogoutAndKeepsOutcome() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://logout-delay.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.buttons["Your library hold is ready"].waitForExistence(timeout: 8))
+        selectWorkspaceTab(app, "Settings")
+        let logout = app.buttons["Change server or sign out"]
+        logout.tap()
+        XCTAssertTrue(logout.waitForExistence(timeout: 2))
+        XCTAssertFalse(logout.isEnabled, "Retirement remount must not allow duplicate logout")
+        XCTAssertFalse(app.buttons["Connect"].exists)
+        XCTAssertFalse(workspaceTab(app, "Mail").exists)
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Signed out locally. The server did not confirm logout."].exists)
+        XCTAssertFalse(username.exists)
+        XCTAssertFalse(password.exists)
+        address.tap()
+        address.typeText("https://second.synthetic.example")
+        app.buttons["Review server address"].tap()
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.buttons["Your library hold is ready"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://second.synthetic.example")
+    }
+
+    @MainActor func testNativeWorkspaceTabsAdaptAndPreserveScope() {
+        exerciseNativeWorkspaceTabs(expectedPad: false)
+    }
+
+    @MainActor func testNativeIPadWorkspaceTabsAdaptAndPreserveScope() {
+        exerciseNativeWorkspaceTabs(expectedPad: true)
+    }
+
+    @MainActor private func exerciseNativeWorkspaceTabs(expectedPad: Bool) {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        XCTAssertEqual(isPad, expectedPad, "Native device family must match the selected simulator, not compatibility mode")
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        if expectedPad {
+            XCTAssertGreaterThan(app.frame.width, 600)
+            XCTAssertGreaterThan(app.frame.height, 600)
+            XCTAssertGreaterThan(app.frame.width, app.frame.height, "Expected true iPad landscape")
+        } else {
+            XCTAssertLessThan(app.frame.width, 600)
+        }
+        assertWorkspaceTabPlacement(app, top: expectedPad)
+        keepSyntheticScreenshot(app, name: isPad ? "Workspace iPad landscape" : "Workspace iPhone portrait")
+        app.buttons["Load more messages"].tap()
+        let second = app.buttons["Second test message"]
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        app.buttons["Starred"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        selectWorkspaceTab(app, "Settings")
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://first.synthetic.example")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        if isPad {
+            XCUIDevice.shared.orientation = .portrait
+            let upright = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.frame.height > app.frame.width },
+                object: nil
+            )
+            wait(for: [upright], timeout: 10)
+            XCTAssertGreaterThan(app.frame.width, 600, "Expected native full-width iPad portrait")
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            XCTAssertFalse(second.exists)
+            assertWorkspaceTabPlacement(app, top: true)
+            keepSyntheticScreenshot(app, name: "Workspace iPad portrait")
+        }
+        selectWorkspaceTab(app, "Drafts")
+        XCTAssertTrue(app.buttons["Practice drafting"].waitForExistence(timeout: 8))
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+    }
+
+    @MainActor private func workspaceTab(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        app.buttons[title].firstMatch
+    }
+
+    @MainActor private func selectWorkspaceTab(_ app: XCUIApplication, _ title: String) {
+        let tab = workspaceTab(app, title)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "Missing workspace tab: \(title)")
+        XCTAssertTrue(tab.isHittable, "Workspace tab is not hittable: \(title)")
+        tab.tap()
+    }
+
+    @MainActor private func assertWorkspaceTabPlacement(_ app: XCUIApplication, top: Bool) {
+        for title in ["Mail", "Drafts", "Settings"] {
+            let tab = workspaceTab(app, title)
+            XCTAssertTrue(tab.waitForExistence(timeout: 8), "Missing workspace tab: \(title)")
+            let relativeY = (tab.frame.midY - app.frame.minY) / app.frame.height
+            if top {
+                XCTAssertLessThan(relativeY, 0.25, "Regular iPad tabs must be at the top")
+            } else {
+                XCTAssertGreaterThan(relativeY, 0.75, "Compact iPhone tabs must be at the bottom")
+            }
+        }
+    }
+
     @MainActor private func keepSyntheticScreenshot(_ app: XCUIApplication, name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        #if targetEnvironment(simulator)
+        // Only on a dedicated synthetic simulator, capture the whole iPad
+        // screen to avoid the rotated-window crop in XCTest app screenshots.
+        let screenshot: XCUIScreenshot
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            guard app.staticTexts["mailbox-origin"].exists,
+                  app.staticTexts["mailbox-origin"].label == "https://first.synthetic.example"
+            else { return }
+            screenshot = XCUIScreen.main.screenshot()
+        } else {
+            screenshot = app.screenshot()
+        }
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        #endif
     }
 }

@@ -157,6 +157,7 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
         "loopback fake gateway": "/__native_fake_delivery/test",
         "synthetic compose transport": "Save test draft",
         "draft expiry test host": "draft-expiry.synthetic.example",
+        "logout delay test host": "logout-delay.synthetic.example",
         "outbound simulator storage probe": "Storage probe passed",
     })
     if not feature and not outbound:

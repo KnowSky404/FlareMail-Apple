@@ -1,6 +1,6 @@
 # FlareMail-Apple Design
 
-**Status:** Owner-approved native UI/UX direction (2026-12-23); initial semantic palette integration in progress, not visually accepted. Owner-reported functional acceptance of the latest TestFlight build on 2026-12-23. Preserve its behavior. See [iteration scope and acceptance](docs/UI_UX_REDESIGN.md).
+**Status:** Owner-approved native UI/UX direction (2026-12-23); semantic palette and adaptive workspace navigation in staged implementation, not visually accepted. Owner-reported functional acceptance of the latest TestFlight build on 2026-12-23. Preserve its behavior. See [iteration scope and acceptance](docs/UI_UX_REDESIGN.md).
 
 ## 1. Quiet Precision
 

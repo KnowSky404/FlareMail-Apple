@@ -109,7 +109,7 @@ class ReleasePreflightTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify_profile(strings.replace("/api/workspace/mailbox", ""), "URLSession")
         for token in ("Practice drafting", "synthetic-only", "private-pre.example.invalid",
-                      "authorizedSentRead", "/api/workspace/drafts", "/api/send"):
+                      "authorizedSentRead", "/api/workspace/drafts", "/api/send", "logout-delay.synthetic.example"):
             with self.subTest(token=token), self.assertRaises(ValueError):
                 self.verify_profile(strings + "\n" + token, "URLSession")
 
@@ -123,7 +123,7 @@ class ReleasePreflightTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify_profile(strings.replace("Allow mailbox changes for this session", ""),
                                        "URLSession", feature=True)
-        for marker in ("/__native_fake_delivery/test", "Mark test message unread", "/api/send", "Save test draft"):
+        for marker in ("/__native_fake_delivery/test", "Mark test message unread", "/api/send", "Save test draft", "logout-delay.synthetic.example"):
             with self.subTest(marker=marker), self.assertRaises(ValueError):
                 self.verify_profile(strings + "\n" + marker, "URLSession", feature=True)
 

@@ -31,6 +31,8 @@
 | macOS | 后续规划 |
 | Gmail / Outlook | 后续独立接入 |
 
+显式启用的自托管认证配置将邮件、草稿和设置拆分为原生标签页。会话写入开关、草稿编辑器及经确认的发信配置仍受既有权限约束；普通 Release 仍为离线演示。详见[原生 UI/UX 重设计计划](docs/UI_UX_REDESIGN.md)。
+
 ## 开发与贡献
 
 在 Xcode 中打开 `FlareMail.xcodeproj`，选择共享的 **FlareMail** scheme 和运行 iOS 18 或更高版本的 iPhone 模拟器，然后运行。

@@ -74,12 +74,43 @@ light and dark variants; the single `FlareMailDesign` Swift boundary provides
 semantic colors, Dynamic Type styles and spacing. Native tint and primary
 mail surfaces adopt the palette without replacing controls or altering session,
 scope, write permissions or navigation. System appearance remains the default;
-a user-selectable appearance control and adaptive tabs are subsequent slices.
+a user-selectable appearance control remains a subsequent slice.
 Run `python3 -B -m unittest discover -s scripts -p 'test_design_tokens.py'`
 to check the catalog against the design and reference contrast. The existing
 synthetic iPhone mailbox journey captures synthetic mailbox and reader views.
 Contrast tests check the reference catalog and do not constitute rendered
 visual, accessibility or device acceptance.
+
+## Adaptive navigation slice
+
+The authenticated self-hosted workspace uses a native default-style `TabView`
+with Mail, Drafts and Settings. Both native iPhone and native iPad device
+families are enabled; the iPad supports all four interface orientations.
+On iOS/iPadOS 26 and later native tabs never minimize during scrolling so
+destinations remain accessible; older systems use the default tab presentation.
+Each destination has its own navigation
+container; no sidebar-adaptable style, forced size class or custom glass is
+used. The root owns the session, query and scoped request state, plus all
+editor routes and action confirmations. Tab selection does not renew or
+replace the session. The root returns to address review/status on retirement;
+it clears the retired search and pending row confirmation, without dismissing
+real draft or outbound recovery sheets. Retirement is a single in-flight
+root operation, and completion is bound to the retiring model identity.
+Only one draft/outbound editor or asynchronous editor preparation may exist
+across the workspace tabs.
+
+Mail keeps the exact reviewed origin and existing mailbox controls. Settings
+owns connection information, the existing session write opt-in and sign-out.
+Drafts exposes only the existing permitted plain-text draft editor, a clear
+read-only state, or synthetic practice in a fixture profile; no new draft
+listing or restoration is claimed. Compose remains an explicitly enabled
+Mail action in the outbound profile.
+
+The on-screen iPhone/iPad tab placement, rotation, current search/filter/body
+survival, synthetic read and draft-expiry paths are tested separately. Exact
+scroll anchoring, full reader split and user-selectable appearance are later
+slices. The ordinary offline demo remains separate from the authenticated
+workspace.
 
 ## Acceptance
 
@@ -102,4 +133,4 @@ remain pending their complete acceptance conditions.
 | UX12 | Same device/OS/fixture/config before and after; Instruments Animation Hitches/Time Profiler on physical iPhone/iPad, 10 list scroll/filter/open-back cycles of 500 rows and delayed responses/rapid context changes. Target p95 local feedback ≤100ms after warmup excluding network wait, no new visible hitch/lost anchor; report baseline, observed refresh rate/hitch metrics and any regressions. No fake 120fps promise or simulator-only fluidity claim. |
 | UX13 | Portable tests, local Xcode build/tests on Mac, synthetic UI trips both iPhone/iPad, both appearances and current/18 OS paths. Independent exact-head code/security/screenshot review plus owner device visual acceptance; no hosted CI by default, no signing/release absent separate instruction. |
 
-Capture checklist: compact and regular Mail/Reader light/dark; search loading/no results/error; draft/edit/confirmation/uncertainty; setup/settings; maximum Dynamic Type/contrast/reduced motion. Use disposable synthetic data/fake provider. Record actual evidence pass/fail/unverified; no UI screenshot/prototype/implementation is claimed yet.
+Capture checklist: compact and regular Mail/Reader light/dark; search loading/no results/error; draft/edit/confirmation/uncertainty; setup/settings; maximum Dynamic Type/contrast/reduced motion. Use disposable synthetic data/fake provider. Record actual evidence pass/fail/unverified for each slice; local synthetic screenshots do not constitute owner visual acceptance.

@@ -31,6 +31,8 @@ Long-press a sample row to star or unstar it for the current session. No account
 | macOS | Future |
 | Gmail / Outlook | Future; independent provider integrations |
 
+The opt-in authenticated self-hosted profile separates Mail, Drafts and Settings into native tabs. The existing session write opt-in, draft editor and confirmed outbound profile remain capability-gated; the ordinary Release remains offline. See [native UI/UX redesign plan](docs/UI_UX_REDESIGN.md).
+
 ## Development
 
 Open `FlareMail.xcodeproj` in Xcode, select the shared **FlareMail** scheme and an iPhone simulator running iOS 18 or later, then run.
