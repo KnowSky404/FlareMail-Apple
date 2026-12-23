@@ -15,14 +15,14 @@ struct NativeMailRow: View {
     private var inbound: Bool { row.source == .inbound }
     private var unread: Bool { inbound && !row.read }
     private var starred: Bool { row.starred == true }
-    private var name: String { display(row.fromName, limit: 160) }
-    private var senderAddress: String { display(row.fromEmail, limit: 254) }
-    private var recipient: String { display(row.toEmail, limit: 254) }
+    private var name: String { NativeMailDisplay.plain(row.fromName, limit: 160) }
+    private var senderAddress: String { NativeMailDisplay.plain(row.fromEmail, limit: 254) }
+    private var recipient: String { NativeMailDisplay.plain(row.toEmail, limit: 254) }
     private var subject: String {
-        let value = display(row.subject, limit: 300)
+        let value = NativeMailDisplay.plain(row.subject, limit: 300)
         return value.isEmpty ? String(localized: "No subject") : value
     }
-    private var snippet: String { display(row.preview, limit: 360) }
+    private var snippet: String { NativeMailDisplay.plain(row.preview, limit: 360) }
     private var counterpart: String {
         if !inbound {
             return recipient.isEmpty ? String(localized: "Recipient unavailable") : recipient
@@ -145,9 +145,12 @@ struct NativeMailRow: View {
         return parts.joined(separator: ", ")
     }
 
+}
+
+enum NativeMailDisplay {
     /// Plain bounded presentation of untrusted display strings. No links or
     /// rich text are created. Raw identifiers/addresses remain in the model.
-    private func display(_ raw: String, limit: Int) -> String {
+    static func plain(_ raw: String, limit: Int) -> String {
         String(String.UnicodeScalarView(raw.unicodeScalars.prefix(limit).map { scalar in
             switch scalar.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator: return " "

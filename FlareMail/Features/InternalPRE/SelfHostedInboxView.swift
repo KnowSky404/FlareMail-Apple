@@ -55,8 +55,25 @@ struct SelfHostedInboxView: View {
     }
     @State private var outboundEditor: OutboundEditorRoute?
     @State private var preparingReply = false
-    @State private var replyUnavailable = false
+    @State private var replyFailure: ReplyFeedbackScope?
     #endif
+
+    /// Navigation owns an exact ephemeral model/scope/row binding, not a
+    /// cached copy of the message body. A fresh ID distinguishes re-openings.
+    private struct ReaderRoute: Hashable, Identifiable {
+        let id = UUID()
+        let model: SelfHostedInbox
+        let reader: OfflineReadPresentation
+        let rowID: String
+        let folder: ReadOnlyClient.Mailbox
+        let query: String
+        let filter: ReadOnlyClient.MailboxFilter
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    }
+    @State private var readerRoute: ReaderRoute?
+    @State private var readerOpeningID: UUID?
 
     private enum WorkspaceTab: Hashable {
         case mail, drafts, settings
@@ -130,9 +147,24 @@ struct SelfHostedInboxView: View {
         .onChange(of: workspaceTab) { _, tab in
             if tab != .mail { searchFocused = false }
         }
+        .onChange(of: readerRoute?.id) { _, id in
+            if id == nil, readerRoute == nil { readerOpeningID = nil }
+            #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            replyFailure = nil
+            #endif
+        }
+        #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        .onChange(of: model?.folder) { _, _ in replyFailure = nil }
+        .onChange(of: model?.activeSearch) { _, _ in replyFailure = nil }
+        .onChange(of: model?.filter) { _, _ in replyFailure = nil }
+        .onChange(of: model?.mailboxEditsEnabled) { _, _ in replyFailure = nil }
+        .onChange(of: model?.reader?.fixtureTriagePageToken) { _, _ in replyFailure = nil }
+        #endif
         .onChange(of: model?.reader != nil) { _, signedIn in
             if !signedIn {
                 workspaceTab = .mail
+                readerRoute = nil
+                readerOpeningID = nil
                 searchDraft = ""
                 searchFocused = false
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
@@ -144,7 +176,7 @@ struct SelfHostedInboxView: View {
                 // explicit recovery/close decisions still belong to the owner.
                 draftStartUnavailable = false
                 #if FLAREMAIL_INTERNAL_OUTBOUND
-                replyUnavailable = false
+                replyFailure = nil
                 #endif
                 #endif
                 #if FLAREMAIL_SELF_HOSTED_UI_TEST
@@ -226,7 +258,7 @@ struct SelfHostedInboxView: View {
                 }
                 mailboxSection(model, reader: reader)
                 #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                if model.mailboxEditsEnabled && replyUnavailable {
+                if readerRoute == nil, replyFailureIsVisible(model) {
                     Text("Could not verify this reply’s sender, recipient and thread.")
                 }
                 #endif
@@ -237,6 +269,9 @@ struct SelfHostedInboxView: View {
             .background(FlareMailDesign.canvas)
             .accessibilityIdentifier("mail-list")
             .navigationTitle("Mail")
+            .navigationDestination(item: $readerRoute) { route in
+                readerWorkspace(route)
+            }
             #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             .toolbar {
                 if model.mailboxEditsEnabled {
@@ -420,8 +455,8 @@ struct SelfHostedInboxView: View {
                     HStack(alignment: .center, spacing: FlareMailDesign.Spacing.xs) {
                         if model.canOpenCurrentFolder {
                             Button {
-                                Task { await model.open(messageID: row.id, in: page.folder, expectedSearch: query,
-                                                              expectedFilter: filter) }
+                                openReader(model, reader: reader, rowID: row.id, folder: page.folder,
+                                           query: query, filter: filter)
                             } label: {
                                 NativeMailRow(row: row, isSelected: selected, isLoading: loading)
                             }
@@ -438,21 +473,6 @@ struct SelfHostedInboxView: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: FlareMailDesign.Spacing.lg,
                                              bottom: 0, trailing: FlareMailDesign.Spacing.lg))
                     .listRowBackground(selected ? FlareMailDesign.selectedSurface : FlareMailDesign.surface)
-                    if selected {
-                        if let body = reader.body {
-                            inlineReader(body: body, reader: reader)
-                                .listRowBackground(FlareMailDesign.surface)
-                        } else if case .loading = reader.state {
-                            ProgressView("Loading message…")
-                                .accessibilityIdentifier("mail-reader-loading")
-                                .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                                .listRowBackground(FlareMailDesign.surface)
-                        } else if case .failed = reader.state {
-                            Text("Could not load mail or open this message.")
-                                .foregroundStyle(FlareMailDesign.secondaryText)
-                                .listRowBackground(FlareMailDesign.surface)
-                        }
-                    }
                 }
             }
             #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
@@ -578,46 +598,84 @@ struct SelfHostedInboxView: View {
         .buttonStyle(.borderless)
     }
 
-    /// Temporary selected-row reader during the list slice. It displays only
-    /// the model's current accepted body; full navigation is the next slice.
-    private func inlineReader(body: String, reader: OfflineReadPresentation) -> some View {
-        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
-            if let delivered = reader.envelopeRecipient, !delivered.isEmpty {
-                LabeledContent {
-                    Text(verbatim: delivered)
-                        .foregroundStyle(FlareMailDesign.secondaryText)
-                } label: {
-                    Text("Delivered to")
-                        .foregroundStyle(FlareMailDesign.primaryText)
-                }
-                .accessibilityIdentifier("envelope-recipient")
-            }
-            Text(verbatim: body)
-                .foregroundStyle(FlareMailDesign.primaryText)
-                .textSelection(.enabled)
-                .accessibilityIdentifier("mail-reader-body")
-            if !reader.attachments.isEmpty || reader.hasOmittedAttachments {
-                Text("Attachment information").font(.headline)
-                ForEach(Array(reader.attachments.enumerated()), id: \.offset) { _, item in
-                    LabeledContent {
-                        Text(verbatim: ByteCountFormatter.string(
-                            fromByteCount: item.byteCount, countStyle: .file
-                        ))
-                        .foregroundStyle(FlareMailDesign.secondaryText)
-                    } label: {
-                        Text(verbatim: item.filename)
+    private func scopedSummary(_ route: ReaderRoute) -> ReadOnlyClient.Summary? {
+        guard !signingOut, model === route.model, route.model.reader === route.reader,
+              route.model.canOpenCurrentFolder, route.model.folder == route.folder,
+              route.model.activeSearch == route.query, route.model.filter == route.filter,
+              let page = route.reader.page, page.folder == route.folder
+        else { return nil }
+        return page.messages.first { $0.id == route.rowID }
+    }
+
+    private func phase(for route: ReaderRoute) -> NativeMailReader.Phase {
+        guard readerRoute?.id == route.id, scopedSummary(route) != nil else { return .unavailable }
+        // Even re-opening the same row cannot reveal a retained body until
+        // this particular explicit request has completed.
+        if readerOpeningID == route.id { return .loading }
+        guard let page = route.reader.page, let selection = route.reader.selection,
+              page.messages.indices.contains(selection), page.messages[selection].id == route.rowID
+        else { return .unavailable }
+        if case .loading = route.reader.state { return .loading }
+        guard case .ready = route.reader.state, let body = route.reader.body else { return .unavailable }
+        return .ready(body: body, envelope: route.reader.envelopeRecipient,
+                      attachments: route.reader.attachments, omitted: route.reader.hasOmittedAttachments)
+    }
+
+    private func openReader(
+        _ model: SelfHostedInbox, reader: OfflineReadPresentation, rowID: String,
+        folder: ReadOnlyClient.Mailbox, query: String, filter: ReadOnlyClient.MailboxFilter
+    ) {
+        guard readerRoute == nil else { return }
+        let route = ReaderRoute(model: model, reader: reader, rowID: rowID,
+                                folder: folder, query: query, filter: filter)
+        guard scopedSummary(route) != nil else { return }
+        searchFocused = false
+        readerOpeningID = route.id
+        readerRoute = route
+        Task {
+            guard readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
+            await model.open(messageID: rowID, in: folder, expectedSearch: query,
+                             expectedFilter: filter)
+            guard readerRoute?.id == route.id else { return }
+            readerOpeningID = nil
+            if scopedSummary(route) == nil { readerRoute = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func readerWorkspace(_ route: ReaderRoute) -> some View {
+        if readerRoute?.id != route.id {
+            // Native Back/retirement may retain the outgoing destination
+            // briefly during animation. Do not flash stale body or an error.
+            FlareMailDesign.surface
+                .navigationTitle("Message")
+                .navigationBarTitleDisplayMode(.inline)
+        } else if let row = scopedSummary(route) {
+            let presentation = phase(for: route)
+            #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            let replyUnavailable = replyFailureIsVisible(route.model)
+            #else
+            let replyUnavailable = false
+            #endif
+            NativeMailReader(summary: row, origin: route.model.origin.url.absoluteString,
+                             phase: presentation, replyUnavailable: replyUnavailable)
+                .navigationTitle("Message")
+                .navigationBarTitleDisplayMode(.inline)
+                #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+                .toolbar {
+                    if presentation.isReady, route.model.showsFixtureTriage, row.source == .inbound {
+                        ToolbarItem(placement: .primaryAction) {
+                            fixtureTriageMenu(route.model, reader: route.reader, row: row,
+                                              query: route.query, filter: route.filter)
+                        }
                     }
                 }
-                Text("Downloading attachments is not available.")
-                    .font(.caption)
-                    .foregroundStyle(FlareMailDesign.secondaryText)
-                if reader.hasOmittedAttachments {
-                    Text("Some attachment details were omitted.").font(.caption)
-                }
-            }
+                #endif
+        } else {
+            ContentUnavailableView("Message unavailable", systemImage: "envelope")
+                .navigationTitle("Message")
+                .navigationBarTitleDisplayMode(.inline)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, FlareMailDesign.Spacing.sm)
     }
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
@@ -672,6 +730,13 @@ struct SelfHostedInboxView: View {
 
     private func runFixtureChoice(_ action: ReadOnlyClient.TriageAction, target: FixtureTriageChoice) {
         pendingFixtureChoice = nil
+        if let route = readerRoute, route.model === target.model, route.rowID == target.rowID,
+           route.folder == .inbox, route.query == target.query, route.filter == target.filter {
+            // The existing mutation refresh invalidates the old detail.
+            // Return to the scoped list to show the actual update outcome.
+            readerRoute = nil
+            readerOpeningID = nil
+        }
         Task { await target.model.triageFixture(action, rowID: target.rowID, query: target.query,
                                                 filter: target.filter, pageToken: target.token) }
     }
@@ -696,11 +761,35 @@ struct SelfHostedInboxView: View {
         outboundEditor = .init(model: model, reply: nil)
     }
 
+    private func currentReplyFeedbackScope(_ model: SelfHostedInbox, rowID: String) -> ReplyFeedbackScope? {
+        guard !signingOut, self.model === model, model.showsFixtureTriage,
+              let reader = model.reader, let page = reader.page, page.folder == .inbox,
+              page.messages.contains(where: { $0.id == rowID && $0.source == .inbound })
+        else { return nil }
+        if let route = readerRoute {
+            guard route.model === model, route.reader === reader, route.rowID == rowID,
+                  scopedSummary(route) != nil else { return nil }
+        }
+        return .init(connection: ObjectIdentifier(model), rowID: rowID, query: model.activeSearch,
+                     filter: model.filter, pageToken: reader.fixtureTriagePageToken,
+                     readerRouteID: readerRoute?.id)
+    }
+
+    private func replyFailureIsVisible(_ model: SelfHostedInbox) -> Bool {
+        guard let failure = replyFailure else { return false }
+        return failure.retainedIfCurrent(currentReplyFeedbackScope(model, rowID: failure.rowID)) != nil
+    }
+
     private func startInternalReply(_ target: FixtureTriageChoice) {
         pendingFixtureChoice = nil
         guard !editorPresentationBusy, self.model === target.model, target.model.reader != nil else { return }
+        let scope = ReplyFeedbackScope(
+            connection: ObjectIdentifier(target.model), rowID: target.rowID,
+            query: target.query, filter: target.filter, pageToken: target.token,
+            readerRouteID: readerRoute?.id
+        )
         preparingReply = true
-        replyUnavailable = false
+        replyFailure = nil
         Task {
             defer { preparingReply = false }
             do {
@@ -709,7 +798,9 @@ struct SelfHostedInboxView: View {
                 guard !signingOut, model === target.model, target.model.reader != nil,
                       draftEditor == nil, outboundEditor == nil else { return }
                 outboundEditor = .init(model: target.model, reply: plan)
-            } catch { if !signingOut, model === target.model { replyUnavailable = true } }
+            } catch {
+                replyFailure = scope.retainedIfCurrent(currentReplyFeedbackScope(target.model, rowID: target.rowID))
+            }
         }
     }
 

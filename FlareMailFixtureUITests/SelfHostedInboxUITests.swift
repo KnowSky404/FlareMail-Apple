@@ -90,8 +90,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         let menu = app.buttons["triage-menu-email:demo-inbound"]
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        menu.tap()
+        row.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
+        let readerMenu = app.navigationBars["Message"].buttons["triage-menu-email:demo-inbound"]
+        XCTAssertTrue(readerMenu.waitForExistence(timeout: 8))
+        readerMenu.tap()
         app.alerts.buttons["Mark test message unread"].tap()
+        XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
         XCTAssertTrue(app.staticTexts["Test message updated."].waitForExistence(timeout: 8))
         menu.tap()
         XCTAssertTrue(app.alerts.buttons["Mark test message read"].exists)
@@ -240,6 +246,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         row.tap()
         let body = app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "The book is at the front desk through Sunday.")).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Message"].exists)
+        XCTAssertEqual(app.staticTexts["mail-reader-subject"].label, "Your library hold is ready")
+        XCTAssertEqual(app.staticTexts["reader-origin"].label, "https://first.synthetic.example")
+        XCTAssertTrue(app.staticTexts["mail-reader-sender"].label.contains("desk@juniper.example"))
         XCTAssertTrue(app.descendants(matching: .any)["envelope-recipient"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
         keepSyntheticScreenshot(app, name: "Quiet Precision reader")
@@ -249,6 +259,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         selectWorkspaceTab(app, "Mail")
         XCTAssertTrue(body.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.exists)
+        returnToMail(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
         app.buttons["Load more messages"].tap()
         let second = app.buttons["Second test message"]
         XCTAssertTrue(second.waitForExistence(timeout: 8))
@@ -281,6 +294,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(row.exists)
         archived.tap()
         XCTAssertTrue(app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "This test message is archived.")).firstMatch.waitForExistence(timeout: 8))
+        returnToMail(app)
         app.buttons["Sent"].tap()
         let sent = app.buttons["Thanks for holding the book"]
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
@@ -356,6 +370,7 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor func testLargeMailboxHierarchyAndScrollScope() {
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -398,14 +413,69 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(target.isHittable, "Tab switch must preserve the visible mail anchor")
         XCTAssertEqual(target.frame.midY, originalY, accuracy: 20)
         target.tap()
-        XCTAssertTrue((target.value as? String ?? "").contains("Selected"))
+        XCTAssertTrue(app.navigationBars["Message"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2),
                       "Explicit feedback must be visible while a selected message loads")
         let body = app.staticTexts["mail-reader-body"]
         XCTAssertTrue(body.waitForExistence(timeout: 8))
-        XCTAssertEqual(body.label, "Synthetic body for message 020.")
-        XCTAssertTrue(target.isHittable, "Opening a row must not jump to the end of a large list")
-        keepSyntheticScreenshot(app, name: "Large mailbox selected")
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTAssertEqual(app.staticTexts["mail-reader-subject"].label, "Synthetic message 020")
+        XCTAssertEqual(app.staticTexts["reader-origin"].label, "https://large-list.synthetic.example")
+        keepSyntheticScreenshot(app, name: "Dedicated synthetic reader")
+        selectWorkspaceTab(app, "Settings")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTAssertFalse(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.exists)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let landscape = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: nil)
+            wait(for: [landscape], timeout: 10)
+            XCTAssertTrue(body.waitForExistence(timeout: 8))
+            XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+            keepSyntheticScreenshot(app, name: "Dedicated synthetic reader iPad landscape")
+            XCUIDevice.shared.orientation = .portrait
+            let portrait = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.frame.height > app.frame.width }, object: nil)
+            wait(for: [portrait], timeout: 10)
+            XCTAssertTrue(body.waitForExistence(timeout: 8))
+            XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        }
+        returnToMail(app)
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        XCTAssertTrue(target.isHittable, "Back must restore the selected row, not jump to the end of the list")
+        XCTAssertEqual(target.frame.midY, originalY, accuracy: 20)
+        XCTAssertTrue((target.value as? String ?? "").contains("Selected"))
+
+        // The fixture counts exact opens. Neither tab switching nor rotation
+        // may issue another request before this explicit second open.
+        target.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(body.exists)
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 2.")
+        returnToMail(app)
+
+        // Leave a newly delayed request before completion. A new nearby
+        // row must not display the old retained or late body.
+        target.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(body.exists)
+        returnToMail(app)
+        let nearby = app.buttons["Synthetic message 019"]
+        XCTAssertTrue(nearby.waitForExistence(timeout: 8))
+        XCTAssertTrue(nearby.isHittable)
+        nearby.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "Synthetic body for message 019.")
+        let oldBody = app.staticTexts.matching(identifier: "mail-reader-body")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic body for message 020.")).firstMatch
+        let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: oldBody)
+        stale.isInverted = true
+        wait(for: [stale], timeout: 4)
+        XCTAssertEqual(body.label, "Synthetic body for message 019.")
+        returnToMail(app)
     }
 
     @MainActor func testLargeMailboxAccessibilityLayout() {
@@ -438,6 +508,19 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(value.contains("Unread"))
         XCTAssertTrue(value.contains("A synthetic preview"))
         keepSyntheticScreenshot(app, name: "Large mailbox accessibility size")
+        first.tap()
+        XCTAssertTrue(app.navigationBars["Message"].waitForExistence(timeout: 8))
+        let subject = app.staticTexts["mail-reader-subject"]
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        let body = app.staticTexts["mail-reader-body"]
+        for _ in 0..<12 {
+            if body.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(body.isHittable, "Readable body must remain reachable at maximum accessibility size")
+        XCTAssertEqual(body.label, "Synthetic body for message 001.")
+        keepSyntheticScreenshot(app, name: "Dedicated reader accessibility size")
+        returnToMail(app)
     }
 
     @MainActor func testNativeWorkspaceTabsAdaptAndPreserveScope() {
@@ -512,6 +595,17 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(second.exists)
     }
 
+    @MainActor private func returnToMail(_ app: XCUIApplication) {
+        let bar = app.navigationBars["Message"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 8))
+        let titledBack = bar.buttons["Mail"]
+        let back = titledBack.exists ? titledBack : bar.buttons["Back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8), "Native reader back button must be available")
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.navigationBars["Message"].exists)
+    }
+
     @MainActor private func workspaceTab(_ app: XCUIApplication, _ title: String) -> XCUIElement {
         app.buttons[title].firstMatch
     }
@@ -542,9 +636,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         // screen to avoid the rotated-window crop in XCTest app screenshots.
         let screenshot: XCUIScreenshot
         if UIDevice.current.userInterfaceIdiom == .pad {
-            guard app.staticTexts["mailbox-origin"].exists,
-                  ["https://first.synthetic.example", "https://large-list.synthetic.example"].contains(
-                      app.staticTexts["mailbox-origin"].label)
+            let listOrigin = app.staticTexts["mailbox-origin"]
+            let readerOrigin = app.staticTexts["reader-origin"]
+            let visibleOrigin = readerOrigin.exists ? readerOrigin : listOrigin
+            guard visibleOrigin.exists,
+                  ["https://first.synthetic.example", "https://large-list.synthetic.example"].contains(visibleOrigin.label)
             else { return }
             screenshot = XCUIScreen.main.screenshot()
         } else {

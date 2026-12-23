@@ -71,6 +71,9 @@ private actor FixtureService {
     private var active = false
     private let origin: SelfHostedOrigin
     private let paginated: Bool
+    #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+    private var delayedReaderVisits = 0
+    #endif
 
     init(origin: SelfHostedOrigin = try! SelfHostedOrigin("https://read-demo.example"), paginated: Bool = false) {
         self.origin = origin
@@ -117,7 +120,10 @@ private actor FixtureService {
         #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
         if origin.url.host == "large-list.synthetic.example" {
             if url.path == "/api/workspace/messages/email:large-list-020/detail" {
+                delayedReaderVisits += 1
+                let visit = delayedReaderVisits
                 try await Task.sleep(for: .seconds(3))
+                return try BundledReadDemo.largeListResponse(for: url, delayedReaderVisit: visit)
             }
             return try BundledReadDemo.largeListResponse(for: url)
         }
