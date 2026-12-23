@@ -2,6 +2,7 @@
   "sourceLanguage" : "en",
   "strings" : {
     "Message filter" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件筛选" } } } },
+    "Read" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已读" } } } },
     "Starred" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已加星标" } } } },
     "Attachment information" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "附件信息" } } } },
     "Downloading attachments is not available." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂不支持下载附件。" } } } },

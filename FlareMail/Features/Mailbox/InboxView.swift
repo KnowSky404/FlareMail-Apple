@@ -107,6 +107,8 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.surface)
             .safeAreaInset(edge: .top, spacing: 0) {
                 switch identity {
                 case .all:
@@ -199,7 +201,7 @@ struct InboxView: View {
                 Spacer(minLength: 8)
                 if starred {
                     Image(systemName: "star.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(FlareMailDesign.star)
                         .accessibilityLabel("Starred sample message")
                 }
                 Image(systemName: "chevron.right")
