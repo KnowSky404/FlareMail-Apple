@@ -150,9 +150,8 @@ Opening an already-openable summary now pushes a native Message destination
 inside the Mail navigation stack. The message header uses the existing summary's
 plain subject, sender, recipient, strict date and exact server origin; the
 accepted detail displays the actual delivered recipient, selectable plain body
-and available attachment metadata (never downloads). Both compact and regular
-windows use this native push in this slice; contextual regular iPad list/detail
-split is a later independent step.
+and available attachment metadata (never downloads). Compact windows use this native push. The subsequent contextual split slice
+below adapts regular iPad Mail without changing global navigation.
 
 The root owns an ephemeral route ID, model and reader identity, message ID,
 folder, query and filter. The route never stores a copy of the body. The
@@ -173,8 +172,41 @@ anchor preservation after scrolling a 500-row mailbox, retaining an accepted
 body across a tab switch and iPad rotation, counting explicit opens in the
 synthetic fixture to detect an unintended re-request, re-opening the same
 delayed row without displaying its old body, backing out while it loads, and
-opening a different row without accepting the late result. Further device-window resizing and full reader
-split, accessibility, and physical-performance acceptance remain separate.
+opening a different row without accepting the late result. Further device-window resizing, accessibility and physical-performance
+acceptance remain separate.
+
+## Contextual regular-iPad Mail slice
+
+On an iPad in a regular-width window with at least 760 points of available
+Mail width, the Mail workspace retains its mounted native list beside a
+contextual reader. The list column is bounded to 318–400 points and uses
+native menu pickers to keep scope and filter labels legible. The detail pane
+shows a neutral selection prompt until an explicitly opened message is
+available; its content uses the same scoped reader as the compact destination.
+In split mode, the reviewed server origin and a labeled 44-point Close action
+remain in the detail header, separate from the system tab and action toolbars.
+Drafts and Settings remain independent top-level tabs; there is no global
+sidebar. iPhone and narrow iPad windows keep the native push and Back path.
+
+The compact destination and regular detail derive from the single root
+reader route. Moving between layouts must not be treated as a message open
+or an explicit Back. The compact navigation generation changes at every
+layout boundary to reject a delayed callback from an old presentation. Selecting a different openable row creates a fresh
+route and supersedes the previous request; tapping the active row again
+does not issue a duplicate open. An explicit Close, search/folder/filter
+change, pagination, triage refresh, or session retirement dismisses the
+obsolete detail. Existing sender/body/attachment/confirmation and outbound
+gates are not extended. The list remains mounted across layout changes to
+avoid resetting the visible anchor. When the width changes in split mode,
+a purely local scroll keeps the current selected row visible; no additional
+reader request is made.
+
+The local synthetic verification checks compact push and regular iPad split,
+including close, row replacement while the old request is delayed, native
+workspace tabs, viewport anchor, and rotation without re-requesting detail.
+The dedicated iPad mini cross-threshold test checks the same route and
+request count during compact → split → compact rotation. Arbitrary physical
+iPad window resizing, VoiceOver and performance acceptance remain separate.
 
 ## Acceptance
 

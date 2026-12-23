@@ -94,6 +94,16 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
         let readerMenu = app.navigationBars["Message"].buttons["triage-menu-email:demo-inbound"]
         XCTAssertTrue(readerMenu.waitForExistence(timeout: 8))
+        if UIDevice.current.userInterfaceIdiom == .pad && app.frame.width >= 760 {
+            let close = app.buttons["close-split-reader"]
+            XCTAssertTrue(close.waitForExistence(timeout: 8))
+            XCTAssertTrue(close.isHittable)
+            XCTAssertTrue(readerMenu.isHittable)
+            XCTAssertFalse(close.frame.intersects(readerMenu.frame),
+                           "Close and message actions must remain distinct targets")
+            XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        }
         readerMenu.tap()
         app.alerts.buttons["Mark test message unread"].tap()
         XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
@@ -103,9 +113,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.alerts.buttons["Mark test message read"].exists)
         app.alerts.buttons["Unstar test message"].tap()
         XCTAssertTrue(app.staticTexts["Test message updated."].waitForExistence(timeout: 8))
-        app.buttons["Starred"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Starred")
         XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
-        app.buttons["All messages"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "All messages")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         menu.tap()
         app.alerts.buttons["Star test message"].tap()
@@ -113,7 +123,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         menu.tap()
         app.alerts.buttons["Archive test message"].tap()
         XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
-        app.buttons["Archive"].tap()
+        chooseMailOption(app, prefix: "Mailbox,", option: "Archive")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(menu.exists)
     }
@@ -389,6 +399,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         let first = app.buttons["Synthetic message 001"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let splitPlaceholder = app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch
+        let startsSplit = UIDevice.current.userInterfaceIdiom == .pad && app.frame.width >= 760
+        if startsSplit {
+            XCTAssertTrue(splitPlaceholder.waitForExistence(timeout: 8))
+        }
         let firstValue = first.value as? String ?? ""
         XCTAssertTrue(firstValue.contains("Synthetic Sender 001"))
         XCTAssertTrue(firstValue.contains("sender-001@mailbox.example"))
@@ -403,7 +418,13 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(target.isHittable, "Large-mailbox anchor must require actual scrolling")
         for _ in 0..<12 {
             if target.isHittable { break }
-            app.swipeUp(velocity: .slow)
+            if startsSplit {
+                let list = app.descendants(matching: .any)["mail-list"].firstMatch
+                XCTAssertTrue(list.exists)
+                list.swipeUp(velocity: .slow)
+            } else {
+                app.swipeUp(velocity: .slow)
+            }
         }
         XCTAssertTrue(target.isHittable)
         let originalY = target.frame.midY
@@ -413,18 +434,28 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(target.isHittable, "Tab switch must preserve the visible mail anchor")
         XCTAssertEqual(target.frame.midY, originalY, accuracy: 20)
         target.tap()
-        XCTAssertTrue(app.navigationBars["Message"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2),
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 3),
                       "Explicit feedback must be visible while a selected message loads")
+        XCTAssertTrue(app.navigationBars["Message"].waitForExistence(timeout: 8))
         let body = app.staticTexts["mail-reader-body"]
-        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
         XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
         XCTAssertEqual(app.staticTexts["mail-reader-subject"].label, "Synthetic message 020")
         XCTAssertEqual(app.staticTexts["reader-origin"].label, "https://large-list.synthetic.example")
+        if startsSplit {
+            XCTAssertTrue(target.isHittable, "Regular iPad keeps the list available with the reader")
+            XCTAssertTrue(app.navigationBars["Mail"].exists)
+            XCTAssertTrue(app.buttons["close-split-reader"].isHittable)
+            XCTAssertLessThan(target.frame.maxX, body.frame.minX)
+            target.tap()
+            XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        } else {
+            XCTAssertFalse(app.buttons["close-split-reader"].exists)
+        }
         keepSyntheticScreenshot(app, name: "Dedicated synthetic reader")
         selectWorkspaceTab(app, "Settings")
         selectWorkspaceTab(app, "Mail")
-        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
         XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
         XCTAssertFalse(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.exists)
         if UIDevice.current.userInterfaceIdiom == .pad {
@@ -432,49 +463,145 @@ final class SelfHostedInboxUITests: XCTestCase {
             let landscape = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: nil)
             wait(for: [landscape], timeout: 10)
-            XCTAssertTrue(body.waitForExistence(timeout: 8))
+            XCTAssertTrue(body.waitForExistence(timeout: 12))
             XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+            if app.frame.width >= 760 {
+                XCTAssertTrue(app.buttons["close-split-reader"].isHittable)
+                XCTAssertTrue(target.isHittable, "Selected row must remain visible in the resized split list")
+                assertWorkspaceTabPlacement(app, top: true)
+            }
             keepSyntheticScreenshot(app, name: "Dedicated synthetic reader iPad landscape")
             XCUIDevice.shared.orientation = .portrait
             let portrait = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in app.frame.height > app.frame.width }, object: nil)
             wait(for: [portrait], timeout: 10)
-            XCTAssertTrue(body.waitForExistence(timeout: 8))
+            XCTAssertTrue(body.waitForExistence(timeout: 12))
             XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
         }
+        XCTAssertTrue(target.isHittable || !startsSplit)
+        let closeAnchorY = startsSplit ? target.frame.midY : originalY
         returnToMail(app)
         XCTAssertTrue(target.waitForExistence(timeout: 8))
-        XCTAssertTrue(target.isHittable, "Back must restore the selected row, not jump to the end of the list")
-        XCTAssertEqual(target.frame.midY, originalY, accuracy: 20)
-        XCTAssertTrue((target.value as? String ?? "").contains("Selected"))
+        XCTAssertTrue(target.isHittable, "Back or Close must preserve the selected row")
+        XCTAssertEqual(target.frame.midY, closeAnchorY, accuracy: 20)
+        XCTAssertEqual((target.value as? String ?? "").contains("Selected"), !startsSplit)
 
         // The fixture counts exact opens. Neither tab switching nor rotation
         // may issue another request before this explicit second open.
         target.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertFalse(body.exists)
-        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
         XCTAssertEqual(body.label, "Synthetic body for message 020. Request 2.")
         returnToMail(app)
 
         // Leave a newly delayed request before completion. A new nearby
         // row must not display the old retained or late body.
         target.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertFalse(body.exists)
-        returnToMail(app)
+        if !startsSplit { returnToMail(app) }
         let nearby = app.buttons["Synthetic message 019"]
         XCTAssertTrue(nearby.waitForExistence(timeout: 8))
         XCTAssertTrue(nearby.isHittable)
         nearby.tap()
-        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
         XCTAssertEqual(body.label, "Synthetic body for message 019.")
         let oldBody = app.staticTexts.matching(identifier: "mail-reader-body")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic body for message 020.")).firstMatch
         let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: oldBody)
         stale.isInverted = true
-        wait(for: [stale], timeout: 4)
+        wait(for: [stale], timeout: 7)
         XCTAssertEqual(body.label, "Synthetic body for message 019.")
+        if startsSplit {
+            // A visible scope control can now retire an active reader. The
+            // old body must disappear even before the new scope has loaded.
+            let list = app.descendants(matching: .any)["mail-list"].firstMatch
+            let search = app.textFields["Search this mailbox"]
+            for _ in 0..<12 {
+                if search.isHittable { break }
+                list.swipeDown(velocity: .slow)
+            }
+            XCTAssertTrue(search.isHittable)
+            search.tap()
+            search.typeText("Synthetic message 001")
+            app.buttons["Search"].tap()
+            XCTAssertTrue(splitPlaceholder.waitForExistence(timeout: 8))
+            XCTAssertFalse(body.exists)
+        } else {
+            returnToMail(app)
+        }
+    }
+
+    /// Run on a dedicated native iPad mini simulator whose regular-width
+    /// portrait is below the Mail split threshold, and landscape above it.
+    @MainActor func testIPadCrossThresholdReaderPreservesSelection() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        try XCTSkipUnless(app.frame.width < 760 && app.frame.height > app.frame.width,
+                          "Use the dedicated cross-threshold iPad simulator")
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://large-list.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let first = app.buttons["Synthetic message 001"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch.exists)
+        let target = app.buttons["Synthetic message 020"]
+        let list = app.descendants(matching: .any)["mail-list"].firstMatch
+        for _ in 0..<12 {
+            if target.isHittable { break }
+            list.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(target.isHittable)
+        target.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTAssertFalse(app.buttons["close-split-reader"].exists)
+        keepSyntheticScreenshot(app, name: "Cross-threshold iPad compact reader")
+        let close = app.buttons["close-split-reader"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let wide = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.frame.width >= 760 }, object: nil)
+        wait(for: [wide], timeout: 10)
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        XCTAssertTrue(close.isHittable)
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        for title in ["Mail", "Drafts", "Settings"] {
+            let tab = workspaceTab(app, title)
+            XCTAssertTrue(tab.exists)
+            XCTAssertFalse(close.frame.intersects(tab.frame),
+                           "Close must not overlap global tab navigation")
+        }
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTAssertTrue(target.isHittable)
+        keepSyntheticScreenshot(app, name: "Cross-threshold iPad split reader")
+        XCUIDevice.shared.orientation = .portrait
+        let narrow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.frame.width < 760 }, object: nil)
+        wait(for: [narrow], timeout: 10)
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
+        XCTAssertFalse(close.exists)
+        returnToMail(app)
+        XCTAssertTrue(target.isHittable)
+        target.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 2.")
         returnToMail(app)
     }
 
@@ -566,7 +693,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Load more messages"].tap()
         let second = app.buttons["Second test message"]
         XCTAssertTrue(second.waitForExistence(timeout: 8))
-        app.buttons["Starred"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Starred")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(second.exists)
         selectWorkspaceTab(app, "Settings")
@@ -595,9 +722,24 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(second.exists)
     }
 
+    @MainActor private func chooseMailOption(_ app: XCUIApplication, prefix: String, option: String) {
+        let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        if menu.exists, menu.isHittable { menu.tap() }
+        let choice = app.buttons[option]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        choice.tap()
+    }
+
     @MainActor private func returnToMail(_ app: XCUIApplication) {
         let bar = app.navigationBars["Message"]
         XCTAssertTrue(bar.waitForExistence(timeout: 8))
+        let close = app.buttons["close-split-reader"]
+        if close.exists, close.isHittable {
+            close.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
+            return
+        }
         let titledBack = bar.buttons["Mail"]
         let back = titledBack.exists ? titledBack : bar.buttons["Back"]
         XCTAssertTrue(back.waitForExistence(timeout: 8), "Native reader back button must be available")

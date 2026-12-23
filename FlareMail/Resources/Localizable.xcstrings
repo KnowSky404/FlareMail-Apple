@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Close message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关闭邮件" } } } },
+    "Select a message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择邮件" } } } },
+    "Choose a message from the current mailbox." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "从当前邮箱中选择一封邮件。" } } } },
     "Could not verify this reply’s sender, recipient and thread." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法验证此回复的发件人、收件人和会话。" } } } },
     "Message unavailable" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件不可用" } } } },
     "Selected" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已选中" } } } },
