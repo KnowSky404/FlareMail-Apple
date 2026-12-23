@@ -161,6 +161,7 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
         "draft expiry test host": "draft-expiry.synthetic.example",
         "logout delay test host": "logout-delay.synthetic.example",
         "large list test host": "large-list.synthetic.example",
+        "read expiry delay test host": "read-expiry-delay.synthetic.example",
         "outbound simulator storage probe": "Storage probe passed",
     })
     if not feature and not outbound:

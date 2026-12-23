@@ -230,6 +230,35 @@ See [Apple's required-reason reference](https://developer.apple.com/documentatio
 and [release policy](RELEASE.md). These local source and artifact checks do
 not constitute App Store privacy or distribution approval.
 
+## Connection, settings and draft landing slice
+
+Setup keeps the native form focused on the reviewed HTTPS address, then
+the account fields and explicit Connect action; local appearance remains
+available before authentication. The address is shown in full and is
+explicitly distinguished from an authenticated session. Connection progress,
+credential rejection, unsupported servers, rate limits and unsuccessful or
+unconfirmed logout remain truthful, with text and semantic feedback icons.
+The existing sign-out guard remains in the root model presentation. While
+logout is in flight its action is disabled and the visible progress is explicit.
+
+Settings separates the reviewed/active origin, session state and sign-out,
+local appearance, and mailbox permissions. Only an actual ready, non-retired reader
+produces the signed-in presentation. The shared status projection rejects
+a retired reader even when the old model still reports ready; a synthetic
+delayed authorization failure verifies the Settings transition. The existing write opt-in remains
+session-scoped and off by default; feature-only guidance describes edits
+and plain-text draft saves without implying sending is available. The read-only
+profile describes restricted access, while synthetic fixtures identify their test connection.
+
+The draft landing does not invent a draft list or a capability. A feature
+profile explains that listing is unavailable, shows its existing write-opt-in
+requirement, and exposes the same explicit plain-text draft action only when
+enabled. Read-only access keeps the unavailable state; the synthetic practice
+screen is labeled as such. Existing editor/expiry/recovery, session and
+transport behavior are unchanged. System controls, scalable text, semantic
+surfaces and accessible, labeled actions form the visual hierarchy. Editor
+forms and outbound review/status will be separate slices.
+
 ## Acceptance
 
 UX01 source reconciliation and synthetic baseline capture are complete; UX02–13

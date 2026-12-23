@@ -31,9 +31,17 @@ final class SelfHostedInboxUITests: XCTestCase {
         password.tap()
         password.typeText("synthetic-only")
         app.buttons["Connect"].tap()
+        selectWorkspaceTab(app, "Drafts")
+        XCTAssertTrue(app.staticTexts["Plain-text drafts"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Draft listing is not available in this version."].exists)
+        XCTAssertTrue(app.staticTexts["Enable mailbox changes in Settings to save plain-text drafts."].exists)
+        XCTAssertFalse(app.buttons["New plain-text draft"].exists)
         selectWorkspaceTab(app, "Settings")
+        XCTAssertTrue(app.staticTexts["Signed in"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://draft-expiry.synthetic.example")
         let enable = app.switches["Allow mailbox changes for this session"]
         XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        XCTAssertEqual(enable.value as? String, "0")
         enable.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         selectWorkspaceTab(app, "Drafts")
         let start = app.buttons["New plain-text draft"]
@@ -360,6 +368,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         logout.tap()
         XCTAssertTrue(logout.waitForExistence(timeout: 2))
         XCTAssertFalse(logout.isEnabled, "Retirement remount must not allow duplicate logout")
+        XCTAssertTrue(app.staticTexts["Signing out…"].exists)
         XCTAssertFalse(app.buttons["Connect"].exists)
         XCTAssertFalse(workspaceTab(app, "Mail").exists)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
@@ -577,6 +586,114 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTFail("Expected \(dark ? "dark" : "light") rendered app; sampled luminance: \(String(describing: last))")
     }
     #endif
+
+    @MainActor func testSetupSettingsAndDraftLandingHonestStates() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.textFields["Username"].exists)
+        XCTAssertFalse(app.buttons["Connect"].exists)
+        XCTAssertFalse(app.staticTexts["Signed in"].exists)
+        XCTAssertTrue(app.staticTexts["Enter the HTTPS address of your own FlareMail server."].exists)
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let reviewed = app.staticTexts["reviewed-server-origin"]
+        XCTAssertTrue(reviewed.waitForExistence(timeout: 8))
+        XCTAssertEqual(reviewed.label, "https://first.synthetic.example")
+        XCTAssertTrue(app.staticTexts["Address reviewed. This session is not authenticated yet."].exists)
+        XCTAssertTrue(app.staticTexts["Only sign in if this is your server."].exists)
+        XCTAssertFalse(app.staticTexts["Signed in"].exists)
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        keepSyntheticLandingScreenshot(app, name: "Reviewed setup, no credentials entered")
+
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+
+        selectWorkspaceTab(app, "Settings")
+        XCTAssertTrue(app.staticTexts["Signed in"].waitForExistence(timeout: 8))
+        XCTAssertEqual(reviewed.label, "https://first.synthetic.example")
+        XCTAssertFalse(app.staticTexts["Address reviewed. This session is not authenticated yet."].exists)
+        XCTAssertTrue(app.buttons["Change server or sign out"].isEnabled)
+        XCTAssertTrue(appearancePicker(app).exists)
+        XCTAssertTrue(app.staticTexts["Synthetic test connection"].exists)
+        XCTAssertFalse(app.switches["Allow mailbox changes for this session"].exists)
+        keepSyntheticLandingScreenshot(app, name: "Authenticated synthetic settings")
+
+        selectWorkspaceTab(app, "Drafts")
+        XCTAssertTrue(app.staticTexts["Draft practice"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Synthetic draft practice. No real mailbox is modified."].exists)
+        XCTAssertTrue(app.buttons["Practice drafting"].isEnabled)
+        XCTAssertFalse(app.buttons["New plain-text draft"].exists)
+        XCTAssertFalse(app.buttons["Send confirmed message"].exists)
+        keepSyntheticLandingScreenshot(app, name: "Synthetic draft landing")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+    }
+
+    @MainActor func testSettingsDoesNotClaimSignedInAfterDelayedReadExpiry() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://read-expiry-delay.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["mail-reader-loading"].firstMatch.waitForExistence(timeout: 3))
+        selectWorkspaceTab(app, "Settings")
+        let signedIn = app.staticTexts["Signed in"]
+        XCTAssertTrue(signedIn.waitForExistence(timeout: 3),
+                      "A genuine in-flight read does not retire a live session")
+        let disconnected = app.staticTexts["Disconnected"]
+        XCTAssertTrue(disconnected.waitForExistence(timeout: 15))
+        XCTAssertFalse(signedIn.exists, "An expired session cannot retain a signed-in label")
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
+        XCTAssertFalse(workspaceTab(app, "Mail").exists)
+        XCTAssertFalse(app.buttons["Connect"].exists)
+        XCTAssertTrue(app.staticTexts["No active authenticated local session."].exists)
+        app.buttons["Change server or sign out"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+    }
+
+    @MainActor private func keepSyntheticLandingScreenshot(_ app: XCUIApplication, name: String) {
+        #if targetEnvironment(simulator)
+        let origin = app.staticTexts["reviewed-server-origin"]
+        let syntheticPractice = app.staticTexts["Synthetic draft practice. No real mailbox is modified."]
+        guard (origin.exists && origin.label == "https://first.synthetic.example") ||
+                syntheticPractice.exists else {
+            XCTFail("Landing screenshot needs an explicit synthetic fixture")
+            return
+        }
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        #endif
+    }
 
     @MainActor func testLargeMailboxHierarchyAndScrollScope() {
         defer { XCUIDevice.shared.orientation = .portrait }

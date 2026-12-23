@@ -118,6 +118,14 @@ private actor FixtureService {
         }
         #endif
         #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+        if origin.url.host == "read-expiry-delay.synthetic.example",
+           url.path == "/api/workspace/messages/email:demo-inbound/detail" {
+            // Give XCUI time to move to Settings while a synthetic read
+            // is in flight, then retire the mock session with a 401.
+            try await Task.sleep(for: .seconds(8))
+            active = false
+            return .init(status: 401, data: Data())
+        }
         if origin.url.host == "large-list.synthetic.example" {
             if url.path == "/api/workspace/messages/email:large-list-020/detail" {
                 delayedReaderVisits += 1
@@ -183,7 +191,8 @@ extension SelfHostedInbox {
     public static func fixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         var allowed = ["first.synthetic.example", "second.synthetic.example"]
         #if DEBUG && !FLAREMAIL_SELF_HOSTED
-        allowed.append(contentsOf: ["logout-delay.synthetic.example", "large-list.synthetic.example"])
+        allowed.append(contentsOf: ["logout-delay.synthetic.example", "large-list.synthetic.example",
+                                    "read-expiry-delay.synthetic.example"])
         #endif
         #if FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
         if origin.url.port != nil { allowed.append("127.0.0.1") }

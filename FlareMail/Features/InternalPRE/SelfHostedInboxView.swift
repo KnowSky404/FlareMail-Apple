@@ -238,22 +238,33 @@ struct SelfHostedInboxView: View {
             Form {
                 serverSection
                 if let model {
-                    status(model.status)
-                    signOutButton(model)
+                    sessionSection(model)
                 } else {
-                    Section("Account") {
-                        if remoteLogoutUnconfirmed {
-                            Text("Signed out locally. The server did not confirm logout.")
+                    if remoteLogoutUnconfirmed {
+                        Section {
+                            feedbackRow("Signed out locally. The server did not confirm logout.",
+                                        symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
                         }
-                        if reviewedOrigin != nil {
+                        .listRowBackground(FlareMailDesign.surface)
+                    }
+                    if reviewedOrigin != nil {
+                        Section("Account") {
                             Text("Only sign in if this is your server.")
+                                .font(.caption)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
                             TextField("Username", text: $username)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             SecureField("Password", text: $password)
-                            Button("Connect") { connect() }
-                                .disabled(signingOut || username.isEmpty || password.isEmpty)
+                            Button(action: connect) {
+                                Text("Connect")
+                                    .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(signingOut || username.isEmpty || password.isEmpty)
                         }
+                        .listRowBackground(FlareMailDesign.surface)
                     }
                 }
                 appearanceSection
@@ -388,27 +399,45 @@ struct SelfHostedInboxView: View {
             Form {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section {
+                    landingHeader("Plain-text drafts", description: "Draft listing is not available in this version.",
+                                  symbol: "doc.text")
                     if model.mailboxEditsEnabled {
-                        Button("New plain-text draft") { openInternalDraft(model) }
-                            .disabled(editorPresentationBusy)
+                        Button(action: { openInternalDraft(model) }) {
+                            Text("New plain-text draft")
+                                .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(editorPresentationBusy)
                     } else {
-                        Text("Enable mailbox changes in Settings to save plain-text drafts.")
+                        feedbackRow("Enable mailbox changes in Settings to save plain-text drafts.",
+                                    symbol: "lock", tone: FlareMailDesign.secondaryText)
                     }
                     if draftStartUnavailable {
-                        Text("Draft editor unavailable. A prior save may need to be checked on the server.")
+                        feedbackRow("Draft editor unavailable. A prior save may need to be checked on the server.",
+                                    symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
                     }
-                    Text("Draft listing is not available in this version.")
-                        .font(.caption)
                 }
+                .listRowBackground(FlareMailDesign.surface)
                 #elseif FLAREMAIL_SELF_HOSTED_UI_TEST
                 Section {
-                    Button("Practice drafting") { showPracticeDraft = true }
-                    Text("Synthetic draft practice. No real mailbox is modified.")
-                        .font(.caption)
+                    landingHeader("Draft practice", description: "Synthetic draft practice. No real mailbox is modified.",
+                                  symbol: "doc.text")
+                    Button(action: { showPracticeDraft = true }) {
+                        Text("Practice drafting")
+                            .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
+                .listRowBackground(FlareMailDesign.surface)
                 #else
-                ContentUnavailableView("Drafts unavailable", systemImage: "doc.text",
-                                       description: Text("This connection is read-only."))
+                Section {
+                    ContentUnavailableView("Drafts unavailable", systemImage: "doc.text",
+                                           description: Text("This connection is read-only."))
+                        .listRowSeparator(.hidden)
+                }
+                .listRowBackground(FlareMailDesign.surface)
                 #endif
             }
             .scrollContentBackground(.hidden)
@@ -417,10 +446,30 @@ struct SelfHostedInboxView: View {
         }
     }
 
+    private func landingHeader(_ title: LocalizedStringKey, description: LocalizedStringKey,
+                               symbol: String) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(FlareMailDesign.action)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(FlareMailDesign.primaryText)
+                .accessibilityAddTraits(.isHeader)
+            Text(description)
+                .font(.subheadline)
+                .foregroundStyle(FlareMailDesign.secondaryText)
+        }
+        .padding(.vertical, FlareMailDesign.Spacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func settingsWorkspace(_ model: SelfHostedInbox) -> some View {
         NavigationStack {
             Form {
                 serverSection
+                sessionSection(model)
                 appearanceSection
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section("Mailbox changes") {
@@ -429,17 +478,57 @@ struct SelfHostedInboxView: View {
                         set: { model.setMailboxEditsEnabled($0) }
                     ))
                     .disabled(model.fixtureTriageStatus == .pending)
+                    #if FLAREMAIL_INTERNAL_OUTBOUND
                     Text("Off by default. Changes, draft saves and message submissions require explicit action.")
                         .font(.caption)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                    #else
+                    Text("Off by default. Changes and plain-text draft saves require explicit action.")
+                        .font(.caption)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                    #endif
                 }
+                .listRowBackground(FlareMailDesign.surface)
+                #elseif FLAREMAIL_SELF_HOSTED_UI_TEST
+                Section("Mailbox access") {
+                    feedbackRow("Synthetic test connection", symbol: "testtube.2", tone: FlareMailDesign.secondaryText)
+                }
+                .listRowBackground(FlareMailDesign.surface)
+                #else
+                Section("Mailbox access") {
+                    feedbackRow("Read-only mailbox access", symbol: "lock", tone: FlareMailDesign.secondaryText)
+                    Text("This connection does not allow message changes.")
+                        .font(.caption)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+                .listRowBackground(FlareMailDesign.surface)
                 #endif
-                status(model.status)
-                signOutButton(model)
             }
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
             .navigationTitle("Settings")
         }
+    }
+
+    private func sessionPresentation(_ model: SelfHostedInbox) -> SessionStatusPresentation {
+        .resolve(signingOut: signingOut, status: model.status, readerState: model.reader?.state)
+    }
+
+    private func sessionSection(_ model: SelfHostedInbox) -> some View {
+        Section("Session") {
+            switch sessionPresentation(model) {
+            case .signingOut:
+                ProgressView("Signing out…")
+            case .signedIn:
+                feedbackRow("Signed in", symbol: "checkmark.circle", tone: FlareMailDesign.success)
+            case .ended:
+                feedbackRow("Session ended", symbol: "info.circle", tone: FlareMailDesign.warning)
+            case .reported(let currentStatus):
+                status(currentStatus)
+            }
+            signOutButton(model)
+        }
+        .listRowBackground(FlareMailDesign.surface)
     }
 
     private var appearanceSection: some View {
@@ -449,12 +538,17 @@ struct SelfHostedInboxView: View {
                 .font(.caption)
                 .foregroundStyle(FlareMailDesign.secondaryText)
         }
+        .listRowBackground(FlareMailDesign.surface)
     }
 
     private var serverSection: some View {
-        Section("Server") {
-            if let reviewedOrigin {
-                Text(verbatim: reviewedOrigin.url.absoluteString)
+        Section {
+            if let origin = model?.origin ?? reviewedOrigin {
+                Text(verbatim: origin.url.absoluteString)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(FlareMailDesign.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
                     .accessibilityIdentifier("reviewed-server-origin")
                 if model == nil {
                     Button("Change server") {
@@ -472,12 +566,37 @@ struct SelfHostedInboxView: View {
                 Button("Review server address") { reviewAddress() }
                     .disabled(address.isEmpty)
             }
-            if badAddress { Text("Enter an HTTPS address without a path or query.") }
+            if badAddress {
+                feedbackRow("Enter an HTTPS address without a path or query.",
+                            symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+            }
+        } header: {
+            Text("Server")
+        } footer: {
+            if let model {
+                switch sessionPresentation(model) {
+                case .signedIn, .signingOut:
+                    EmptyView()
+                case .ended, .reported(.disconnected), .reported(.localLogoutRemoteUnconfirmed):
+                    Text("No active authenticated local session.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                case .reported:
+                    Text("Address reviewed. This session is not authenticated yet.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+            } else if reviewedOrigin != nil {
+                Text("Address reviewed. This session is not authenticated yet.")
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+            } else {
+                Text("Enter the HTTPS address of your own FlareMail server.")
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+            }
         }
+        .listRowBackground(FlareMailDesign.surface)
     }
 
     private func signOutButton(_ model: SelfHostedInbox) -> some View {
-        Button("Change server or sign out") {
+        Button {
             guard !signingOut, self.model === model else { return }
             signingOut = true
             #if FLAREMAIL_SELF_HOSTED_UI_TEST
@@ -495,6 +614,10 @@ struct SelfHostedInboxView: View {
                 reviewedOrigin = nil
                 address = ""
             }
+        } label: {
+            Label("Change server or sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                .contentShape(Rectangle())
         }
         .disabled(signingOut)
     }
@@ -966,17 +1089,41 @@ struct SelfHostedInboxView: View {
     }
     #endif
 
+    private func feedbackRow(_ title: LocalizedStringKey, symbol: String, tone: Color) -> some View {
+        HStack(alignment: .top, spacing: FlareMailDesign.Spacing.sm) {
+            Image(systemName: symbol)
+                .foregroundStyle(tone)
+                .accessibilityHidden(true)
+            Text(title)
+                .foregroundStyle(FlareMailDesign.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder
     private func status(_ status: SelfHostedInbox.Status) -> some View {
         switch status {
-        case .connecting: ProgressView()
-        case .disconnected: Text("Disconnected")
+        case .connecting: ProgressView("Connecting…")
+        case .disconnected:
+            feedbackRow("Disconnected", symbol: "info.circle", tone: FlareMailDesign.secondaryText)
         case .ready: EmptyView()
-        case .wrongCredentials: Text("The server rejected the account or password.")
-        case .unsupported: Text("This server does not support ordinary account sign-in.")
-        case .rateLimited: Text("Too many attempts. Wait before trying again.")
-        case .unavailable: Text("Cannot open the inbox. Check the server address and try again.")
-        case .localLogoutRemoteUnconfirmed: Text("Signed out locally. The server did not confirm logout.")
+        case .wrongCredentials:
+            feedbackRow("The server rejected the account or password.",
+                        symbol: "exclamationmark.circle", tone: FlareMailDesign.warning)
+        case .unsupported:
+            feedbackRow("This server does not support ordinary account sign-in.",
+                        symbol: "exclamationmark.circle", tone: FlareMailDesign.warning)
+        case .rateLimited:
+            feedbackRow("Too many attempts. Wait before trying again.",
+                        symbol: "clock", tone: FlareMailDesign.warning)
+        case .unavailable:
+            feedbackRow("Cannot open the inbox. Check the server address and try again.",
+                        symbol: "exclamationmark.circle", tone: FlareMailDesign.warning)
+        case .localLogoutRemoteUnconfirmed:
+            feedbackRow("Signed out locally. The server did not confirm logout.",
+                        symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
         }
     }
 
