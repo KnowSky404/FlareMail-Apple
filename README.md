@@ -37,6 +37,8 @@ The staged self-hosted Mail workspace presents a continuous native list with sen
 
 The authenticated Mail workspace opens Inbox, Archive and Sent from its leading toolbar drawer on iPhone and iPad. Dismissing it or selecting the current folder preserves the existing scope; Drafts remains a separate workspace, not a server-backed folder list. The drawer also offers shortcuts to the existing Drafts and Settings tabs, not additional server folders. When a server supports Owner-wide mailbox metrics, Inbox shows its authoritative unread total independent of the current list and search; missing or unavailable counts are hidden. The native search menu can submit raw queries or one literal From, To or Subject field, using the existing server grammar and current mailbox scope. Accepted inbound details display bounded To/Cc recipient metadata separately from Delivered to, without exposing BCC or changing reply authority. With explicit session mailbox edits enabled, Archive offers a single-message Move to Inbox action; incomplete or uncertain receipts do not move rows optimistically.
 
+[Native mail workflow acceptance and release scope](docs/MAIL_WORKFLOW_ACCEPTANCE.md).
+
 The self-hosted internal feature profile can mark an exact unread Inbox row read after two seconds of viewing its verified detail, only while session mailbox changes are explicitly enabled. Turn automatic read off under Settings; an uncertain request requires a manual mailbox refresh and is never automatically retried.
 
 ## Development

@@ -1,0 +1,89 @@
+# Native mail workflow acceptance and release scope
+
+This increment targets daily mail navigation and selected-message workflows,
+not complete Web parity. Source baseline is the merged PR #28–35 set, Apple
+main 1189454279e49b41fbb2ad7aef2adc46119b104a4b0fbe0b292c7a667164a0b9,
+product tree be25f3d45cbe47866d9a852a5000900b801e8dba6083e19c2878867633e05ad4.
+Web contract reference:
+[c655e89ef8be342c4e8fa49be99f45209bbc7076](https://github.com/KnowSky404/FlareMail/tree/c655e89ef8be342c4e8fa49be99f45209bbc7076).
+
+Target: one **Internal TestFlight** candidate under the existing app record,
+not a public release. The genuine internal outbound profile is used only
+because the previous functional candidate already had that explicit scope;
+this increment adds no send or account authority. The ordinary Release and
+read-only profiles must remain distinct. Device/app-account acceptance of
+this increment is pending; a simulator, injected transport or local Worker
+is not a physical-device/hosted acceptance test.
+
+| Functional requirement | Implemented source / constraints | Synthetic app or Core evidence | Actual isolated Worker evidence | Physical TestFlight of this increment |
+|---|---|---|---|---|
+| Normal account/password; independently reviewed HTTPS origin | Same-origin ephemeral session, explicit reviewed origin, no redirects/Access bypass; verify session; retire after logout/401 | Sign-in/address change, expiry, stale result and logout tests | Stock local native TLS lifecycles, server revocation (zero active sessions) | Pending |
+| Gmail-like left mailbox drawer | iPhone/iPad temporary Inbox/Archive/Sent drawer, adaptive native reader, separate Drafts/Settings shortcuts; same-folder selection preserves scope | iPhone, iPad, mini crossover UI | Not applicable (view-only feature) | Pending |
+| Inbox/Archive list, Sent summaries, pagination and search | Current folder/filter/query/cursor; no Sent body in genuine profile; unsupported filters fail without broadening | Scoped list, row, cursor and query fixtures | Stock local list/filter/read-only lifecycle | Pending |
+| Owner-wide unread badge | Dedicated exact HTTPS GET; explicit null identity scope, counts independent of search/page; hide invalid/unavailable; only Inbox badge; no cache | Count mismatch/zero/unsupported, cancellation/newer generation, stale 401/logout; iPhone/iPad drawer value | Actual Worker metrics and independent count through field searches | Pending |
+| Selected inbound automatic mark-read | Default-on dwell preference only after explicit session mailbox edit opt-in; two seconds of active accepted detail; cancel before dispatch; no automatic retry; manual unread after confirmed read; uncertainty requires fresh list | Synthetic off/on, same body, confirmed manual unread and badge; scope/cancellation tests | Existing single selected read/unread endpoint acceptance; dwell timing is app-fixture evidence, not Worker UI evidence | Pending |
+| Single-message Read/Unread, Star/Unstar, Archive | Existing internal edit scope; current owned inbound selection; explicit actions | Synthetic exact selection/receipt/token and account gates | Prior pinned Worker actual selected operations; current combined archive/restore fixture | Pending |
+| Move one archived message to Inbox | Only explicit current owned inbound Archive row; exact selected scope and strict explicit null archivedAt + movement + unchanged read/star; uncertain result requires fresh read, no auto-repeat | Invalid receipt, opt-in, stale token and unaffected row; iPhone and zh-Hans iPad action UI | Stock pinned local TLS two-row restored target, other row stayed archived, stale 404, zero active sessions | Pending |
+| Native From/To/Subject search | One escaped quoted literal using existing Web q parameter or All fields raw grammar; completed UTF16<=200; draft selector vs applied query; no automatic broad fallback | Quote/backslash/colon/plus, Unicode and bounds; iPhone/iPad submit/clear | Actual stock subject and sender field queries through client; To construction tested synthetically | Pending |
+| Bounded To/Cc and delivered recipient metadata | Existing owned detail, server-provided canonical To/Cc (To may fall back to parsed envelope on Web), not guaranteed original MIME header; summary fallback labelled; separate Delivered to; malformed optional data omitted | 32-per-list cap, unsafe address/name handling, stale selection/expiry/session clear; iPhone/iPad distinct fields | Actual stock canonical To/Cc and envelope detail | Pending |
+| Plain inbound body, attachment metadata | Body text only; filename/size and omitted hint; no download/HTML/tracking fetch | Native reader, local attachment metadata and scope regressions | Actual stock body and attachment metadata, no additional download/track request | Pending |
+| Existing limited draft workflow | Small inline plain-text save with version conflict; no server drafts list, attachment or full composer | Existing fixture conflict/401 text retention | Prior isolated draft create/update conflict contract; not a live service test | Pending |
+| Existing limited manual compose/reply | One recipient, plain text, explicit confirmation with authoritative From and frozen content, durable uncertainty interlock; no new send scope | Existing feature Core and fixture gates; no real delivery | Prior isolated fake-delivery Worker acceptance only; not re-executed against a hosted service | Pending |
+| Appearance, accessibility and state isolation | System/Light/Dark setting, iPhone bottom/iPad top native tabs, split reader, bounded metadata/search, no stored body | App fixture regressions, max Dynamic Type on a dedicated simulator; independent source review | Not applicable to UI-only presentation; auth/state covered by native local TLS | Pending |
+
+## Explicit exclusions and later roadmap
+
+- Full server-backed drafts list, multi-recipient composer, CC/BCC sending,
+  Reply All, attachment upload/download, HTML/full MIME rendering, Sent body
+  attribution, push notifications, labels and cross-folder starred view,
+  trash/restore/permanent delete, bulk/thread mutation, identity/address
+  management, admin/AI/automation and unrelated settings are not claimed.
+- No hosted server deployment, production configuration, real mailbox data, real credentials,
+  external sender, customer data, provider, or API rights were used in this
+  increment. The local Web Worker used pinned source, a disposable
+  loopback-only HTTPS cert, new synthetic local D1/R2, demo provider, disabled
+  cron and external notifications. Every run was stopped and disposed; the
+  previous Web checkout and production/PRE settings were not changed.
+- The release gate is an exact reviewed source/artifact and an existing
+  signing profile and internal-only tester audience. No public/external
+  rollout; physical acceptance, hosted owner policy and edge availability
+  remain separate checks.
+
+## Exact integrated QA checkpoint
+
+Local Mac, Xcode 27.3 (27C47); simulator runtime 27.3. The feature tree above
+was verified equal to merged main; documentation below changes no product
+code. Ordinary Swift package **87/87**, genuine self-hosted internal feature
++ outbound flags **101/101**, Python release/preflight unit checks **14/14**.
+Both real unsigned Release profiles (`InternalOutbound` and
+`SelfHostedInternal`) built and passed their private-host denylist and release
+profile/privacy manifest gates. No signed artifact or upload is implied by
+these gates.
+
+| Exact integrated simulator regression | Result |
+|---|---|
+| iPhone configured address/login/read/change instance; stale mail isolation | 1/1, 95.679 s |
+| iPhone drawer/workspace scope + shortcut navigation | 1/1, 51.110 s |
+| iPhone maximum Dynamic Type mailbox/read layout | 1/1, 37.582 s |
+| iPad native drawer/workspace scope | 1/1, 61.237 s |
+| iPad mini compact/regular crossover retains selected reader | 1/1, 66.965 s |
+| Genuine feature fixture: dwell read/manual unread + authoritative badge | 1/1, 52.571 s |
+| Genuine feature fixture: draft 401 retains text until explicit discard | 1/1, 53.445 s |
+| iPad selected synthetic triage/restore, flags preserved | 1/1, 61.792 s |
+
+The Dynamic Type test's first invocation correctly failed its fixture
+precondition because the dedicated simulator was at standard size. It passed
+on independent rerun at maximum accessibility size; the simulator was returned
+to its prior size. No app source change was needed. Reported durations are
+XCUI wall-clock test times, not app performance measurements.
+
+Earlier exact feature-batch UI checks on the same product increment: drawer
+(iPhone/iPad), field-search (25.941 s/25.628 s), recipient metadata
+(23.987 s/24.092 s), and restore iPhone/zh-Hans iPad
+(55.412 s/48.465 s). Each was 1/1. Actual fresh stock isolated Web TLS tests
+returned 1/1 for owner metrics (0.441 s), archive restore (0.525 s), field
+search/read-only (0.462 s), and canonical recipient metadata/lifecycle
+(0.471 s). Real fixture sessions were revoked and test storage/certificates
+removed. No production or hosted service, actual mail delivery, physical
+hardware, or external tester was tested. No user acceptance is asserted for
+this release candidate; TestFlight physical acceptance is explicitly pending.
