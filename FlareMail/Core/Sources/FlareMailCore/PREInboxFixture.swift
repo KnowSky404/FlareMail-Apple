@@ -231,6 +231,22 @@ extension SelfHostedInbox {
             if url.path == "/api/workspace/drafts", request.httpMethod == "POST" {
                 return .init(status: 401, body: Data())
             }
+            if url.path == "/api/workspace/mailbox/mutate", request.httpMethod == "POST" {
+                guard request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
+                      let bytes = request.httpBody,
+                      let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      let action = payload["action"] as? String, ["read", "unread"].contains(action),
+                      payload["ids"] as? [String] == ["email:demo-inbound-second"],
+                      let scope = payload["scope"] as? [String: Any], scope["section"] as? String == "inbox",
+                      scope["threadScope"] as? String == "selected", scope["identityFilter"] is NSNull
+                else { return .init(status: 403, body: Data()) }
+                let receipt: [String: Any] = ["ok": true, "data": ["result": [
+                    "summaries": [["id": "email:demo-inbound-second", "source": "inbound", "folder": "inbox",
+                                   "read": action == "read", "starred": false, "archivedAt": NSNull()]],
+                    "movement": []
+                ]]]
+                return .init(status: 200, body: try JSONSerialization.data(withJSONObject: receipt))
+            }
             guard request.httpMethod == "GET" else { return .init(status: 405, body: Data()) }
             let response = try await fixture.get(url)
             return .init(status: response.status, body: response.data)

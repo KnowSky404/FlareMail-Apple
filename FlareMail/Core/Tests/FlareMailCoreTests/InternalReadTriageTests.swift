@@ -7,6 +7,8 @@ private actor InternalTriageExchange {
     let origin: SelfHostedOrigin
     var active = false
     var actions: [String] = []
+    var failAutomaticRead = false
+    func failNextRead() { failAutomaticRead = true }
     init(_ origin: SelfHostedOrigin) { self.origin = origin }
 
     func exchange(_ request: URLRequest) throws -> PREPasswordSession.Reply {
@@ -25,15 +27,18 @@ private actor InternalTriageExchange {
             let data = try #require(request.httpBody)
             let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let action = try #require(request["action"] as? String)
-            #expect(["unread", "unstar", "archive"].contains(action))
-            #expect(request["ids"] as? [String] == ["email:demo-inbound"])
+            #expect(["read", "unread", "unstar", "archive"].contains(action))
+            let id = try #require((request["ids"] as? [String])?.first)
+            #expect(request["ids"] as? [String] == [id])
+            #expect(["email:demo-inbound", "email:demo-inbound-second"].contains(id))
             let scope = try #require(request["scope"] as? [String: Any])
             #expect(scope["threadScope"] as? String == "selected")
             #expect(scope["identityFilter"] is NSNull)
             actions.append(action)
-            let row: [String: Any] = ["id": "email:demo-inbound", "source": "inbound", "folder": "inbox",
-                "read": false, "starred": false, "archivedAt": action == "archive" ? "2026-12-22T00:00:00Z" as Any : NSNull()]
-            let movement = action == "archive" ? [["id": "email:demo-inbound", "from": "inbox", "to": "archive"]] : []
+            if action == "read", failAutomaticRead { return .init(status: 502, body: Data()) }
+            let row: [String: Any] = ["id": id, "source": "inbound", "folder": "inbox",
+                "read": action == "read", "starred": false, "archivedAt": action == "archive" ? "2026-12-22T00:00:00Z" as Any : NSNull()]
+            let movement = action == "archive" ? [["id": id, "from": "inbox", "to": "archive"]] : []
             return .init(status: 200, body: try JSONSerialization.data(withJSONObject: [
                 "ok": true, "data": ["result": ["summaries": [row], "movement": movement]]
             ]))
@@ -72,6 +77,83 @@ private actor InternalTriageExchange {
     #expect(!model.mailboxEditsEnabled)
     await model.triageFixture(.unread, rowID: row.id, query: "", filter: .all, pageToken: token)
     #expect(await exchange.actions == ["unread", "unstar", "archive"])
+}
+
+@Test @MainActor func automaticReadRequiresOptInAndExactPresentedBodyAndPreservesReader() async throws {
+    let origin = try SelfHostedOrigin("https://auto-read.synthetic.example")
+    let exchange = InternalTriageExchange(origin)
+    let session = try PREPasswordSession(origin: origin.url) { try await exchange.exchange($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "fixture", password: "synthetic")
+    let reader = try #require(model.reader)
+    let cursor = try #require(reader.page?.nextCursor)
+    await model.loadMore(in: .inbox, expectedSearch: "", cursor: cursor)
+    let id = "email:demo-inbound-second"
+    await model.open(messageID: id, in: .inbox)
+    let token = reader.fixtureTriagePageToken
+    let body = try #require(reader.body)
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(await exchange.actions.isEmpty)
+    model.setMailboxEditsEnabled(true)
+    model.setAutomaticReadEnabled(false)
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(await exchange.actions.isEmpty)
+    model.setAutomaticReadEnabled(true)
+    let cancelled = Task { @MainActor in
+        await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    }
+    cancelled.cancel()
+    await cancelled.value
+    await model.markVisibleInboundRead(rowID: id, query: "stale", filter: .all, pageToken: token)
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: UUID())
+    #expect(await exchange.actions.isEmpty)
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(await exchange.actions == ["read"])
+    #expect(reader.body == body && reader.fixtureTriagePageToken == token)
+    #expect(reader.page?.messages.first(where: { $0.id == id })?.read == true)
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(await exchange.actions == ["read"])
+    await model.triageFixture(.unread, rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(await exchange.actions == ["read", "unread"])
+    await model.signOut()
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(await exchange.actions == ["read", "unread"])
+}
+
+@Test @MainActor func uncertainAutomaticReadDoesNotRetryAndAllowsExplicitUnread() async throws {
+    let origin = try SelfHostedOrigin("https://auto-read.synthetic.example")
+    let exchange = InternalTriageExchange(origin)
+    await exchange.failNextRead()
+    let session = try PREPasswordSession(origin: origin.url) { try await exchange.exchange($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "fixture", password: "synthetic")
+    model.setMailboxEditsEnabled(true)
+    let reader = try #require(model.reader)
+    let cursor = try #require(reader.page?.nextCursor)
+    await model.loadMore(in: .inbox, expectedSearch: "", cursor: cursor)
+    let id = "email:demo-inbound-second"
+    let beforeOpen = reader.fixtureTriagePageToken
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: beforeOpen)
+    #expect(await exchange.actions.isEmpty)
+    await model.open(messageID: id, in: .inbox)
+    let token = reader.fixtureTriagePageToken
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
+    #expect(model.fixtureTriageStatus == .unconfirmed)
+    #expect(model.hasUnconfirmedAutomaticRead(rowID: id))
+    #expect(reader.page?.messages.first(where: { $0.id == id })?.read == false)
+    await model.open(messageID: id, in: .inbox)
+    let fresh = reader.fixtureTriagePageToken
+    await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: fresh)
+    #expect(await exchange.actions == ["read"])
+    await model.triageFixture(.unread, rowID: id, query: "", filter: .all, pageToken: fresh)
+    #expect(await exchange.actions == ["read"])
+    #expect(model.automaticReadNeedsRefresh(rowID: id))
+    await model.refreshAfterUnconfirmedRead(rowID: id)
+    #expect(!model.automaticReadNeedsRefresh(rowID: id))
+    let newCursor = try #require(reader.page?.nextCursor)
+    await model.loadMore(in: .inbox, expectedSearch: "", cursor: newCursor)
+    await model.triageFixture(.unread, rowID: id, query: "", filter: .all, pageToken: reader.fixtureTriagePageToken)
+    #expect(await exchange.actions == ["read", "unread"])
 }
 
 @Test @MainActor func internalDraftRequiresCurrentEditorAndNeverOverwritesOnConflict() async throws {

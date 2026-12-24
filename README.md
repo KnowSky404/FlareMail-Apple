@@ -37,6 +37,8 @@ The staged self-hosted Mail workspace presents a continuous native list with sen
 
 The authenticated Mail workspace opens Inbox, Archive and Sent from its leading toolbar drawer on iPhone and iPad. Dismissing it or selecting the current folder preserves the existing scope; Drafts remains a separate workspace, not a server-backed folder list.
 
+The self-hosted internal feature profile can mark an exact unread Inbox row read after two seconds of viewing its verified detail, only while session mailbox changes are explicitly enabled. Turn automatic read off under Settings; an uncertain request requires a manual mailbox refresh and is never automatically retried.
+
 ## Development
 
 Open `FlareMail.xcodeproj` in Xcode, select the shared **FlareMail** scheme and an iPhone simulator running iOS 18 or later, then run.

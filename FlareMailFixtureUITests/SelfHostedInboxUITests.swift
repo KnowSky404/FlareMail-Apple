@@ -14,6 +14,66 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
+    @MainActor func testDelayedReadKeepsOpenedBodyAndManualUnreadWins() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://draft-expiry.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        selectWorkspaceTab(app, "Settings")
+        let allow = app.switches["Allow mailbox changes for this session"]
+        guard revealFormElement(app, allow) else { return }
+        allow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let automatic = app.switches["Automatically mark opened messages as read"]
+        guard revealFormElement(app, automatic) else { return }
+        automatic.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(app, "Mail")
+        app.buttons["Load more messages"].tap()
+        let row = app.buttons["Second test message"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        row.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        let content = body.label
+        let menu = app.buttons["triage-menu-email:demo-inbound-second"]
+        // When automatic read is off, opening the actual body and waiting
+        // longer than the dwell must not change the available manual action.
+        let offDwell = expectation(description: "Off dwell elapsed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { offDwell.fulfill() }
+        self.wait(for: [offDwell], timeout: 8)
+        menu.tap()
+        XCTAssertTrue(app.alerts.buttons["Mark as read"].waitForExistence(timeout: 8))
+        app.alerts.buttons["Cancel"].tap()
+        selectWorkspaceTab(app, "Settings")
+        guard revealFormElement(app, automatic) else { return }
+        automatic.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(app, "Mail")
+        // Wait for the actual status-derived action, not a cosmetic timer.
+        let wait = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: menu)
+        let dwell = expectation(description: "Dwell elapsed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { dwell.fulfill() }
+        self.wait(for: [dwell, wait], timeout: 10)
+        XCTAssertEqual(body.label, content)
+        menu.tap()
+        XCTAssertTrue(app.alerts.buttons["Mark as unread"].waitForExistence(timeout: 8))
+        app.alerts.buttons["Mark as unread"].tap()
+        XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
+        app.buttons["Load more messages"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+    }
+
     @MainActor func testDraftSave401RetainsTextUntilExplicitDiscard() {
         exerciseDraftSave401RetainsTextUntilExplicitDiscard()
     }

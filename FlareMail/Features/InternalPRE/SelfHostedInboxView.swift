@@ -7,6 +7,7 @@ struct SelfHostedInboxView: View {
     @Binding var appearancePreferenceRaw: String
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
@@ -76,6 +77,13 @@ struct SelfHostedInboxView: View {
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
     @State private var readerRoute: ReaderRoute?
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private struct AutomaticReadScope: Hashable {
+        let routeID: UUID
+        let pageToken: UUID
+    }
+    @State private var attemptedAutomaticReadRoute: UUID?
+    #endif
     @State private var readerOpeningID: UUID?
     @State private var mailAvailableWidth: CGFloat = 0
     @State private var splitsMail = false
@@ -160,8 +168,18 @@ struct SelfHostedInboxView: View {
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
         .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if target.model.automaticReadNeedsRefresh(rowID: target.rowID) {
+                Button("Refresh mailbox") {
+                    pendingFixtureChoice = nil
+                    closeReader()
+                    Task { await target.model.refreshAfterUnconfirmedRead(rowID: target.rowID) }
+                }
+            } else {
             Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
                 runFixtureChoice(target.read ? .unread : .read, target: target)
+            }
+            if !target.read, target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID) {
+                Button("Mark as unread") { runFixtureChoice(.unread, target: target) }
             }
             if let starred = target.starred {
                 Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
@@ -173,6 +191,7 @@ struct SelfHostedInboxView: View {
                 .disabled(editorPresentationBusy)
             #endif
             Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
+            }
             #else
             Button(target.read ? LocalizedStringKey("Mark test message unread") : LocalizedStringKey("Mark test message read")) {
                 runFixtureChoice(target.read ? .unread : .read, target: target)
@@ -185,7 +204,9 @@ struct SelfHostedInboxView: View {
         } message: { target in
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             Text(verbatim: String(localized: "Server:") + " " + target.model.origin.url.absoluteString +
-                 "\n" + String(localized: "Message:") + " " + reviewedSubject(target.subject))
+                 "\n" + String(localized: "Message:") + " " + reviewedSubject(target.subject) +
+                 (target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID)
+                  ? "\n" + String(localized: "Read status was not confirmed. An earlier server request may still finish.") : ""))
             #else
             Text("Only this synthetic message can be changed.")
             #endif
@@ -199,6 +220,18 @@ struct SelfHostedInboxView: View {
             #else
             OfflineDraftPracticeView()
             #endif
+        }
+        #endif
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        .task(id: automaticReadScope) {
+            guard let scope = automaticReadScope else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard !Task.isCancelled, automaticReadScope == scope,
+                  let route = readerRoute, route.id == scope.routeID else { return }
+            guard attemptedAutomaticReadRoute != scope.routeID else { return }
+            attemptedAutomaticReadRoute = scope.routeID
+            await route.model.markVisibleInboundRead(rowID: route.rowID, query: route.query,
+                filter: route.filter, pageToken: scope.pageToken)
         }
         #endif
         .onChange(of: workspaceTab) { _, tab in
@@ -513,12 +546,20 @@ struct SelfHostedInboxView: View {
                         set: { model.setMailboxEditsEnabled($0) }
                     ))
                     .disabled(model.fixtureTriageStatus == .pending)
+                    Toggle("Automatically mark opened messages as read", isOn: Binding(
+                        get: { model.automaticReadEnabled },
+                        set: { model.setAutomaticReadEnabled($0) }
+                    ))
+                    .disabled(model.fixtureTriageStatus == .pending)
+                    Text("With mailbox changes enabled, an unread Inbox message is marked read after two seconds of viewing.")
+                        .font(.caption)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
                     #if FLAREMAIL_INTERNAL_OUTBOUND
-                    Text("Off by default. Changes, draft saves and message submissions require explicit action.")
+                    Text("Mailbox changes are off by default. Other changes, draft saves and message submissions require explicit action.")
                         .font(.caption)
                         .foregroundStyle(FlareMailDesign.secondaryText)
                     #else
-                    Text("Off by default. Changes and plain-text draft saves require explicit action.")
+                    Text("Mailbox changes are off by default. Other changes and plain-text draft saves require explicit action.")
                         .font(.caption)
                         .foregroundStyle(FlareMailDesign.secondaryText)
                     #endif
@@ -697,7 +738,7 @@ struct SelfHostedInboxView: View {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
                 }
-            } else if reader.page?.messages.isEmpty == true {
+            } else if reader.page?.messages.allSatisfy({ model.filter == .unread && $0.read }) == true {
                 Text("No messages")
                     .foregroundStyle(FlareMailDesign.secondaryText)
                     .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
@@ -708,7 +749,7 @@ struct SelfHostedInboxView: View {
                 let selectedID = reader.selection.flatMap { index in
                     page.messages.indices.contains(index) ? page.messages[index].id : nil
                 }
-                ForEach(page.messages, id: \.id) { row in
+                ForEach(page.messages.filter { filter != .unread || !$0.read }, id: \.id) { row in
                     let selected = splitsMail
                         ? (readerRoute?.rowID == row.id && readerRoute.flatMap(scopedSummary) != nil)
                         : row.id == selectedID
@@ -946,6 +987,18 @@ struct SelfHostedInboxView: View {
         return page.messages.first { $0.id == route.rowID }
     }
 
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private var automaticReadScope: AutomaticReadScope? {
+        guard scenePhase == .active, workspaceTab == .mail, !folderDrawerOpen, !signingOut,
+              !showFixtureChoices, !editorPresentationBusy,
+              let route = readerRoute, route.model.automaticReadEnabled,
+              route.model.showsFixtureTriage, route.folder == .inbox,
+              let row = scopedSummary(route), row.source == .inbound, !row.read,
+              phase(for: route).isReady else { return nil }
+        return .init(routeID: route.id, pageToken: route.reader.fixtureTriagePageToken)
+    }
+    #endif
+
     private func phase(for route: ReaderRoute) -> NativeMailReader.Phase {
         guard readerRoute?.id == route.id, scopedSummary(route) != nil else { return .unavailable }
         // Even re-opening the same row cannot reveal a retained body until
@@ -1008,6 +1061,24 @@ struct SelfHostedInboxView: View {
                              phase: presentation, replyUnavailable: replyUnavailable, close: close)
                 .navigationTitle("Message")
                 .navigationBarTitleDisplayMode(.inline)
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                .safeAreaInset(edge: .bottom) {
+                    if route.model.fixtureTriageStatus == .pending {
+                        Text("Updating message…").font(.caption).padding(8).background(FlareMailDesign.surface)
+                    } else if route.model.automaticReadNeedsRefresh(rowID: row.id) {
+                        VStack {
+                            Text("Read status was not confirmed. Refresh before changing it; the earlier server request may still finish.")
+                                .font(.caption)
+                            Button("Refresh mailbox") {
+                                closeReader()
+                                Task { await route.model.refreshAfterUnconfirmedRead(rowID: row.id) }
+                            }
+                        }.padding(8).background(FlareMailDesign.surface)
+                    } else if route.model.fixtureTriageStatus == .unconfirmed {
+                        Text("Update not confirmed. No automatic retry.").font(.caption).padding(8).background(FlareMailDesign.surface)
+                    }
+                }
+                #endif
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                 .toolbar {
                     if presentation.isReady, route.model.showsFixtureTriage, row.source == .inbound {
