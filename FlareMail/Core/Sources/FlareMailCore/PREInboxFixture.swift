@@ -74,6 +74,10 @@ private actor FixtureService {
     #if FLAREMAIL_SELF_HOSTED_UI_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
     private var delayedReaderVisits = 0
     #endif
+    #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+    private var secondRead = false
+    func setSecondRead(_ read: Bool) { secondRead = read }
+    #endif
 
     init(origin: SelfHostedOrigin = try! SelfHostedOrigin("https://read-demo.example"), paginated: Bool = false) {
         self.origin = origin
@@ -112,7 +116,15 @@ private actor FixtureService {
 
     func get(_ url: URL) async throws -> ReadOnlyClient.Response {
         guard active, acceptsOrigin(url) else { return .init(status: 401, data: Data()) }
+        #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+        if url.path == "/api/workspace/mailbox/metrics" {
+            return BundledReadDemo.navigationMetrics(inbox: 2, unread: secondRead ? 0 : 1)
+        }
+        #endif
         #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
+        if origin.url.host == "127.0.0.1", url.path == "/api/workspace/mailbox/metrics" {
+            return BundledReadDemo.navigationMetrics(inbox: archived ? 0 : 1, unread: archived || targetRead ? 0 : 1)
+        }
         if origin.url.host == "127.0.0.1", url.path == "/api/workspace/mailbox" {
             return try BundledReadDemo.triagePage(url, read: targetRead, starred: starred, archived: archived)
         }
@@ -240,6 +252,7 @@ extension SelfHostedInbox {
                       let scope = payload["scope"] as? [String: Any], scope["section"] as? String == "inbox",
                       scope["threadScope"] as? String == "selected", scope["identityFilter"] is NSNull
                 else { return .init(status: 403, body: Data()) }
+                await fixture.setSecondRead(action == "read")
                 let receipt: [String: Any] = ["ok": true, "data": ["result": [
                     "summaries": [["id": "email:demo-inbound-second", "source": "inbound", "folder": "inbox",
                                    "read": action == "read", "starred": false, "archivedAt": NSNull()]],

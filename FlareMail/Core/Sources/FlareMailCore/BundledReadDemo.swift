@@ -81,6 +81,11 @@ enum BundledReadDemo {
 
     static func response(for url: URL, paginated: Bool = false) throws -> ReadOnlyClient.Response {
         switch url.path {
+        case "/api/workspace/mailbox/metrics":
+            guard url.query == nil else { return .init(status: 400, data: Data()) }
+            let count = paginated ? 2 : 1
+            let unread = paginated ? 1 : 0
+            return navigationMetrics(inbox: count, unread: unread)
         case "/api/workspace/mailbox":
             let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let folder = params.first(where: { $0.name == "folder" })?.value
@@ -135,6 +140,12 @@ enum BundledReadDemo {
         default:
             return .init(status: 404, data: Data())
         }
+    }
+
+    static func navigationMetrics(inbox: Int, unread: Int) -> ReadOnlyClient.Response {
+        .init(status: 200, data: Data("""
+            {"ok":true,"data":{"metrics":{"inboxCount":\(inbox),"unreadCount":\(unread),"draftsCount":0},"metricsScope":{"identityFilter":null}}}
+            """.utf8))
     }
 
     #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED

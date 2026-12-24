@@ -752,6 +752,17 @@ actor PREPasswordSession {
     }
     #endif
 
+    // This dedicated optional aggregate read cannot accept an arbitrary URL,
+    // identity filter, query, method, or caller-provided credentials.
+    func ownerWideNavigationMetrics() async throws -> MailboxNavigationMetrics {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw ReadOnlyClient.Failure.authorizationRequired }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/mailbox/metrics")
+        guard serviceOrigin.contains(url) else { throw ReadOnlyClient.Failure.authorizationDenied }
+        let response = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        return try MailboxNavigationMetrics.parseOwnerWide(status: response.status, body: response.data)
+    }
+
     func authorizedRead(_ url: URL) async throws -> ReadOnlyClient.Response {
         guard authenticated, !closed, serviceOrigin.contains(url),
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -774,10 +785,12 @@ actor PREPasswordSession {
 
     #endif
 
-    private func authenticatedGET(_ url: URL) async throws -> ReadOnlyClient.Response {
+    private func authenticatedGET(
+        _ url: URL, retireUnauthorizedEvenIfCancelled: Bool = false
+    ) async throws -> ReadOnlyClient.Response {
         let current = generation
         let result = try await exchange(URLRequest(url: url))
-        try Task.checkCancellation()
+        if !retireUnauthorizedEvenIfCancelled { try Task.checkCancellation() }
         guard generation == current, authenticated, !closed
         else { throw ReadOnlyClient.Failure.authorizationRequired }
         if result.status == 401 {
@@ -786,6 +799,7 @@ actor PREPasswordSession {
             authenticated = false
             invalidateTransport()
         }
+        try Task.checkCancellation()
         return .init(status: result.status, data: result.body)
     }
 

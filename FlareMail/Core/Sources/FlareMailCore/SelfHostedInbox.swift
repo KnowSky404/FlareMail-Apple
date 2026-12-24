@@ -26,6 +26,45 @@ public final class SelfHostedInbox {
     public var canOpenCurrentFolder: Bool { folder != .sent || allowsSentText }
     private var generation = UUID()
     private var retired = false
+    public private(set) var inboxUnreadCount: Int?
+    private var metricsGeneration = UUID()
+    @ObservationIgnored private var metricsTask: Task<MailboxNavigationMetrics, any Error>?
+
+    @discardableResult private func invalidateNavigationMetrics() -> UUID {
+        metricsTask?.cancel()
+        metricsTask = nil
+        inboxUnreadCount = nil
+        metricsGeneration = UUID()
+        return metricsGeneration
+    }
+
+    /// The mailbox is already usable before this optional count settles.
+    /// A separate generation prevents stale requests from reviving the badge.
+    private func refreshNavigationMetrics() async {
+        guard !retired, status == .ready, let reader else { return }
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        guard fixtureTriageStatus != .pending else { return }
+        #endif
+        let stamp = invalidateNavigationMetrics()
+        let connection = generation
+        let task = Task { [session] in try await session.ownerWideNavigationMetrics() }
+        metricsTask = task
+        let outcome = await task.result
+        let authenticated = await session.authenticated
+        guard !retired, generation == connection, self.reader === reader else { return }
+        if !authenticated { await signOut(); return }
+        guard metricsGeneration == stamp else { return }
+        metricsTask = nil
+        guard !task.isCancelled, case let .success(metrics) = outcome else { return }
+        inboxUnreadCount = metrics.unreadCount
+    }
+
+    private func settleMailboxMetrics(reader: OfflineReadPresentation, stamp: UUID) async {
+        guard !retired, self.reader === reader else { return }
+        if case .signedOut = reader.state { await signOut(); return }
+        guard metricsGeneration == stamp, case .ready = reader.state else { return }
+        await refreshNavigationMetrics()
+    }
 
     init(origin: SelfHostedOrigin, session: PREPasswordSession, allowsSentText: Bool = false) {
         self.origin = origin
@@ -99,6 +138,7 @@ public final class SelfHostedInbox {
             }
             reader = presentation
             status = .ready
+            await refreshNavigationMetrics()
         } catch {
             guard generation == attempt else { return }
             switch error as? PREPasswordSession.Failure {
@@ -118,10 +158,9 @@ public final class SelfHostedInbox {
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
         if !filter.isSupported(in: selection) { filter = .all }
+        let metricsStamp = invalidateNavigationMetrics()
         await reader.load(selection, query: activeSearch, filter: filter)
-        if case .signedOut = reader.state, self.reader === reader {
-            await signOut()
-        }
+        await settleMailboxMetrics(reader: reader, stamp: metricsStamp)
     }
 
     public func changeFilter(_ selected: ReadOnlyClient.MailboxFilter, in expectedFolder: ReadOnlyClient.Mailbox) async {
@@ -131,10 +170,9 @@ public final class SelfHostedInbox {
         fixtureTriageScope = UUID()
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
+        let metricsStamp = invalidateNavigationMetrics()
         await reader.load(expectedFolder, query: activeSearch, filter: selected)
-        if case .signedOut = reader.state, self.reader === reader {
-            await signOut()
-        }
+        await settleMailboxMetrics(reader: reader, stamp: metricsStamp)
     }
 
     public func search(_ draft: String, in expectedFolder: ReadOnlyClient.Mailbox) async {
@@ -145,10 +183,9 @@ public final class SelfHostedInbox {
         fixtureTriageScope = UUID()
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
+        let metricsStamp = invalidateNavigationMetrics()
         await reader.load(expectedFolder, query: reviewed, filter: filter)
-        if case .signedOut = reader.state, self.reader === reader {
-            await signOut()
-        }
+        await settleMailboxMetrics(reader: reader, stamp: metricsStamp)
     }
 
     public static func reviewSearch(_ draft: String) -> String? {
@@ -214,9 +251,9 @@ public final class SelfHostedInbox {
               let reader, folder == .inbox else { return }
         let query = activeSearch
         let currentFilter = filter
+        let metricsStamp = invalidateNavigationMetrics()
         await reader.load(.inbox, query: query, filter: currentFilter)
-        guard !retired, self.reader === reader else { return }
-        if case .signedOut = reader.state { await signOut() }
+        await settleMailboxMetrics(reader: reader, stamp: metricsStamp)
     }
     public func hasUnconfirmedAutomaticRead(rowID: String) -> Bool {
         ambiguousAutomaticReads.contains(rowID)
@@ -242,17 +279,20 @@ public final class SelfHostedInbox {
               page.messages[index].id == rowID else { return }
         let scope = fixtureTriageScope
         fixtureTriageStatus = .pending
+        invalidateNavigationMetrics()
         do {
             try await reader.triageFixture(.read, row: row)
             guard !retired, self.reader === reader, fixtureTriageScope == scope,
                   showsFixtureTriage, activeSearch == query, filter == expectedFilter,
                   reader.fixtureTriagePageToken == pageToken else {
-                if !retired { fixtureTriageStatus = .idle }
+                if !retired { fixtureTriageStatus = .idle; await refreshNavigationMetrics() }
                 return
             }
             reader.applyConfirmedRead(rowID: rowID, pageToken: pageToken)
             fixtureTriageStatus = .confirmed
+            await refreshNavigationMetrics()
         } catch {
+            invalidateNavigationMetrics()
             ambiguousAutomaticReads.insert(rowID)
             automaticReadRefreshRequired[rowID] = reader.latestMailboxLoadID
             if !retired {
@@ -389,24 +429,26 @@ public final class SelfHostedInbox {
         else { return }
         let scope = fixtureTriageScope
         fixtureTriageStatus = .pending
+        invalidateNavigationMetrics()
         do {
             try await reader.triageFixture(action, row: row)
             guard !retired, self.reader === reader, fixtureTriageScope == scope,
                   showsFixtureTriage, activeSearch == query, filter == expectedFilter,
                   reader.fixtureTriagePageToken == pageToken else {
-                if !retired { fixtureTriageStatus = .idle }
+                if !retired { fixtureTriageStatus = .idle; await refreshNavigationMetrics() }
                 return
             }
             await reader.load(.inbox, query: query, filter: expectedFilter)
             guard !retired, self.reader === reader, fixtureTriageScope == scope, folder == .inbox,
                   activeSearch == query, filter == expectedFilter else {
-                if !retired { fixtureTriageStatus = .idle }
+                if !retired { fixtureTriageStatus = .idle; await refreshNavigationMetrics() }
                 return
             }
             if case .signedOut = reader.state { await signOut(); return }
-            if case .ready = reader.state { fixtureTriageStatus = .confirmed }
+            if case .ready = reader.state { fixtureTriageStatus = .confirmed; await refreshNavigationMetrics() }
             else { fixtureTriageStatus = .unconfirmed }
         } catch {
+            invalidateNavigationMetrics()
             if !retired {
                 if await !session.authenticated { await signOut(); return }
                 fixtureTriageStatus = fixtureTriageScope == scope ? .unconfirmed : .idle
@@ -418,6 +460,7 @@ public final class SelfHostedInbox {
     public func signOut() async {
         guard !retired else { return }
         retired = true
+        invalidateNavigationMetrics()
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
         fixtureTriageStatus = .idle
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED

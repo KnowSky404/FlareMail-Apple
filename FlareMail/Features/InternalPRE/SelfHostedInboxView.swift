@@ -882,6 +882,12 @@ struct SelfHostedInboxView: View {
                                     Label(folderLabel(folder), systemImage: folder == .inbox ? "tray" :
                                             folder == .archive ? "archivebox" : "paperplane")
                                     Spacer(minLength: 8)
+                                    if folder == .inbox, let unread = model.inboxUnreadCount, unread > 0 {
+                                        Text(verbatim: unread.formatted())
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(FlareMailDesign.secondaryText)
+                                            .accessibilityHidden(true)
+                                    }
                                     if folder == model.folder { Image(systemName: "checkmark") }
                                 }
                                 .foregroundStyle(FlareMailDesign.primaryText)
@@ -893,6 +899,7 @@ struct SelfHostedInboxView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(folder == model.folder ? .isSelected : [])
+                            .accessibilityValue(mailboxUnreadAccessibilityValue(folder: folder, model: model))
                         }
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -913,6 +920,11 @@ struct SelfHostedInboxView: View {
                 .accessibilityAction(.escape) { setFolderDrawer(false) }
             }
         }
+    }
+
+    private func mailboxUnreadAccessibilityValue(folder: ReadOnlyClient.Mailbox, model: SelfHostedInbox) -> Text {
+        guard folder == .inbox, let count = model.inboxUnreadCount else { return Text(verbatim: "") }
+        return Text("\(count) unread")
     }
 
     private func drawerWorkspaceShortcut(
