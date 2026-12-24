@@ -19,7 +19,7 @@ private enum PresentationFixture {
         .init(status: 200, data: Data(payload.utf8))
     }
     static func detail(_ text: String, envelope: String = "me@example.test") -> ReadOnlyClient.Response {
-        response(#"{"ok":true,"data":{"detail":{"body":"\#(text)","envelopeRecipient":"\#(envelope)"}}}"#)
+        response(#"{"ok":true,"data":{"detail":{"body":"\#(text)","envelopeRecipient":"\#(envelope)","toAddresses":[{"email":"\#(envelope)"}]}}}"#)
     }
     @MainActor static func model(
         beforeApply: (@MainActor () async -> Void)? = nil,
@@ -65,6 +65,7 @@ func delayedSelectionCannotOverwriteNewerBodyAndExpiryClearsPresentation(expired
     #expect(model.selection == 1)
     #expect(model.body == "Second text")
     #expect(model.envelopeRecipient == "second-alias@example.test")
+    #expect(model.recipientMetadata.to?.map(\.email) == ["second-alias@example.test"])
     release.continuation.finish()
     await first.value
     if expired {
@@ -73,12 +74,14 @@ func delayedSelectionCannotOverwriteNewerBodyAndExpiryClearsPresentation(expired
         #expect(model.selection == nil)
         #expect(model.body == nil)
         #expect(model.envelopeRecipient == nil)
+        #expect(model.recipientMetadata == .unavailable)
         await model.load(.inbox)
         #expect(model.page == nil)
     } else {
         #expect(model.selection == 1)
         #expect(model.body == "Second text")
-    #expect(model.envelopeRecipient == "second-alias@example.test")
+        #expect(model.envelopeRecipient == "second-alias@example.test")
+        #expect(model.recipientMetadata.to?.map(\.email) == ["second-alias@example.test"])
     }
 }
 
@@ -95,7 +98,7 @@ func opensSentTextAndClearsItOnExplicitSignOut() async throws {
     await model.load(.sent)
     await model.open(row: 0)
     #expect(model.body == "Sent text")
-    #expect(model.envelopeRecipient == nil)
+    #expect(model.envelopeRecipient == nil && model.recipientMetadata == .unavailable)
     await model.signOut()
     #expect(model.page == nil)
     #expect(model.selection == nil)
@@ -141,6 +144,7 @@ func cancellationAfterClientSuccessOnlySettlesCurrentPresentation(superseded: Bo
     guard case .ready = model.state else { Issue.record("Expected ready"); return }
     #expect(model.selection == (superseded ? 1 : nil))
     #expect(model.body == (superseded ? "Second text" : nil))
+    #expect(superseded ? model.recipientMetadata.to?.map(\.email) == ["me@example.test"] : model.recipientMetadata == .unavailable)
 }
 
 private func continuationPage(_ ids: [String], next: String?) -> ReadOnlyClient.Response {

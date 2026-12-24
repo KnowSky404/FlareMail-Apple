@@ -8,7 +8,8 @@ import SwiftUI
 struct NativeMailReader: View {
     enum Phase {
         case loading
-        case ready(body: String, envelope: String?, attachments: [ReadOnlyClient.InboundAttachment], omitted: Bool)
+        case ready(body: String, envelope: String?, attachments: [ReadOnlyClient.InboundAttachment], omitted: Bool,
+                   recipients: InboundRecipientMetadata)
         case unavailable
 
         var isReady: Bool {
@@ -52,9 +53,10 @@ struct NativeMailReader: View {
                     ProgressView("Loading message…")
                         .accessibilityIdentifier("mail-reader-loading")
                         .frame(maxWidth: .infinity, minHeight: 100)
-                case .ready(let body, let envelope, let attachments, let omitted):
+                case .ready(let body, let envelope, let attachments, let omitted, _):
                     if let envelope, !envelope.isEmpty {
-                        metadata("Delivered to", value: envelope, identifier: "envelope-recipient")
+                        metadata("Delivered to", value: InboundRecipientMetadata.reviewedAddress(envelope)
+                                 ?? String(localized: "Recipient unavailable"), identifier: "envelope-recipient")
                     }
                     Text(verbatim: body)
                         .font(FlareMailDesign.Typography.body)
@@ -129,7 +131,24 @@ struct NativeMailReader: View {
                     .foregroundStyle(FlareMailDesign.secondaryText)
             }
             metadata("From", value: sender, identifier: "mail-reader-sender")
-            metadata("To", value: recipient, identifier: "mail-reader-recipient")
+            if case .ready(_, _, _, _, let recipients) = phase {
+                if let to = recipients.to {
+                    metadata("To", value: to.isEmpty ? String(localized: "Recipient unavailable") : to.map(\.displayLabel).joined(separator: "\n"),
+                             identifier: "mail-reader-recipient")
+                } else {
+                    metadata("Recipient summary", value: recipient, identifier: "mail-reader-recipient")
+                }
+                if let cc = recipients.cc, !cc.isEmpty {
+                    metadata("Cc", value: cc.map(\.displayLabel).joined(separator: "\n"), identifier: "mail-reader-cc")
+                }
+                if recipients.hasOmitted {
+                    Text("Some recipient details were omitted.")
+                        .font(.footnote)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+            } else {
+                metadata("Recipient summary", value: recipient, identifier: "mail-reader-recipient")
+            }
         }
     }
 

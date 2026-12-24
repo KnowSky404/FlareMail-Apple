@@ -29,6 +29,7 @@ public final class OfflineReadPresentation {
     public private(set) var envelopeRecipient: String?
     public private(set) var attachments: [ReadOnlyClient.InboundAttachment] = []
     public private(set) var hasOmittedAttachments = false
+    public private(set) var recipientMetadata: InboundRecipientMetadata = .unavailable
 
     public var canLoadMore: Bool {
         guard let page, page.hasMore, let cursor = page.nextCursor, !cursor.isEmpty else { return false }
@@ -141,6 +142,7 @@ public final class OfflineReadPresentation {
             let recipient: String?
             let metadata: [ReadOnlyClient.InboundAttachment]
             let omittedAttachments: Bool
+            let recipients: InboundRecipientMetadata
             switch row.source {
             case .inbound:
                 let detail = try await client.inboundDetail(for: row)
@@ -148,11 +150,13 @@ public final class OfflineReadPresentation {
                 recipient = detail.envelopeRecipient
                 metadata = detail.attachments
                 omittedAttachments = detail.hasOmittedAttachments
+                recipients = detail.recipientMetadata
             case .workspace:
                 text = try await client.sentBody(for: row).body
                 recipient = nil
                 metadata = []
                 omittedAttachments = false
+                recipients = .unavailable
             }
             if let beforeApply { await beforeApply() }
             guard accept(token) else { return }
@@ -160,6 +164,7 @@ public final class OfflineReadPresentation {
             envelopeRecipient = recipient
             attachments = metadata
             hasOmittedAttachments = omittedAttachments
+            recipientMetadata = recipients
             state = .ready
         } catch {
             await finish(error, token: token)
@@ -180,6 +185,7 @@ public final class OfflineReadPresentation {
         envelopeRecipient = nil
         attachments = []
         hasOmittedAttachments = false
+        recipientMetadata = .unavailable
         state = .signedOut
         await client.invalidate()
     }
@@ -191,6 +197,7 @@ public final class OfflineReadPresentation {
         envelopeRecipient = nil
         attachments = []
         hasOmittedAttachments = false
+        recipientMetadata = .unavailable
         return request
     }
 

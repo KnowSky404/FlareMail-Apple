@@ -108,3 +108,25 @@ to an unfiltered or broader request. This is not a client-side search index.
 Advanced Web syntax remains available in All fields, subject to native folder
 and existing server support; attachment bytes, BCC, and unavailable folders
 are not advertised as searchable native features.
+
+### Recipient metadata in the accepted inbound reader
+
+The pinned owned inbound detail route already returns `toAddresses` and
+`ccAddresses` as canonical address arrays, alongside the separate
+`envelopeRecipient` (`record.to`). Web c655e89 returns stored MIME To addresses
+when present and falls back to parsing its envelope recipient when the stored
+To list is empty; the native reader does not claim that its To list is a raw
+MIME header. The reader labels To and Cc separately from Delivered to. A
+missing legacy or malformed To list displays the existing summary as
+“Recipient summary,” not as an asserted original To list.
+
+Recipient metadata is display-only and accepted with the same owned detail
+and current request token as the body. Each list accepts at most 32 addresses,
+with bounded display names and safe intact address strings. Untrusted control,
+format/bidi and line/paragraph separator characters cannot be shown as an
+address; unsafe or oversized entries are omitted. Malformed optional fields
+never prevent valid plain text from displaying. The UI surfaces omissions,
+clears all metadata when leaving the accepted body/session, and never displays
+BCC, raw headers, unsubscribe links, or Reply-To as a sender/recipient authority.
+No new route, permissions, attachment fetch, sending, or persisted metadata is
+introduced.

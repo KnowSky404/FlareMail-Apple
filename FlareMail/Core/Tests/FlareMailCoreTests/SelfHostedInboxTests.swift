@@ -218,11 +218,14 @@ private actor HostFixture {
     let reader = try #require(model.reader)
     #expect(reader.attachments.map(\.filename) == ["library-note.txt"])
     #expect(reader.attachments.map(\.byteCount) == [815])
+    #expect(reader.recipientMetadata.to?.map(\.email) == ["primary@demo.example", "observer@demo.example"])
+    #expect(reader.recipientMetadata.cc?.map(\.email) == ["team@demo.example"])
+    #expect(reader.envelopeRecipient == "reader@demo.example")
     #expect(await fixture.methods == ["GET", "POST", "GET", "GET", "GET", "GET"])
     await model.show(.archive)
-    #expect(reader.attachments.isEmpty)
+    #expect(reader.attachments.isEmpty && reader.recipientMetadata == .unavailable)
     await model.signOut()
-    #expect(reader.attachments.isEmpty)
+    #expect(reader.attachments.isEmpty && reader.recipientMetadata == .unavailable)
 }
 
 @Test func attachmentDecodingBoundsAndSanitizesUntrustedLabelsWithoutLosingBody() throws {
