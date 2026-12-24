@@ -510,6 +510,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(second.exists)
         app.buttons["All messages"].tap()
+        app.buttons["open-mailbox-drawer"].tap()
         app.buttons["Archive"].tap()
         let archived = app.buttons["Archived test message"]
         XCTAssertTrue(archived.waitForExistence(timeout: 8))
@@ -517,6 +518,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         archived.tap()
         XCTAssertTrue(app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "This test message is archived.")).firstMatch.waitForExistence(timeout: 8))
         returnToMail(app)
+        app.buttons["open-mailbox-drawer"].tap()
         app.buttons["Sent"].tap()
         let sent = app.buttons["Thanks for holding the book"]
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
@@ -1197,6 +1199,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         let first = app.buttons["Synthetic message 001"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch.exists)
+        app.buttons["open-mailbox-drawer"].tap()
+        XCTAssertTrue(app.buttons["close-mailbox-drawer"].waitForExistence(timeout: 8))
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
         let target = app.buttons["Synthetic message 020"]
         let list = app.descendants(matching: .any)["mail-list"].firstMatch
         for _ in 0..<12 {
@@ -1227,6 +1233,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 12))
         XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
         XCTAssertTrue(target.isHittable)
+        app.buttons["open-mailbox-drawer"].tap()
+        XCTAssertTrue(app.buttons["close-mailbox-drawer"].waitForExistence(timeout: 8))
+        app.buttons["close-mailbox-drawer"].tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "Synthetic body for message 020. Request 1.")
         keepSyntheticScreenshot(app, name: "Cross-threshold iPad split reader")
         XCUIDevice.shared.orientation = .portrait
         let narrow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.frame.width < 760 }, object: nil)
@@ -1409,6 +1420,27 @@ final class SelfHostedInboxUITests: XCTestCase {
         chooseMailOption(app, prefix: "Message filter,", option: "Starred")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(second.exists)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.isHittable)
+        drawer.tap()
+        XCTAssertTrue(app.buttons["close-mailbox-drawer"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Inbox"].isHittable)
+        XCTAssertFalse(row.isHittable)
+        app.buttons["close-mailbox-drawer"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        drawer.tap()
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        drawer.tap()
+        app.buttons["Archive"].tap()
+        XCTAssertTrue(app.staticTexts["active-mailbox"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["active-mailbox"].label, "Archive")
+        drawer.tap()
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
         selectWorkspaceTab(app, "Settings")
         XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://first.synthetic.example")
         selectWorkspaceTab(app, "Mail")
@@ -1436,7 +1468,8 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor private func chooseMailOption(_ app: XCUIApplication, prefix: String, option: String) {
-        let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        let menu = prefix == "Mailbox," ? app.buttons["open-mailbox-drawer"] :
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
         if menu.exists, menu.isHittable { menu.tap() }
         let choice = app.buttons[option]
         XCTAssertTrue(choice.waitForExistence(timeout: 8))
