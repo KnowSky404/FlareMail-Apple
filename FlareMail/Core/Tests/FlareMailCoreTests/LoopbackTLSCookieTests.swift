@@ -235,7 +235,7 @@ func actualWorkerExplicitStarUnstarArchiveUseOwnedInboxRows() async throws {
         try await client.triageExplicitly(.unarchive, for: row)
     }
     let otherTarget = "email:e2e-deep-inbound-message"
-    let otherInbox = try await client.mailbox(.inbox, query: "E2E Deep Link Target")
+    let otherInbox = try await client.mailbox(.inbox, query: "subject:Deep")
     let other = try #require(otherInbox.messages.first { $0.id == otherTarget })
     try await client.triageExplicitly(.archive, for: other)
     let beforeRestore = try await client.mailbox(.archive)

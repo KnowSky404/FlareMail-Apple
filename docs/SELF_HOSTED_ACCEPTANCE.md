@@ -154,11 +154,10 @@ preserved read/star state. The real loopback test checks Archive removal, Inbox
 readback, cross-client refusal and stale archived-row rejection.
 Use the same local TLS setup with `FLAREMAIL_STAR_WORKER_ORIGIN` and
 `FLAREMAIL_STAR_WORKER_CERT`; select
-`actualWorkerExplicitStarUnstarArchiveUseOwnedInboxRows`. Before starting
-that disposable fixture, append `scripts/fixtures/native-archive-second-row.sql`
-to the seed in the isolated Web E2E harness: the stock deep-link fixture is
-not a managed mailbox row, so the extra test-only assignment ensures there
-are two independent archived inbound rows. Never apply it to a hosted D1.
+`actualWorkerExplicitStarUnstarArchiveUseOwnedInboxRows`. It uses the stock
+older deep-link row found by the narrow `subject:Deep` search rather than
+assuming it appears on the first broad `E2E` result page. No extra database
+seed or Web source change is needed.
 
 ### Synthetic iPhone triage controls
 
