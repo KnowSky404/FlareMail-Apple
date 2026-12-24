@@ -91,3 +91,20 @@ The current session must first grant the already-existing mailbox edit opt-in;
 Archive exposes only Move to Inbox and never automatic read, star, reply,
 trash, bulk operations or new send permissions. Testing uses synthetic
 mail only; hosted mailbox acceptance is separate.
+
+### Native field search
+
+The existing mailbox `q` parameter remains the only search state sent to the
+server. The native Search field menu offers All fields (raw Web query), From,
+To and Subject. A field value is encoded as one `field:"literal"` token with
+backslash and double-quote escaping; Web c655e89's `search-query.ts` handles
+quotes/escapes and field operators. The completed query, including delimiters,
+must fit the outer 200 UTF-16 code-unit limit. It uses the existing same-origin
+list path and literal plus encoding. Changing the selector or typing does
+not execute a request; the applied query is visible independently, and folder,
+filter and cursor continue to use the active server query. Clear resets the
+menu and the active query. A server rejection is shown; it never falls back
+to an unfiltered or broader request. This is not a client-side search index.
+Advanced Web syntax remains available in All fields, subject to native folder
+and existing server support; attachment bytes, BCC, and unavailable folders
+are not advertised as searchable native features.

@@ -189,9 +189,7 @@ public final class SelfHostedInbox {
     }
 
     public static func reviewSearch(_ draft: String) -> String? {
-        // JavaScript's string.length uses UTF-16 code units on the server.
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.utf16.count <= 200 ? trimmed : nil
+        MailboxFieldSearch.query.reviewedQuery(draft)
     }
 
     public func loadMore(

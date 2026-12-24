@@ -17,6 +17,7 @@ struct SelfHostedInboxView: View {
     @State private var remoteLogoutUnconfirmed = false
     @State private var signingOut = false
     @State private var searchDraft = ""
+    @State private var searchFieldChoice: MailboxFieldSearch = .query
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var folderDrawerOpen = false
     @AccessibilityFocusState private var folderDrawerFocused: Bool
@@ -279,6 +280,7 @@ struct SelfHostedInboxView: View {
                 compactNavigationGeneration = UUID()
                 mailAvailableWidth = 0
                 searchDraft = ""
+                searchFieldChoice = .query
                 searchFocused = false
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                 pendingFixtureChoice = nil
@@ -698,6 +700,7 @@ struct SelfHostedInboxView: View {
             password = ""
             username = ""
             searchDraft = ""
+            searchFieldChoice = .query
             Task {
                 defer { signingOut = false }
                 await model.signOut()
@@ -730,19 +733,40 @@ struct SelfHostedInboxView: View {
                 }
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                        searchFieldPicker
                         searchField(model)
                         searchActions(model)
                     }
                 } else {
-                    HStack(spacing: FlareMailDesign.Spacing.sm) {
-                        searchField(model)
-                        searchActions(model)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: FlareMailDesign.Spacing.sm) {
+                            searchFieldPicker
+                            searchField(model).frame(minWidth: 126)
+                            searchActions(model)
+                        }
+                        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                            searchFieldPicker
+                            HStack(spacing: FlareMailDesign.Spacing.sm) {
+                                searchField(model)
+                                searchActions(model)
+                            }
+                        }
                     }
                 }
-                if SelfHostedInbox.reviewSearch(searchDraft) == nil {
+                if searchFieldChoice.reviewedQuery(searchDraft) == nil {
                     Text("Search must fit within 200 UTF-16 code units.")
                         .font(.footnote)
                         .foregroundStyle(FlareMailDesign.warning)
+                }
+                if !model.activeSearch.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Applied search").font(.caption.weight(.semibold))
+                        Text(verbatim: model.activeSearch)
+                            .font(.caption)
+                            .accessibilityIdentifier("applied-mail-search")
+                    }
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(.vertical, FlareMailDesign.Spacing.sm)
@@ -995,6 +1019,18 @@ struct SelfHostedInboxView: View {
         }
     }
 
+    private var searchFieldPicker: some View {
+        Picker("Search field", selection: $searchFieldChoice) {
+            Text("All fields").tag(MailboxFieldSearch.query)
+            Text("From").tag(MailboxFieldSearch.from)
+            Text("To").tag(MailboxFieldSearch.to)
+            Text("Subject").tag(MailboxFieldSearch.subject)
+        }
+        .pickerStyle(.menu)
+        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        .accessibilityIdentifier("mail-search-field")
+    }
+
     private func searchField(_ model: SelfHostedInbox) -> some View {
         HStack(spacing: FlareMailDesign.Spacing.sm) {
             Image(systemName: "magnifyingglass")
@@ -1022,10 +1058,11 @@ struct SelfHostedInboxView: View {
                            minHeight: FlareMailDesign.Spacing.minimumHitTarget)
                     .contentShape(Rectangle())
             }
-            .disabled(SelfHostedInbox.reviewSearch(searchDraft) == nil)
+            .disabled(searchFieldChoice.reviewedQuery(searchDraft) == nil)
             if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
                 Button {
                     searchDraft = ""
+                    searchFieldChoice = .query
                     search(model)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -1377,9 +1414,9 @@ struct SelfHostedInboxView: View {
 
     private func search(_ model: SelfHostedInbox) {
         searchFocused = false
-        guard SelfHostedInbox.reviewSearch(searchDraft) != nil else { return }
+        guard !signingOut, self.model === model,
+              let query = searchFieldChoice.reviewedQuery(searchDraft) else { return }
         closeReader()
-        let query = searchDraft
         let folder = model.folder
         Task { await model.search(query, in: folder) }
     }
