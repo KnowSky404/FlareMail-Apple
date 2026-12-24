@@ -72,6 +72,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Load more messages"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        app.buttons["open-mailbox-drawer"].tap()
+        let inbox = app.buttons["Inbox"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 8))
+        XCTAssertEqual(inbox.value as? String, "1 unread")
     }
 
     @MainActor func testDraftSave401RetainsTextUntilExplicitDiscard() {
@@ -1485,6 +1489,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         drawer.tap()
         XCTAssertTrue(app.buttons["close-mailbox-drawer"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Inbox"].isHittable)
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
         XCTAssertFalse(row.isHittable)
         app.buttons["close-mailbox-drawer"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 8))

@@ -70,7 +70,7 @@ private actor HostFixture {
     #expect(model.status == .disconnected)
     #expect(model.reader == nil)
     #expect(reader.body == nil && reader.page == nil)
-    #expect(await fixture.methods == ["GET", "POST", "GET", "GET", "GET", "GET"])
+    #expect(await fixture.methods == ["GET", "POST", "GET", "GET", "GET", "GET", "GET"])
 }
 
 @Test @MainActor func editingServerAfterLogoutStartsWithANewUnauthenticatedConnection() async throws {
@@ -87,7 +87,7 @@ private actor HostFixture {
     let secondModel = SelfHostedInbox(origin: second, session: new)
     #expect(await !new.authenticated)
     #expect(secondModel.reader == nil && savedReader.page == nil)
-    #expect(await firstService.methods == ["GET", "POST", "GET", "GET", "DELETE"])
+    #expect(await firstService.methods == ["GET", "POST", "GET", "GET", "GET", "DELETE"])
     #expect(await secondService.methods.isEmpty)
 }
 
@@ -218,7 +218,7 @@ private actor HostFixture {
     let reader = try #require(model.reader)
     #expect(reader.attachments.map(\.filename) == ["library-note.txt"])
     #expect(reader.attachments.map(\.byteCount) == [815])
-    #expect(await fixture.methods == ["GET", "POST", "GET", "GET", "GET"])
+    #expect(await fixture.methods == ["GET", "POST", "GET", "GET", "GET", "GET"])
     await model.show(.archive)
     #expect(reader.attachments.isEmpty)
     await model.signOut()
@@ -265,7 +265,7 @@ private actor HostFixture {
     #expect(model.filter == .all)
     await model.changeFilter(.attention, in: .archive)
     #expect(model.filter == .all)
-    #expect(Array(await service.methods.dropFirst(before)) == ["GET", "GET", "GET", "GET", "GET"])
+    #expect(Array(await service.methods.dropFirst(before)) == Array(repeating: "GET", count: 10))
 }
 
 @Test @MainActor func olderServerDoesNotFallBackToBroaderSentResults() async throws {
@@ -284,7 +284,7 @@ private actor HostFixture {
     #expect(Array(await service.methods.dropFirst(before)) == ["GET"])
     await model.changeFilter(.all, in: .sent)
     #expect(model.reader?.page?.messages.count == 2)
-    #expect(Array(await service.methods.dropFirst(before)) == ["GET", "GET"])
+    #expect(Array(await service.methods.dropFirst(before)) == ["GET", "GET", "GET"])
 }
 
 @Test(arguments: [400, 401, 403, 503])

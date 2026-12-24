@@ -13,13 +13,13 @@ data.metricsScope.identityFilter. Owner-wide response scope is explicitly
 null, not omitted. The count is independent of page, search, and category.
 Inbox unreadCount is limited to non-archived, non-deleted received mail.
 
-This batch adds an offline typed parser and synthetic tests only. A valid
+The typed parser requires a valid
 HTTP 200, ok=true envelope with an explicit null identity scope and safe
 nonnegative integers inboxCount, unreadCount, draftsCount is required.
 Unread may not exceed Inbox. Ancillary metrics are ignored. Empty, malformed,
 oversized and non-success responses do not represent zero.
 
-## Future integration requirements
+## Native integration and constraints
 
 - Grant no broad new read capability. Restrict a single read-only request to
   the exact reviewed origin and path, without identity, arbitrary query,
@@ -36,9 +36,19 @@ oversized and non-success responses do not represent zero.
 - The first visual badge should be Inbox unreadCount (not local page row
   count). Showing a draftsCount is contingent on support for a real server
   draft list. No metric grants access to a new mailbox or write endpoint.
-- Add independent synthetic transport, stale-response and real fixture
-  lifecycle tests before wiring counts to UI. Keep production and account
-  acceptance separate.
+- Synthetic transport, stale-response and app fixture lifecycle tests exercise
+  the integration. Production and account acceptance remain separate.
 
-There is no network/API allowlist modification, runtime fetch, UI badge,
-session-state change, or real mailbox access in this parser batch.
+The native session's dedicated method now constructs only this exact GET; the
+arbitrary URL reader remains unchanged. The optional count is volatile, and
+visible only beside Inbox (positive count; confirmed zero has no visual badge
+but an accessible zero value). The session verifies before and after every
+await. The workspace list is already ready before a count is fetched. A fresh
+list boundary, including search/filter/folder change, and confirmed scoped
+mailbox actions refresh it; pagination, opening details, and drawer visibility
+alone do not. Pending and uncertain writes clear the value. Unsupported or
+invalid metrics never change mailbox availability; 401 retires the current
+session. No server, schema, send authority, or draft listing is added.
+
+The integration is validated with synthetic injected responses; no real
+accounts or mailbox requests were used.

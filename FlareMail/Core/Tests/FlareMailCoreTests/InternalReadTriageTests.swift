@@ -8,6 +8,8 @@ private actor InternalTriageExchange {
     var active = false
     var actions: [String] = []
     var failAutomaticRead = false
+    var metricsRequests = 0
+    var unread = 1
     func failNextRead() { failAutomaticRead = true }
     init(_ origin: SelfHostedOrigin) { self.origin = origin }
 
@@ -20,6 +22,12 @@ private actor InternalTriageExchange {
             return .init(status: 200, body: Data("""
                 {"ok":true,"data":{"authenticated":\(active),"authMode":"local","authConfigured":true}}
                 """.utf8))
+        }
+        if url.path == "/api/workspace/mailbox/metrics" {
+            #expect(active && request.httpMethod == "GET" && url.query == nil)
+            metricsRequests += 1
+            let result = BundledReadDemo.navigationMetrics(inbox: 2, unread: unread)
+            return .init(status: result.status, body: result.data)
         }
         if url.path == "/api/workspace/mailbox/mutate" {
             #expect(active && request.httpMethod == "POST")
@@ -36,6 +44,10 @@ private actor InternalTriageExchange {
             #expect(scope["identityFilter"] is NSNull)
             actions.append(action)
             if action == "read", failAutomaticRead { return .init(status: 502, body: Data()) }
+            if id == "email:demo-inbound-second" {
+                if action == "read" { unread = 0 }
+                if action == "unread" { unread = 1 }
+            }
             let row: [String: Any] = ["id": id, "source": "inbound", "folder": "inbox",
                 "read": action == "read", "starred": false, "archivedAt": action == "archive" ? "2026-12-22T00:00:00Z" as Any : NSNull()]
             let movement = action == "archive" ? [["id": id, "from": "inbox", "to": "archive"]] : []
@@ -110,12 +122,17 @@ private actor InternalTriageExchange {
     await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
     #expect(await exchange.actions == ["read"])
     #expect(reader.body == body && reader.fixtureTriagePageToken == token)
+    #expect(model.inboxUnreadCount == 0)
+    #expect(await exchange.metricsRequests == 2)
     #expect(reader.page?.messages.first(where: { $0.id == id })?.read == true)
     await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
     #expect(await exchange.actions == ["read"])
     await model.triageFixture(.unread, rowID: id, query: "", filter: .all, pageToken: token)
     #expect(await exchange.actions == ["read", "unread"])
+    #expect(model.inboxUnreadCount == 1)
+    #expect(await exchange.metricsRequests == 3)
     await model.signOut()
+    #expect(model.inboxUnreadCount == nil)
     await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
     #expect(await exchange.actions == ["read", "unread"])
 }
@@ -139,6 +156,8 @@ private actor InternalTriageExchange {
     let token = reader.fixtureTriagePageToken
     await model.markVisibleInboundRead(rowID: id, query: "", filter: .all, pageToken: token)
     #expect(model.fixtureTriageStatus == .unconfirmed)
+    #expect(model.inboxUnreadCount == nil)
+    #expect(await exchange.metricsRequests == 1)
     #expect(model.hasUnconfirmedAutomaticRead(rowID: id))
     #expect(reader.page?.messages.first(where: { $0.id == id })?.read == false)
     await model.open(messageID: id, in: .inbox)
