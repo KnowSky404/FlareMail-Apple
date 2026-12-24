@@ -30,6 +30,7 @@ struct SelfHostedInboxView: View {
     private struct FixtureTriageChoice {
         let model: SelfHostedInbox
         let rowID: String
+        let folder: ReadOnlyClient.Mailbox
         let read: Bool
         let starred: Bool?
         let subject: String
@@ -167,6 +168,19 @@ struct SelfHostedInboxView: View {
         #endif
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
         .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
+            if target.folder == .archive {
+                if target.model.archiveRestoreNeedsRefresh(rowID: target.rowID) {
+                    Button("Refresh mailbox") {
+                        pendingFixtureChoice = nil
+                        guard isCurrentTriageChoice(target) else { return }
+                        closeReader()
+                        Task { await target.model.refreshAfterUnconfirmedRestore(rowID: target.rowID,
+                            query: target.query, filter: target.filter, pageToken: target.token) }
+                    }
+                } else {
+                    Button("Move to Inbox") { runFixtureChoice(.unarchive, target: target) }
+                }
+            } else {
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             if target.model.automaticReadNeedsRefresh(rowID: target.rowID) {
                 Button("Refresh mailbox") {
@@ -200,12 +214,15 @@ struct SelfHostedInboxView: View {
             Button("Unstar test message") { runFixtureChoice(.unstar, target: target) }
             Button("Archive test message") { runFixtureChoice(.archive, target: target) }
             #endif
+            }
             Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
         } message: { target in
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             Text(verbatim: String(localized: "Server:") + " " + target.model.origin.url.absoluteString +
                  "\n" + String(localized: "Message:") + " " + reviewedSubject(target.subject) +
-                 (target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID)
+                 (target.folder == .archive && target.model.archiveRestoreNeedsRefresh(rowID: target.rowID)
+                  ? "\n" + String(localized: "Move was not confirmed. Refresh before trying again; an earlier request may still finish.")
+                  : target.folder == .inbox && target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID)
                   ? "\n" + String(localized: "Read status was not confirmed. An earlier server request may still finish.") : ""))
             #else
             Text("Only this synthetic message can be changed.")
@@ -771,7 +788,7 @@ struct SelfHostedInboxView: View {
                             NativeMailRow(row: row, isSelected: false)
                         }
                         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-                        if model.showsFixtureTriage && row.source == .inbound {
+                        if (model.showsFixtureTriage || (model.showsArchiveRestore && row.starred != nil)) && row.source == .inbound {
                             fixtureTriageMenu(model, reader: reader, row: row, query: query, filter: filter)
                         }
                         #endif
@@ -783,7 +800,7 @@ struct SelfHostedInboxView: View {
                 }
             }
             #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-            if model.showsFixtureTriage {
+            if model.showsFixtureTriage || model.showsArchiveRestore {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if model.fixtureTriageStatus == .pending { Text("Updating message…") }
                 if model.fixtureTriageStatus == .confirmed { Text("Message updated.") }
@@ -1126,7 +1143,8 @@ struct SelfHostedInboxView: View {
                 #endif
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                 .toolbar {
-                    if presentation.isReady, route.model.showsFixtureTriage, row.source == .inbound {
+                    if presentation.isReady, row.source == .inbound,
+                       route.model.showsFixtureTriage || (route.model.showsArchiveRestore && row.starred != nil) {
                         ToolbarItem(placement: .primaryAction) {
                             fixtureTriageMenu(route.model, reader: route.reader, row: row,
                                               query: route.query, filter: route.filter)
@@ -1164,10 +1182,11 @@ struct SelfHostedInboxView: View {
     }
 
     private var triageDialogTitle: LocalizedStringKey {
+        if pendingFixtureChoice?.folder == .archive { return "Move this message to Inbox?" }
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        "Change this Inbox message?"
+        return "Change this Inbox message?"
         #else
-        "Test message actions"
+        return "Test message actions"
         #endif
     }
 
@@ -1184,7 +1203,7 @@ struct SelfHostedInboxView: View {
         query: String, filter: ReadOnlyClient.MailboxFilter
     ) -> some View {
         Button {
-            pendingFixtureChoice = .init(model: model, rowID: row.id, read: row.read, starred: row.starred,
+            pendingFixtureChoice = .init(model: model, rowID: row.id, folder: model.folder, read: row.read, starred: row.starred,
                                          subject: row.subject, query: query, filter: filter,
                                          token: reader.fixtureTriagePageToken)
             showFixtureChoices = true
@@ -1202,16 +1221,30 @@ struct SelfHostedInboxView: View {
         .disabled(model.fixtureTriageStatus == .pending)
     }
 
+    private func isCurrentTriageChoice(_ target: FixtureTriageChoice) -> Bool {
+        self.model === target.model && target.model.folder == target.folder &&
+        target.model.activeSearch == target.query && target.model.filter == target.filter &&
+        target.model.reader?.fixtureTriagePageToken == target.token
+    }
+
     private func runFixtureChoice(_ action: ReadOnlyClient.TriageAction, target: FixtureTriageChoice) {
         pendingFixtureChoice = nil
-        if let route = readerRoute, route.model === target.model,
-           route.folder == .inbox, route.query == target.query, route.filter == target.filter {
+        guard isCurrentTriageChoice(target) else { return }
+        if let route = readerRoute, route.model === target.model, route.rowID == target.rowID,
+           route.folder == target.folder, route.query == target.query, route.filter == target.filter {
             // The existing mutation refresh invalidates the old detail.
             // Return to the scoped list to show the actual update outcome.
             closeReader()
         }
-        Task { await target.model.triageFixture(action, rowID: target.rowID, query: target.query,
-                                                filter: target.filter, pageToken: target.token) }
+        Task {
+            if action == .unarchive && target.folder == .archive {
+                await target.model.restoreArchivedMessage(rowID: target.rowID, query: target.query,
+                    filter: target.filter, pageToken: target.token)
+            } else if target.folder == .inbox {
+                await target.model.triageFixture(action, rowID: target.rowID, query: target.query,
+                    filter: target.filter, pageToken: target.token)
+            }
+        }
     }
     #endif
 

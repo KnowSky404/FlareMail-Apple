@@ -312,7 +312,7 @@ actor PREPasswordSession {
         _ action: ReadOnlyClient.TriageAction, selection: ReadOnlyClient.TriageSelection, expectedOrigin: URL
     ) async throws {
         struct Scope: Encodable {
-            let section = "inbox"
+            let section: String
             let threadScope = "selected"
             enum CodingKeys: CodingKey { case section, threadScope, identityFilter }
             func encode(to encoder: Encoder) throws {
@@ -322,7 +322,7 @@ actor PREPasswordSession {
                 try values.encodeNil(forKey: .identityFilter)
             }
         }
-        struct Payload: Encodable { let action: String; let ids: [String]; let scope = Scope() }
+        struct Payload: Encodable { let action: String; let ids: [String]; let scope: Scope }
         struct ReplyBody: Decodable {
             struct Data: Decodable { let result: Result }
             struct Result: Decodable { let summaries: [Summary]; let movement: [Movement] }
@@ -333,6 +333,18 @@ actor PREPasswordSession {
                 let read: Bool
                 let starred: Bool
                 let archivedAt: String?
+                let includesArchivedAt: Bool
+                private enum CodingKeys: CodingKey { case id, source, folder, read, starred, archivedAt }
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    id = try fields.decode(String.self, forKey: .id)
+                    source = try fields.decode(String.self, forKey: .source)
+                    folder = try fields.decode(String.self, forKey: .folder)
+                    read = try fields.decode(Bool.self, forKey: .read)
+                    starred = try fields.decode(Bool.self, forKey: .starred)
+                    includesArchivedAt = fields.contains(.archivedAt)
+                    archivedAt = try fields.decodeIfPresent(String.self, forKey: .archivedAt)
+                }
             }
             struct Movement: Decodable { let id: String; let from: String; let to: String }
             let ok: Bool
@@ -343,7 +355,9 @@ actor PREPasswordSession {
         guard serviceOrigin.url.host == "127.0.0.1", serviceOrigin.url.port != nil
         else { throw ReadOnlyClient.TriageFailure.unsupported }
         #endif
-        guard serviceOrigin.url == expectedOrigin, selection.folder == .inbox else {
+        let expectedFolder: ReadOnlyClient.Mailbox = action == .unarchive ? .archive : .inbox
+        guard serviceOrigin.url == expectedOrigin, selection.folder == expectedFolder,
+              action != .unarchive || selection.starred != nil else {
             throw ReadOnlyClient.TriageFailure.unsupported
         }
         guard authenticated, !closed else { throw ReadOnlyClient.TriageFailure.denied }
@@ -354,7 +368,8 @@ actor PREPasswordSession {
         req.httpMethod = "POST"
         req.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(Payload(action: action.rawValue, ids: [selection.id]))
+        req.httpBody = try JSONEncoder().encode(Payload(action: action.rawValue, ids: [selection.id],
+                                                        scope: Scope(section: expectedFolder.rawValue)))
         let reply: Reply
         do { reply = try await exchange(req) }
         catch { throw ReadOnlyClient.TriageFailure.unconfirmed }
@@ -384,6 +399,12 @@ actor PREPasswordSession {
                        decoded.data.result.movement.first?.id == selection.id &&
                        decoded.data.result.movement.first?.from == "inbox" &&
                        decoded.data.result.movement.first?.to == "archive"
+        case .unarchive: changed.includesArchivedAt && changed.archivedAt == nil &&
+                         changed.read == selection.read && changed.starred == selection.starred &&
+                         decoded.data.result.movement.count == 1 &&
+                         decoded.data.result.movement.first?.id == selection.id &&
+                         decoded.data.result.movement.first?.from == "archive" &&
+                         decoded.data.result.movement.first?.to == "inbox"
         }
         guard consistent else { throw ReadOnlyClient.TriageFailure.unconfirmed }
     }

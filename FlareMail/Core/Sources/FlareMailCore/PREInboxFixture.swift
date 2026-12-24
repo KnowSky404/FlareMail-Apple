@@ -159,25 +159,29 @@ private actor FixtureService {
     private var archived = false
 
     func mutate(_ request: URLRequest) throws -> PREPasswordSession.Reply {
-        guard active, !archived, let url = request.url, acceptsOrigin(url),
+        guard active, let url = request.url, acceptsOrigin(url),
               request.httpMethod == "POST", url.path == "/api/workspace/mailbox/mutate",
               request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
               let body = request.httpBody,
               let payload = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               payload["ids"] as? [String] == ["email:demo-inbound"],
               let scope = payload["scope"] as? [String: Any],
-              scope["section"] as? String == "inbox", scope["threadScope"] as? String == "selected",
+              scope["threadScope"] as? String == "selected",
               scope["identityFilter"] is NSNull,
-              let command = payload["action"] as? String else { return .init(status: 404, body: Data()) }
+              let command = payload["action"] as? String,
+              scope["section"] as? String == (command == "unarchive" ? "archive" : "inbox"),
+              archived == (command == "unarchive") else { return .init(status: 404, body: Data()) }
         switch command {
         case "read": targetRead = true
         case "unread": targetRead = false
         case "star": starred = true
         case "unstar": starred = false
         case "archive": archived = true
+        case "unarchive": archived = false
         default: return .init(status: 400, body: Data())
         }
-        let movement: [[String: String]] = archived ? [["id": "email:demo-inbound", "from": "inbox", "to": "archive"]] : []
+        let movement: [[String: String]] = command == "archive" ? [["id": "email:demo-inbound", "from": "inbox", "to": "archive"]]
+            : command == "unarchive" ? [["id": "email:demo-inbound", "from": "archive", "to": "inbox"]] : []
         let item: [String: Any] = ["id": "email:demo-inbound", "folder": "inbox", "source": "inbound",
             "read": targetRead, "starred": starred, "archivedAt": archived ? "2026-12-22T00:00:00Z" as Any : NSNull()]
         return .init(status: 200, body: try JSONSerialization.data(withJSONObject: [

@@ -147,7 +147,11 @@ requested state and only an archive may contain the exact Inbox → Archive
 movement. The integration checks starred listing, unstar removal,
 unfiltered Inbox removal, Archive readback and stale Inbox rejection.
 Web search can still include a matched archived message, so Inbox removal
-is tested separately without search. No unarchive is implemented.
+is tested separately without search. The same pinned endpoint and narrow
+selected-row scope now allow unarchive only from Archive. The receipt requires
+an explicitly present null archivedAt and exact Archive → Inbox movement with
+preserved read/star state. The real loopback test checks Archive removal, Inbox
+readback, cross-client refusal and stale archived-row rejection.
 Use the same local TLS setup with `FLAREMAIL_STAR_WORKER_ORIGIN` and
 `FLAREMAIL_STAR_WORKER_CERT`; select
 `actualWorkerExplicitStarUnstarArchiveUseOwnedInboxRows`.
@@ -160,8 +164,9 @@ opens a socket. A menu on each owned synthetic inbound Inbox row offers
 explicit Read/Unread, Star/Unstar and Archive. It binds the chosen row,
 folder, query, filter and page epoch; in-flight actions cannot be
 duplicated. Apply no optimistic result: confirm only after the same-scope
-response and refresh. The Archive view has no mutation controls.
-No Unarchive, Delete, bulk mutation or send capability is provided.
+response and refresh. Archive exposes only Move to Inbox after explicit confirmation; no Inbox-only
+read/star actions are added there. No Delete, bulk mutation or send capability
+is provided by this test profile.
 
 ### Explicit new compose with fake delivery (test-only)
 

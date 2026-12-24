@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Move to Inbox" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移回收件箱" } } } },
+    "Move this message to Inbox?" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "将这封邮件移回收件箱？" } } } },
+    "Move was not confirmed. Refresh before trying again; an earlier request may still finish." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移动未获确认，请先刷新再试；较早的请求仍可能完成。" } } } },
     "%lld unread" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "%lld 封未读" } } } },
     "Change this Inbox message?" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "修改这封收件箱邮件？" } } } },
     "Test message actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "测试邮件操作" } } } },

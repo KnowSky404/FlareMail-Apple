@@ -239,12 +239,16 @@ public actor ReadOnlyClient {
         case unsupported, denied, rejected, unconfirmed
     }
 
-    public enum TriageAction: String, Sendable { case read, unread, star, unstar, archive }
+    public enum TriageAction: String, Sendable { case read, unread, star, unstar, archive, unarchive }
 
     struct TriageSelection: Sendable {
         let id: String
         let folder: Mailbox
-        fileprivate init(id: String, folder: Mailbox) { self.id = id; self.folder = folder }
+        let read: Bool
+        let starred: Bool?
+        fileprivate init(id: String, folder: Mailbox, read: Bool, starred: Bool?) {
+            self.id = id; self.folder = folder; self.read = read; self.starred = starred
+        }
     }
 
     private var triageSession: PREPasswordSession?
@@ -273,12 +277,15 @@ public actor ReadOnlyClient {
         #if !FLAREMAIL_INTERNAL_FEATURE || !FLAREMAIL_SELF_HOSTED
         guard origin.host == "127.0.0.1", origin.port != nil else { throw TriageFailure.unsupported }
         #endif
-        guard row.clientID == clientID, row.pageFolder == .inbox,
+        let expectedFolder: Mailbox = action == .unarchive ? .archive : .inbox
+        guard row.clientID == clientID, row.pageFolder == expectedFolder,
               row.source == .inbound, row.folder == .inbox,
+              action != .unarchive || row.starred != nil,
               row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
               let expectedOrigin = origin.url, let session = triageSession else { throw TriageFailure.unsupported }
         try await session.performSelectedTriage(
-            action, selection: .init(id: row.id, folder: .inbox), expectedOrigin: expectedOrigin
+            action, selection: .init(id: row.id, folder: expectedFolder, read: row.read, starred: row.starred),
+            expectedOrigin: expectedOrigin
         )
         try require(.mailbox)
     }

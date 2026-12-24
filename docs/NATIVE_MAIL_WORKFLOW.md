@@ -47,7 +47,7 @@ different clients or devices.
    read/write ordering is not guaranteed by the current contract.
 3. Prioritize ordinary read/search/triage UX, per-folder unread counts from
    authoritative scoped metrics (not local page counts), explicit single-row
-   unarchive and starred navigation if ownership scope is verified.
+   unarchive from Archive (implemented with the pinned scoped contract); starred navigation remains a follow-up.
 4. Separate work: server-backed draft list/restore, definitive owned Sent body
    (existing fallback must stay closed), safe local attachment download,
    attachment draft optimistic revisions, explicit delete/trash/bulk selection,
@@ -73,3 +73,21 @@ an unsupported, invalid or stale response must omit a badge rather than show zer
 Reconcile a future count only on the exact current connection and GET scope;
 refresh on deliberate mailbox changes rather than infer server totals from one
 page. No new endpoint or count appears in this shortcut batch.
+
+### Explicit Archive restoration
+
+The existing Web `POST /api/workspace/mailbox/mutate` endpoint accepts a
+single selected inbound Archive row: `action: unarchive`, `ids: [one]`,
+`scope: {section: archive, identityFilter: null, threadScope: selected}`.
+Pinned Web `c655e89` documents and enforces Owner/section scope, with a stale
+or absent selected row rejected. The native selection must originate from
+this client and Archive list, carry its known read and star state, and match
+current query, filter and page epoch. The confirmed result must contain the
+exact ID, inbound/inbox underlying source, explicitly present null archivedAt,
+unchanged flags, and one Archive-to-Inbox movement. No optimistic move or
+automatic retry occurs. An unconfirmed result clears the unread count and
+requires a fresh authoritative list before another explicit attempt.
+The current session must first grant the already-existing mailbox edit opt-in;
+Archive exposes only Move to Inbox and never automatic read, star, reply,
+trash, bulk operations or new send permissions. Testing uses synthetic
+mail only; hosted mailbox acceptance is separate.
