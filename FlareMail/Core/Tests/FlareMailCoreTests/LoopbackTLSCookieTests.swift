@@ -19,7 +19,7 @@ func loopbackTLSVerifiesFreshCookieJarsSessionReadbackAndRevocation() async thro
     let first = try session()
     let firstInbox = SelfHostedInbox(origin: origin, session: first)
     await firstInbox.signIn(username: "fixture", password: "synthetic-only")
-    #expect(firstInbox.status == .ready)
+    #expect(firstInbox.status == .ready && firstInbox.inboxUnreadCount == 0)
     let firstReader = try #require(firstInbox.reader)
     #expect(firstReader.page?.messages.first?.id == "email:loopback")
     await firstInbox.open(messageID: "email:loopback", in: .inbox)
@@ -31,9 +31,9 @@ func loopbackTLSVerifiesFreshCookieJarsSessionReadbackAndRevocation() async thro
     let second = try session()
     let secondInbox = SelfHostedInbox(origin: origin, session: second)
     await secondInbox.signIn(username: "fixture", password: "synthetic-only")
-    #expect(secondInbox.status == .ready)
+    #expect(secondInbox.status == .ready && secondInbox.inboxUnreadCount == 0)
     await firstInbox.signOut()
-    #expect(firstInbox.reader == nil)
+    #expect(firstInbox.reader == nil && firstInbox.inboxUnreadCount == nil)
     #expect(firstReader.body == nil)
     #expect(firstInbox.status == .disconnected)
     await secondInbox.open(messageID: "email:loopback", in: .inbox)
@@ -65,7 +65,10 @@ func actualWorkerLoopbackValidatesReadOnlyNativeLifecycle() async throws {
     await inbox.signIn(username: "flower", password: "FlareMail-E2E-password-2026!")
     #expect(inbox.status == .ready)
     let reader = try #require(inbox.reader)
+    let ownerUnread = try #require(inbox.inboxUnreadCount)
+    #expect(ownerUnread > 0)
     await inbox.search("E2E HTML Safety", in: .inbox)
+    #expect(inbox.inboxUnreadCount == ownerUnread)
     let messageID = "email:e2e-html-inbox-message"
     let row = try #require(reader.page?.messages.first(where: { $0.id == messageID }))
     #expect(!row.read)
@@ -79,12 +82,13 @@ func actualWorkerLoopbackValidatesReadOnlyNativeLifecycle() async throws {
     #expect(reader.page?.messages.first(where: { $0.id == messageID })?.read == false)
     await inbox.signOut()
     #expect(inbox.status == .disconnected)
-    #expect(inbox.reader == nil && reader.page == nil && reader.body == nil && reader.attachments.isEmpty)
+    #expect(inbox.reader == nil && inbox.inboxUnreadCount == nil && reader.page == nil && reader.body == nil && reader.attachments.isEmpty)
     let sessionRoute = "/api/workspace/session"
     let inboxRoute = "GET /api/workspace/mailbox"
+    let metricsRoute = "GET /api/workspace/mailbox/metrics"
     let expectedRequests = ["GET " + sessionRoute, "POST " + sessionRoute, "GET " + sessionRoute,
-        inboxRoute, inboxRoute, "GET /api/workspace/messages/email:e2e-html-inbox-message/detail",
-        inboxRoute, inboxRoute, "DELETE " + sessionRoute]
+        inboxRoute, metricsRoute, inboxRoute, metricsRoute, "GET /api/workspace/messages/email:e2e-html-inbox-message/detail",
+        inboxRoute, metricsRoute, inboxRoute, metricsRoute, "DELETE " + sessionRoute]
     // The URLSession delegate is delivered separately from the async response.
     for _ in 0..<20 where audit.snapshot().count < expectedRequests.count {
         try await Task.sleep(for: .milliseconds(10))
