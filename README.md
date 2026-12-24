@@ -35,7 +35,7 @@ The opt-in authenticated self-hosted profile separates Mail, Drafts and Settings
 
 The staged self-hosted Mail workspace presents a continuous native list with sender/recipient, subject, available preview, date and read/star state from the existing authorized summaries. Sent remains subject to the existing read capability. An openable row pushes a dedicated scoped native reader on iPhone and narrow iPad windows. Regular iPad Mail keeps the list beside its contextual reader; the global navigation remains native tabs. The local appearance setting follows the system by default or explicitly selects Light or Dark, independent of the mail account. Setup and Settings distinguish the reviewed server address from an authenticated session; Drafts describes only the capabilities of the active profile.
 
-The authenticated Mail workspace opens Inbox, Archive and Sent from its leading toolbar drawer on iPhone and iPad. Dismissing it or selecting the current folder preserves the existing scope; Drafts remains a separate workspace, not a server-backed folder list.
+The authenticated Mail workspace opens Inbox, Archive and Sent from its leading toolbar drawer on iPhone and iPad. Dismissing it or selecting the current folder preserves the existing scope; Drafts remains a separate workspace, not a server-backed folder list. The drawer also offers shortcuts to the existing Drafts and Settings tabs, not additional server folders.
 
 ## Development
 

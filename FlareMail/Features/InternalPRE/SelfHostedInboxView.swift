@@ -853,6 +853,14 @@ struct SelfHostedInboxView: View {
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(folder == model.folder ? .isSelected : [])
                         }
+                        Divider().accessibilityHidden(true)
+                        Text("Workspaces").font(.caption.weight(.semibold))
+                            .foregroundStyle(FlareMailDesign.secondaryText)
+                            .accessibilityAddTraits(.isHeader)
+                        drawerWorkspaceShortcut(model, tab: .drafts, title: "Drafts",
+                                                icon: "doc.text", identifier: "drawer-drafts")
+                        drawerWorkspaceShortcut(model, tab: .settings, title: "Settings",
+                                                icon: "gearshape", identifier: "drawer-settings")
                     }
                     .padding(FlareMailDesign.Spacing.lg)
                 }
@@ -864,6 +872,31 @@ struct SelfHostedInboxView: View {
                 .accessibilityAction(.escape) { setFolderDrawer(false) }
             }
         }
+    }
+
+    private func drawerWorkspaceShortcut(
+        _ model: SelfHostedInbox, tab: WorkspaceTab, title: LocalizedStringKey,
+        icon: String, identifier: String
+    ) -> some View {
+        Button {
+            guard self.model === model, model.reader != nil else {
+                setFolderDrawer(false)
+                return
+            }
+            setFolderDrawer(false)
+            workspaceTab = tab
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer(minLength: 8)
+            }
+            .foregroundStyle(FlareMailDesign.primaryText)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder
