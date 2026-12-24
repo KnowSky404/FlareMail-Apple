@@ -119,7 +119,7 @@ enum BundledReadDemo {
             default: return .init(status: 400, data: Data())
             }
         case "/api/workspace/messages/email:demo-inbound/detail" where paginated:
-            return .init(status: 200, data: Data(#"{"ok":true,"data":{"detail":{"body":"The book is at the front desk through Sunday.","envelopeRecipient":"reader@demo.example","attachments":[{"filename":"library-note.txt","size":815,"downloadUrl":"https://blocked.invalid/never-fetch"}]}}}"#.utf8))
+            return .init(status: 200, data: Data(#"{"ok":true,"data":{"detail":{"body":"The book is at the front desk through Sunday.","envelopeRecipient":"reader@demo.example","toAddresses":[{"name":"Primary Reader","email":"primary@demo.example"},{"name":"Observer","email":"observer@demo.example"}],"ccAddresses":[{"name":"Library Team","email":"team@demo.example"}],"attachments":[{"filename":"library-note.txt","size":815,"downloadUrl":"https://blocked.invalid/never-fetch"}]}}}"#.utf8))
         case "/api/workspace/messages/email:demo-inbound/detail":
             return try encode(["detail": [
                 "body": "The book is at the front desk through Sunday.",

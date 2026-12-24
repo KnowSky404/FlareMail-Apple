@@ -1109,7 +1109,8 @@ struct SelfHostedInboxView: View {
         if case .loading = route.reader.state { return .loading }
         guard case .ready = route.reader.state, let body = route.reader.body else { return .unavailable }
         return .ready(body: body, envelope: route.reader.envelopeRecipient,
-                      attachments: route.reader.attachments, omitted: route.reader.hasOmittedAttachments)
+                      attachments: route.reader.attachments, omitted: route.reader.hasOmittedAttachments,
+                      recipients: route.reader.recipientMetadata)
     }
 
     private func openReader(

@@ -1,6 +1,8 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Recipient summary" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收件人摘要" } } } },
+    "Some recipient details were omitted." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "部分收件人详情已省略。" } } } },
     "Applied search" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前搜索" } } } },
     "All fields" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部字段" } } } },
     "Search field" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索字段" } } } },

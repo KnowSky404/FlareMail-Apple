@@ -1460,6 +1460,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         returnToMail(app)
     }
 
+    @MainActor func testNativeRecipientMetadataKeepsToCcAndEnvelopeDistinct() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap(); address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap(); username.typeText("fixture")
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let cc = app.staticTexts["mail-reader-cc"]
+        XCTAssertTrue(cc.waitForExistence(timeout: 8))
+        XCTAssertEqual(cc.label, "Library Team <team@demo.example>")
+        XCTAssertEqual(app.staticTexts["mail-reader-recipient"].label, "Primary Reader <primary@demo.example>\nObserver <observer@demo.example>")
+        XCTAssertEqual(app.staticTexts["envelope-recipient"].label, "reader@demo.example")
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].exists)
+        returnToMail(app)
+        app.buttons["open-mailbox-drawer"].tap()
+        app.buttons["Archive"].tap()
+        let archived = app.buttons["Archived test message"]
+        XCTAssertTrue(archived.waitForExistence(timeout: 8))
+        archived.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
+        XCTAssertFalse(cc.exists)
+    }
+
     @MainActor func testNativeFieldSearchPreservesAppliedQueryUntilExplicitSubmit() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]

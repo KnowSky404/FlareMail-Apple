@@ -76,6 +76,9 @@ func actualWorkerLoopbackValidatesReadOnlyNativeLifecycle() async throws {
     await inbox.open(messageID: messageID, in: .inbox)
     #expect(reader.body == "Safe HTML fixture text fallback.")
     #expect(reader.envelopeRecipient == "e2e-admin@flaremail.test")
+    #expect(reader.recipientMetadata.to?.map(\.email) == ["e2e-admin@flaremail.test", "observer@flaremail.test"])
+    #expect(reader.recipientMetadata.cc?.map(\.email) == ["team@flaremail.test"])
+    #expect(!reader.recipientMetadata.hasOmitted)
     #expect(reader.attachments.map(\.filename) == ["logo.png"])
     #expect(reader.attachments.first?.byteCount == 68)
     await inbox.search("", in: .inbox)
@@ -84,7 +87,7 @@ func actualWorkerLoopbackValidatesReadOnlyNativeLifecycle() async throws {
     #expect(reader.page?.messages.first(where: { $0.id == messageID })?.read == false)
     await inbox.signOut()
     #expect(inbox.status == .disconnected)
-    #expect(inbox.reader == nil && inbox.inboxUnreadCount == nil && reader.page == nil && reader.body == nil && reader.attachments.isEmpty)
+    #expect(inbox.reader == nil && inbox.inboxUnreadCount == nil && reader.page == nil && reader.body == nil && reader.attachments.isEmpty && reader.recipientMetadata == .unavailable)
     let sessionRoute = "/api/workspace/session"
     let inboxRoute = "GET /api/workspace/mailbox"
     let metricsRoute = "GET /api/workspace/mailbox/metrics"
