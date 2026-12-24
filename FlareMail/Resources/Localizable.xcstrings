@@ -157,6 +157,7 @@
     "Message actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件操作" } } } },
     "Test actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "测试操作" } } } },
     "Mail" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件" } } } },
+    "Workspaces" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "工作区" } } } },
     "Drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿" } } } },
     "Settings" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } } } },
     "Enable mailbox changes in Settings to save plain-text drafts." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在设置中启用本次会话的邮箱修改权限后，可保存纯文本草稿。" } } } },

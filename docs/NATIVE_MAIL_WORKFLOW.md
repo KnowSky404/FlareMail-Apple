@@ -8,8 +8,8 @@ places folders and labels in a leading menu; the
 favors adaptable content panes and an optional way to show hidden navigation.
 We adopt a temporary on-demand drawer of the supported folders without
 adding a permanent pane or changing the existing contextual reader.
-Drafts is intentionally separate because it does not yet offer a server-backed
-draft list. Filters (Unread/Starred/Needs attention) are not pseudo-folders.
+A separate Workspaces group offers shortcuts to the existing Drafts and Settings tabs,
+not extra folder routes. Drafts does not yet offer a server-backed draft list. Filters (Unread/Starred/Needs attention) are not pseudo-folders.
 
 ## Inbox automatic read
 
@@ -57,3 +57,19 @@ different clients or devices.
 5. Keep compose/reply limited to existing explicit reviewed send authorization.
    Never test with live mail; use synthetic fixture or isolated fake delivery.
    No new outbound, external provider, production or public distribution scope.
+
+
+## Authoritative navigation badge contract (separate future batch)
+
+The pinned upstream [API](https://github.com/KnowSky404/FlareMail/blob/c655e89ef8be342c4e8fa49be99f45209bbc7076/docs/API.md#mailbox-counts-and-read-state)
+documents an authenticated read-only GET /api/workspace/mailbox/metrics
+with metrics and metricsScope.identityFilter; the route explicitly verifies
+Owner session and any identity filter. With no identity selected, only a
+response with explicit null identity scope is admissible. Inbox unreadCount
+counts non-archived, non-deleted received mail irrespective of current search
+or pagination. Drafts count belongs to the server-backed draft list, which
+the native app does not yet have. Do not display locally counted rows as totals;
+an unsupported, invalid or stale response must omit a badge rather than show zero.
+Reconcile a future count only on the exact current connection and GET scope;
+refresh on deliberate mailbox changes rather than infer server totals from one
+page. No new endpoint or count appears in this shortcut batch.
