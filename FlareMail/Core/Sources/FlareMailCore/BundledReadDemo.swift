@@ -103,7 +103,7 @@ enum BundledReadDemo {
                 }
                 guard let folder else { return .init(status: 400, data: Data()) }
                 return try page(folder, rows: candidates.filter { row in
-                    (query.isEmpty || row.subject.localizedCaseInsensitiveContains(query))
+                    fixtureSearchMatches(query, row: row)
                         && (filter == "all" || (filter == "starred" && row.starred) || (filter == "unread" && !row.read) || (filter == "attention" && row.needsAttention))
                 })
             }
@@ -139,6 +139,17 @@ enum BundledReadDemo {
             return try encode(["body": "Synthetic delivery failure example."])
         default:
             return .init(status: 404, data: Data())
+        }
+    }
+
+    // Exact fixture cases exercise native field-query construction without
+    // claiming to implement the real Web parser or search index.
+    private static func fixtureSearchMatches(_ query: String, row: Row) -> Bool {
+        switch query {
+        case #"subject:"Second test""#: return row.subject.localizedCaseInsensitiveContains("Second test")
+        case #"from:"Juniper Library""#: return row.fromName == "Juniper Library"
+        case #"to:"reader@demo.example""#: return row.toEmail == recipient
+        default: return query.isEmpty || row.subject.localizedCaseInsensitiveContains(query)
         }
     }
 

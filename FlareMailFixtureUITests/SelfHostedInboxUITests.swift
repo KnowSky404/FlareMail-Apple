@@ -1460,6 +1460,44 @@ final class SelfHostedInboxUITests: XCTestCase {
         returnToMail(app)
     }
 
+    @MainActor func testNativeFieldSearchPreservesAppliedQueryUntilExplicitSubmit() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap(); username.typeText("fixture")
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let picker = app.buttons["mail-search-field"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 8))
+        picker.tap()
+        app.buttons["Subject"].tap()
+        let field = app.textFields["Search this mailbox"]
+        field.tap(); field.typeText("Second test")
+        app.buttons["Search"].tap()
+        let second = app.buttons["Second test message"]
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertFalse(row.exists)
+        let applied = app.staticTexts["applied-mail-search"]
+        XCTAssertEqual(applied.label, #"subject:"Second test""#)
+        picker.tap()
+        app.buttons["From"].tap()
+        XCTAssertTrue(second.exists)
+        XCTAssertEqual(applied.label, #"subject:"Second test""#)
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(applied.exists)
+    }
+
     @MainActor func testNativeWorkspaceTabsAdaptAndPreserveScope() {
         exerciseNativeWorkspaceTabs(expectedPad: false)
     }
