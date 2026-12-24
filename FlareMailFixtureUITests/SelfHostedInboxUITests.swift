@@ -309,7 +309,22 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
         chooseMailOption(app, prefix: "Mailbox,", option: "Archive")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
-        XCTAssertFalse(menu.exists)
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        let move = app.alerts.buttons["Move to Inbox"]
+        XCTAssertTrue(move.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.alerts.buttons["Mark test message read"].exists)
+        XCTAssertFalse(app.alerts.buttons["Unstar test message"].exists)
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(row.exists)
+        menu.tap()
+        move.tap()
+        XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "Mailbox,", option: "Inbox")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        chooseMailOption(app, prefix: "Message filter,", option: "Starred")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
     }
 
     @MainActor func testChineseSyntheticTriageConfirmationAndScope() {
@@ -362,7 +377,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["没有邮件"].waitForExistence(timeout: 8))
         chooseMailOption(app, prefix: "邮箱", option: "归档")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
-        XCTAssertFalse(menu.exists, "Archived row must not expose Inbox-only actions")
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        let restore = app.alerts["将这封邮件移回收件箱？"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 8))
+        XCTAssertTrue(restore.buttons["移回收件箱"].exists)
+        XCTAssertFalse(restore.buttons["将测试邮件标为已读"].exists)
+        restore.buttons["取消"].tap()
+        XCTAssertTrue(row.exists)
     }
 
     @MainActor func testChineseOfflinePracticeFieldFeedbackIsNotASave() {

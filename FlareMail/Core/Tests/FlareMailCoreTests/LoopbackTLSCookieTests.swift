@@ -228,13 +228,37 @@ func actualWorkerExplicitStarUnstarArchiveUseOwnedInboxRows() async throws {
     await #expect(throws: ReadOnlyClient.TriageFailure.rejected) {
         try await client.triageExplicitly(.star, for: row)
     }
+    await #expect(throws: ReadOnlyClient.TriageFailure.unsupported) {
+        try await otherClient.triageExplicitly(.unarchive, for: archivedRow)
+    }
+    await #expect(throws: ReadOnlyClient.TriageFailure.unsupported) {
+        try await client.triageExplicitly(.unarchive, for: row)
+    }
+    let otherTarget = "email:e2e-deep-inbound-message"
+    let otherInbox = try await client.mailbox(.inbox, query: "subject:Deep")
+    let other = try #require(otherInbox.messages.first { $0.id == otherTarget })
+    try await client.triageExplicitly(.archive, for: other)
+    let beforeRestore = try await client.mailbox(.archive)
+    let beforeOther = try #require(beforeRestore.messages.first { $0.id == otherTarget })
+    try await client.triageExplicitly(.unarchive, for: archivedRow)
+    let afterRestore = try await client.mailbox(.archive)
+    let afterOther = try #require(afterRestore.messages.first { $0.id == otherTarget })
+    #expect(afterRestore.messages.map(\.id) == beforeRestore.messages.filter { $0.id != target }.map(\.id))
+    #expect(afterOther.read == beforeOther.read && afterOther.starred == beforeOther.starred)
+    let restored = try await client.mailbox(.inbox, query: subject)
+    let restoredRow = try #require(restored.messages.first { $0.id == target })
+    #expect(restoredRow.read == archivedRow.read && restoredRow.starred == archivedRow.starred)
+    await #expect(throws: ReadOnlyClient.TriageFailure.rejected) {
+        try await client.triageExplicitly(.unarchive, for: archivedRow)
+    }
     try await session.signOut()
     await #expect(throws: ReadOnlyClient.TriageFailure.denied) {
         try await client.triageExplicitly(.star, for: row)
     }
     let post = "POST /api/workspace/mailbox/mutate", get = "GET /api/workspace/mailbox"
     let expected = ["GET /api/workspace/session", "POST /api/workspace/session", "GET /api/workspace/session",
-                    get, post, get, post, get, get, post, get, get, post, "DELETE /api/workspace/session"]
+                    get, post, get, post, get, get, post, get, get, post,
+                    get, post, get, post, get, get, post, "DELETE /api/workspace/session"]
     for _ in 0..<20 where audit.snapshot().count < expected.count {
         try await Task.sleep(for: .milliseconds(10))
     }
