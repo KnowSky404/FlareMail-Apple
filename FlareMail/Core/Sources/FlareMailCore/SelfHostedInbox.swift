@@ -202,6 +202,66 @@ public final class SelfHostedInbox {
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
     public private(set) var mailboxEditsEnabled = false
+    public private(set) var automaticReadEnabled = true
+    private var ambiguousAutomaticReads = Set<String>()
+    private var automaticReadRefreshRequired: [String: UUID] = [:]
+    public func automaticReadNeedsRefresh(rowID: String) -> Bool {
+        guard let reader, let oldLoad = automaticReadRefreshRequired[rowID] else { return false }
+        return reader.latestMailboxLoadID == oldLoad
+    }
+    public func refreshAfterUnconfirmedRead(rowID: String) async {
+        guard !retired, fixtureTriageStatus != .pending, automaticReadNeedsRefresh(rowID: rowID),
+              let reader, folder == .inbox else { return }
+        let query = activeSearch
+        let currentFilter = filter
+        await reader.load(.inbox, query: query, filter: currentFilter)
+        guard !retired, self.reader === reader else { return }
+        if case .signedOut = reader.state { await signOut() }
+    }
+    public func hasUnconfirmedAutomaticRead(rowID: String) -> Bool {
+        ambiguousAutomaticReads.contains(rowID)
+    }
+    public func setAutomaticReadEnabled(_ enabled: Bool) {
+        automaticReadEnabled = enabled
+    }
+
+    /// Called only after the currently visible, fully loaded reader completes
+    /// its dwell. Share the existing explicit mutation serialization gate.
+    public func markVisibleInboundRead(
+        rowID: String, query: String, filter expectedFilter: ReadOnlyClient.MailboxFilter,
+        pageToken: UUID
+    ) async {
+        guard automaticReadEnabled, !Task.isCancelled, showsFixtureTriage,
+              fixtureTriageStatus != .pending, !ambiguousAutomaticReads.contains(rowID),
+              let reader, activeSearch == query, filter == expectedFilter,
+              reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,
+              reader.body != nil,
+              let page = reader.page, page.folder == .inbox,
+              let index = reader.selection, page.messages.indices.contains(index),
+              let row = page.messages.first(where: { $0.id == rowID && $0.source == .inbound && !$0.read }),
+              page.messages[index].id == rowID else { return }
+        let scope = fixtureTriageScope
+        fixtureTriageStatus = .pending
+        do {
+            try await reader.triageFixture(.read, row: row)
+            guard !retired, self.reader === reader, fixtureTriageScope == scope,
+                  showsFixtureTriage, activeSearch == query, filter == expectedFilter,
+                  reader.fixtureTriagePageToken == pageToken else {
+                if !retired { fixtureTriageStatus = .idle }
+                return
+            }
+            reader.applyConfirmedRead(rowID: rowID, pageToken: pageToken)
+            fixtureTriageStatus = .confirmed
+        } catch {
+            ambiguousAutomaticReads.insert(rowID)
+            automaticReadRefreshRequired[rowID] = reader.latestMailboxLoadID
+            if !retired {
+                if await !session.authenticated { await signOut(); return }
+                fixtureTriageStatus = fixtureTriageScope == scope ? .unconfirmed : .idle
+            }
+        }
+    }
+
     public func setMailboxEditsEnabled(_ enabled: Bool) {
         guard !retired, status == .ready, fixtureTriageStatus != .pending else { return }
         #if FLAREMAIL_INTERNAL_OUTBOUND
@@ -318,6 +378,9 @@ public final class SelfHostedInbox {
         _ action: ReadOnlyClient.TriageAction, rowID: String,
         query: String, filter expectedFilter: ReadOnlyClient.MailboxFilter, pageToken: UUID
     ) async {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard !automaticReadNeedsRefresh(rowID: rowID) else { return }
+        #endif
         guard showsFixtureTriage, fixtureTriageStatus != .pending, let reader,
               activeSearch == query, filter == expectedFilter,
               reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,

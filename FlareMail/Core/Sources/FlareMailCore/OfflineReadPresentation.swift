@@ -22,6 +22,7 @@ public final class OfflineReadPresentation {
     private var stoppedCursor: String?
 
     public private(set) var state: State = .idle
+    public private(set) var latestMailboxLoadID = UUID()
     public private(set) var page: ReadOnlyClient.Page?
     public private(set) var selection: Int?
     public private(set) var body: String?
@@ -56,6 +57,7 @@ public final class OfflineReadPresentation {
             if let beforeApply { await beforeApply() }
             guard accept(token) else { return }
             page = result
+            latestMailboxLoadID = UUID()
             state = .ready
         } catch {
             await finish(error, token: token)
@@ -100,6 +102,15 @@ public final class OfflineReadPresentation {
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
     public var fixtureTriagePageToken: UUID { request }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    /// Apply only the exact positively acknowledged row delta. Retain the
+    /// reader, stable selection index and all pagination metadata.
+    func applyConfirmedRead(rowID: String, pageToken: UUID) {
+        guard request == pageToken, !closed, case .ready = state else { return }
+        page?.applyConfirmedRead(rowID)
+    }
+    #endif
 
     func triageFixture(_ action: ReadOnlyClient.TriageAction, row: ReadOnlyClient.Summary) async throws {
         try await client.triageExplicitly(action, for: row)

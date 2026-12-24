@@ -41,7 +41,7 @@ public actor ReadOnlyClient {
         public let source: Source
         public let folder: Mailbox
         public let id, fromName, fromEmail, toEmail, subject, preview, sentAt: String
-        public let read: Bool
+        public fileprivate(set) var read: Bool
         public let starred: Bool?
 
         // A row can only be opened by the client that returned it.
@@ -59,6 +59,13 @@ public actor ReadOnlyClient {
         public fileprivate(set) var messages: [Summary]
         public let nextCursor: String?
         public let hasMore: Bool
+
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        mutating func applyConfirmedRead(_ id: String) {
+            guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+            messages[index].read = true
+        }
+        #endif
 
         func appending(_ next: Self) -> Self {
             var seen = Set(messages.map(\.id))

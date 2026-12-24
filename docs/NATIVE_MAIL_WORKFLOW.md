@@ -11,7 +11,26 @@ adding a permanent pane or changing the existing contextual reader.
 Drafts is intentionally separate because it does not yet offer a server-backed
 draft list. Filters (Unread/Starred/Needs attention) are not pseudo-folders.
 
-## Next acceptance gates (not implemented by the navigation batch)
+## Inbox automatic read
+
+In the internal feature profile, the Settings session write gate is still
+off initially. After enabling mailbox changes, automatic read defaults to
+on, and can be turned off for that connection. The app waits two seconds
+after the exact active Inbox reader body becomes available. Opening the
+drawer or closing the reader, leaving the active workspace or scene, or changing the
+selection/session before dispatch cancels the dwell; no Sent or Archive
+auto-writes are enabled. The existing single-row mutation and receipt check
+authorizes the delta; the active reader is not reloaded. An unread-filter row
+is hidden after its confirmed read while the open reader remains available.
+Manual mutation controls are disabled during an in-flight write and are
+enabled again on completion; explicit unread can then be selected after a confirmed read. If the read
+receipt is uncertain, the current row requires a successful mailbox refresh
+before any new explicit mutation; the UI warns that the prior request may
+still finish. This does not guarantee server ordering. The app never retries an unconfirmed automatic read during the same connection,
+including a reopen of that row. This is not server-wide ordering across
+different clients or devices.
+
+## Further acceptance gates
 
 1. Delayed automatic read, initially only a positively verified inbound Inbox
    detail with the existing server mutation opt-in, active scene and stable
