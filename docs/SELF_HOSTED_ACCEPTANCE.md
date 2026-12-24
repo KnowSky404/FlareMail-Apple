@@ -45,7 +45,7 @@ challenge to that certificate and inherits the same redirect rejection as
 the ordinary transport. It does not add certificates to Keychain, modify
 ATS, or open a public tunnel; the listener binds IPv4 loopback and closes
 at test completion. Unauthenticated probes, two separate cookie jars,
-POST session readback, inbox and body reads, two distinct logout
+POST session readback, inbox, owner-wide zero-count metrics and body reads, two distinct logout
 revocations, and nonfollowing of a redirect are checked without outputting
 cookie values. The fixture proves transport mechanics, not real Worker D1
 behavior, app installation, or integration with any hosted instance.
@@ -71,7 +71,7 @@ swift test --package-path FlareMail/Core -Xswiftc -DFLAREMAIL_LOOPBACK_TLS_TEST 
   --filter actualWorkerLoopbackValidatesReadOnlyNativeLifecycle
 ```
 
-This verifies normal fixture sign-in, authenticated list/search, inbound
+This verifies normal fixture sign-in, authenticated list/search and owner-wide unread count, inbound
 plain-text and envelope recipient, attachment metadata, unchanged unread
 state, and local clearing after logout. A read-only aggregate over the
 isolated D1 sessions confirms server-side revocation without retrieving

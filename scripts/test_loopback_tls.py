@@ -94,6 +94,13 @@ extendedKeyUsage = serverAuth
                                                          "authConfigured":True, "authMode":"local"}})
             if not active:
                 return self.reply(401, {})
+            if path == "/api/workspace/mailbox/metrics":
+                if self.command != "GET" or urlsplit(self.path).query:
+                    return self.reply(400, {})
+                outcomes["metrics"] += 1
+                return self.reply(200, {"ok": True, "data": {"metrics": {
+                    "inboxCount": 1, "unreadCount": 0, "draftsCount": 0},
+                    "metricsScope": {"identityFilter": None}}})
             if path == "/api/workspace/mailbox":
                 outcomes["mailbox"] += 1
                 return self.reply(200, {"ok":True, "data":{"page":{
@@ -124,7 +131,7 @@ extendedKeyUsage = serverAuth
         finally:
             server.shutdown()
             thread.join()
-    assert outcomes == Counter(fresh=3, signed_in=2, verified=2, mailbox=2, detail=2, revoked=2, redirect_offer=1), outcomes
+    assert outcomes == Counter(fresh=3, signed_in=2, verified=2, mailbox=2, metrics=2, detail=2, revoked=2, redirect_offer=1), outcomes
     assert not issued
     print("Loopback HTTPS: cookie readback, jar separation, no redirects, scoped logout, no retained tokens.")
 
