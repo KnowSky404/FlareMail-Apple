@@ -16,6 +16,10 @@ struct SelfHostedInboxView: View {
     @State private var remoteLogoutUnconfirmed = false
     @State private var signingOut = false
     @State private var searchDraft = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var folderDrawerOpen = false
+    @AccessibilityFocusState private var folderDrawerFocused: Bool
+    @AccessibilityFocusState private var folderMenuFocused: Bool
     @FocusState private var searchFocused: Bool
     #if FLAREMAIL_SELF_HOSTED_UI_TEST
     @State private var showPracticeDraft = false
@@ -130,6 +134,13 @@ struct SelfHostedInboxView: View {
         ZStack {
             if let model, let reader = model.reader {
                 workspace(model, reader: reader)
+                    .allowsHitTesting(!folderDrawerOpen)
+                    .accessibilityHidden(folderDrawerOpen)
+                if folderDrawerOpen {
+                    folderDrawer(model)
+                        .zIndex(1)
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                }
             } else {
                 setupWorkspace
             }
@@ -191,7 +202,7 @@ struct SelfHostedInboxView: View {
         }
         #endif
         .onChange(of: workspaceTab) { _, tab in
-            if tab != .mail { searchFocused = false }
+            if tab != .mail { searchFocused = false; folderDrawerOpen = false }
         }
         .onChange(of: readerRoute?.id) { _, id in
             if id == nil, readerRoute == nil { readerOpeningID = nil }
@@ -212,6 +223,7 @@ struct SelfHostedInboxView: View {
         .onChange(of: model?.reader != nil) { _, signedIn in
             if !signedIn {
                 workspaceTab = .mail
+                folderDrawerOpen = false
                 closeReader()
                 splitsMail = false
                 compactNavigationGeneration = UUID()
@@ -394,8 +406,18 @@ struct SelfHostedInboxView: View {
             .navigationDestination(item: compactReaderRoute) { route in
                 readerWorkspace(route)
             }
-            #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        searchFocused = false
+                        setFolderDrawer(true)
+                    } label: {
+                        Label("Mailbox", systemImage: "line.3.horizontal")
+                    }
+                    .accessibilityIdentifier("open-mailbox-drawer")
+                    .accessibilityFocused($folderMenuFocused)
+                }
+                #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if model.mailboxEditsEnabled {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
@@ -406,8 +428,8 @@ struct SelfHostedInboxView: View {
                         .disabled(editorPresentationBusy)
                     }
                 }
+                #endif
             }
-            #endif
         }
     }
 
@@ -641,11 +663,11 @@ struct SelfHostedInboxView: View {
             VStack(spacing: FlareMailDesign.Spacing.md) {
                 if horizontalSizeClass == .regular && !splitsMail && !dynamicTypeSize.isAccessibilitySize {
                     HStack(spacing: FlareMailDesign.Spacing.lg) {
-                        mailboxPicker(model)
+                        mailboxHeading(model)
                         filterPicker(model)
                     }
                 } else {
-                    mailboxPicker(model)
+                    mailboxHeading(model)
                     filterPicker(model)
                 }
                 if dynamicTypeSize.isAccessibilitySize {
@@ -759,24 +781,88 @@ struct SelfHostedInboxView: View {
         }
     }
 
-    @ViewBuilder
-    private func mailboxPicker(_ model: SelfHostedInbox) -> some View {
-        let picker = Picker("Mailbox", selection: Binding(
-            get: { model.folder }, set: { selection in
-                guard selection != model.folder else { return }
-                closeReader()
-                Task { await model.show(selection) }
-            }
-        )) {
-            Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
-            Text("Archive").tag(ReadOnlyClient.Mailbox.archive)
-            Text("Sent").tag(ReadOnlyClient.Mailbox.sent)
+    private func folderLabel(_ folder: ReadOnlyClient.Mailbox) -> LocalizedStringKey {
+        switch folder {
+        case .inbox: "Inbox"
+        case .archive: "Archive"
+        case .sent: "Sent"
         }
-        if splitsMail || dynamicTypeSize.isAccessibilitySize {
-            picker.pickerStyle(.menu)
-                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-        } else {
-            picker.pickerStyle(.segmented)
+    }
+
+    private func mailboxHeading(_ model: SelfHostedInbox) -> some View {
+        Text(folderLabel(model.folder))
+            .font(.headline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("active-mailbox")
+    }
+
+    private func setFolderDrawer(_ open: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            folderDrawerOpen = open
+        }
+        if !open { folderMenuFocused = true }
+    }
+
+    private func folderDrawer(_ model: SelfHostedInbox) -> some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.32)
+                    .ignoresSafeArea()
+                    .onTapGesture { setFolderDrawer(false) }
+                    .accessibilityHidden(true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
+                        HStack {
+                            Text("Mailbox").font(.title2.bold())
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button {
+                                setFolderDrawer(false)
+                            } label: {
+                                Label("Close", systemImage: "xmark")
+                                    .labelStyle(.iconOnly)
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .accessibilityIdentifier("close-mailbox-drawer")
+                            .accessibilityFocused($folderDrawerFocused)
+                        }
+                        ForEach([ReadOnlyClient.Mailbox.inbox, .archive, .sent], id: \.self) { folder in
+                            Button {
+                                guard self.model === model, model.reader != nil else {
+                                    setFolderDrawer(false)
+                                    return
+                                }
+                                setFolderDrawer(false)
+                                guard folder != model.folder else { return }
+                                closeReader()
+                                Task { await model.show(folder) }
+                            } label: {
+                                HStack {
+                                    Label(folderLabel(folder), systemImage: folder == .inbox ? "tray" :
+                                            folder == .archive ? "archivebox" : "paperplane")
+                                    Spacer(minLength: 8)
+                                    if folder == model.folder { Image(systemName: "checkmark") }
+                                }
+                                .foregroundStyle(FlareMailDesign.primaryText)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(folder == model.folder ? FlareMailDesign.selectedSurface : .clear,
+                                            in: RoundedRectangle(cornerRadius: 12))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(folder == model.folder ? .isSelected : [])
+                        }
+                    }
+                    .padding(FlareMailDesign.Spacing.lg)
+                }
+                .frame(width: min(proxy.size.width * 0.88, 360))
+                .frame(maxHeight: .infinity)
+                .background(FlareMailDesign.surface)
+                .accessibilityIdentifier("mailbox-drawer")
+                .onAppear { folderDrawerFocused = true }
+                .accessibilityAction(.escape) { setFolderDrawer(false) }
+            }
         }
     }
 
