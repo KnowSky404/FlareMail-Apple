@@ -7,6 +7,13 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
     public let id, subject, sentAt: String
     private let folder, source, deliveryStatus: String
 
+    static func collectionSnapshot(id: String, subject: String, sentAt: String,
+                                   folder: String, source: String, deliveryStatus: String?) -> Self? {
+        let snapshot = Self(id: id, subject: subject, sentAt: sentAt, folder: folder,
+                            source: source, deliveryStatus: deliveryStatus ?? "")
+        return snapshot.valid ? snapshot : nil
+    }
+
     private var valid: Bool {
         folder == "drafts" && source == "workspace" && deliveryStatus == "draft"
             && id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil

@@ -12,7 +12,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories | scoped detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories | scoped detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
@@ -108,13 +108,14 @@ silently change scope.
   folder=starred. Labels loads only the Owner catalog. A visible label selects
   folder=label with its exact ID. Never query by display name or infer labels.
 - S2. Verify the page and each row, including starred membership or the chosen
-  user label. Derive Archive from an Inbox row with archivedAt. Retain only
-  a typed row key, original folder, subject and time. No body, detail or write.
+  user label. Derive Archive from an Inbox row with archivedAt. Retain
+  the typed row key, original folder, subject, time and P2-R binding fields.
+  Never use a body supplied by the list or grant write access.
 - S3. Refresh and page in the same collection. Reject duplicate keys and cursor
   cycles. Back, dismissal and 401 retire pending reads. Preserve Mail state.
 - S4. Verify drawer, both collections and return using only synthetic fixtures.
-  This is summary browsing. Search within collections, label management,
-  detailed reading and bulk edits remain separate.
+  See P2-R for explicit text retrieval. Search within collections, label
+  management and bulk edits remain separate.
 - S5. Reuse the read-only sheet gate through dismissal. Reject pending
   draft/reply competition, release on retirement even before mounting, and
   verify zero automatic read attempts during an obscured split reader.
@@ -175,3 +176,27 @@ domain/mail/categories.ts as organizational hints only.
   and every filtered row. Bind refresh and continuation to the selection.
 - Back to counts clears category. Never send category on other folders.
   Check pagination, stale results, mixed pages and the synthetic UI reset.
+
+## P2-R · Plain text from Starred and Labels
+
+Web c655e89. The Owner-scoped messages/[id]/detail handler accepts inbound
+IDs only. Its response echoes the stored date, envelope recipient,
+recipientAddressId and RFC Message-ID, not the database ID. Starred and
+label pages map these same values in workspace/shared.ts. Membership and
+folder are snapshots at list time. The detail endpoint checks ownership,
+not continuing membership. Drafts/[id]?active=1 checks active ownership
+and returns a typed message. Do not use the generic body route because it
+can resolve a same-ID draft when a workspace message is absent.
+
+- R1. Only an explicit action on a current, eligible row loads text. Require
+  a safe inbound path ID, bounded nonempty RFC Message-ID and envelope,
+  exact date and matching detail metadata. Keep the small binding fields in
+  memory only. For a draft require exact active ID, type, subject and time.
+- R2. Display the list subject and folder with verified literal text. No
+  HTML, links, attachment requests, Bcc, editing, sending or read mutation.
+  Unsupported sources stay summaries. Preserve label, rows and continuation.
+- R3. Back, refresh, dismissal or session retirement invalidate in-flight
+  detail. Reject stale taps, mismatched responses and oversized text.
+  A 401 retires the session. No fallback or hidden retry.
+- R4. Synthetic tests cover both routes, colliding Sent/draft IDs, stale
+  selection, late responses, rejection, and returning to a split reader.

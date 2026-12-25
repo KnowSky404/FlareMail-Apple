@@ -27,6 +27,24 @@ private actor CollectionFixture {
         let route = url.path + (url.query.map { "?" + $0 } ?? "")
         let payload: String
         switch route {
+        case "/api/workspace/messages/email:1/detail":
+            #expect(url.absoluteString == "https://collections.synthetic.example/api/workspace/messages/email%3A1/detail")
+            paths.append(route)
+            if mode == "lateDetail" { await withCheckedContinuation { release = $0 } }
+            if mode == "expiredDetail" { return .init(status: 401, body: Data()) }
+            payload = """
+            {"detail":{"body":"<b>Train ticket</b>","messageId":"<train@example.invalid>",
+             "date":"2026-03-02T00:00:00.000Z","envelopeRecipient":"team@example.invalid",
+             "recipientAddressId":"address-1","html":"ignored","bcc":"hidden"}}
+            """.replacingOccurrences(of: mode == "wrongID" ? "<train" : mode == "wrongDate" ? "2026-03-02" :
+                mode == "wrongEnvelope" ? "team@" : mode == "wrongAddress" ? "address-1" : "absent",
+                with: "mismatch")
+        case "/api/workspace/drafts/shared?active=1":
+            paths.append(route)
+            payload = """
+            {"message":{"id":"shared","source":"workspace","folder":"drafts","deliveryStatus":"draft",
+             "subject":"Hotel","sentAt":"2026-02-28T00:00:00.000Z","body":"<i>Room</i>","bcc":"hidden"}}
+            """.replacingOccurrences(of: "Hotel", with: mode == "changedDraft" ? "Changed" : "Hotel")
         case "/api/workspace/labels":
             payload = mode == "badCatalog" ? "{\"labels\":[\(label),\(label)]}" : "{\"labels\":[\(label)]}"
         case "/api/workspace/mailbox?folder=starred&limit=20",
@@ -41,7 +59,7 @@ private actor CollectionFixture {
             let more = (!byLabel || mode == "labelPages") && (!next || mode == "cycle") && mode != "empty"
             let scope = byLabel ? "label" : "starred"
             let selected = byLabel ? #""label-1""# : "null"
-            let inbound = #"{"source":"inbound","id":"email:1","folder":"inbox","archivedAt":"2026-03-03T00:00:00.000Z","starred":true,"subject":"Train","sentAt":"2026-03-02T00:00:00.000Z","body":"hidden"}"#
+            let inbound = #"{"source":"inbound","id":"email:1","messageId":"<train@example.invalid>","envelopeRecipient":"team@example.invalid","recipientAddressId":"address-1","folder":"inbox","archivedAt":"2026-03-03T00:00:00.000Z","starred":true,"subject":"Train","sentAt":"2026-03-02T00:00:00.000Z","body":"hidden"}"#
             let sent = #"{"source":"workspace","id":"shared","folder":"sent","archivedAt":null,"starred":true,"subject":"Boat","sentAt":"2026-03-01T00:00:00.000Z"}"#
             let draft = #"{"source":"workspace","id":"shared","folder":"drafts","deliveryStatus":"draft","starred":true,"subject":"Hotel","sentAt":"2026-02-28T00:00:00.000Z"}"#
             var rows = next && mode != "duplicate" ? draft : inbound + "," + sent
@@ -159,5 +177,63 @@ private actor CollectionFixture {
     await task.value
     #expect(model.collection.selected == nil && model.collection.rows.isEmpty)
     #expect(model.collection.labels.map(\.name) == ["Travel"])
+}
+@Test @MainActor func collectionReaderBindsSourceAndPreservesList() async throws {
+    let (model, fixture) = try await collections()
+    await model.browseCollection(.starred)
+    let first = try #require(model.collection.rows.first)
+    let sent = try #require(model.collection.rows.last)
+    #expect(!sent.canReadText && first.canReadText)
+    await model.openCollectionText(sent)
+    #expect(await fixture.paths.count == 1)
+    await model.openCollectionText(first)
+    #expect(model.collection.reading?.text == "<b>Train ticket</b>")
+    #expect(model.collection.hasMore && model.collection.rows.count == 2)
+    model.closeCollectionText()
+    await model.moreInCollection()
+    let draft = try #require(model.collection.rows.last)
+    #expect(draft.canReadText && draft.id != sent.id)
+    await model.openCollectionText(draft)
+    #expect(model.collection.reading?.text == "<i>Room</i>")
+    model.closeCollectionText()
+    await model.refreshCollection()
+    await model.openCollectionText(first)
+    #expect(model.collection.reading == nil)
+    #expect(await fixture.paths.count == 5)
+    #expect(!model.mailboxEditsEnabled)
+}
+
+@Test @MainActor func unverifiedCollectionTextIsNeverDisplayed() async throws {
+    for mode in ["wrongID", "wrongDate", "wrongEnvelope", "wrongAddress", "changedDraft", "expiredDetail"] {
+        let (model, fixture) = try await collections(mode)
+        await model.browseCollection(.starred)
+        if mode == "changedDraft" { await model.moreInCollection() }
+        let row = try #require(mode == "changedDraft" ? model.collection.rows.last : model.collection.rows.first)
+        await model.openCollectionText(row)
+        #expect(model.collection.reading?.text == nil)
+        if mode == "expiredDetail" {
+            #expect(model.reader == nil && model.collection.rows.isEmpty)
+        } else {
+            #expect(model.collection.reading?.failed == true)
+            #expect(await fixture.paths.count == (mode == "changedDraft" ? 3 : 2))
+        }
+    }
+}
+
+@Test @MainActor func lateCollectionReaderDoesNotReviveAfterBack() async throws {
+    let (model, fixture) = try await collections("lateDetail")
+    await model.browseCollection(.starred)
+    let row = try #require(model.collection.rows.first)
+    let task = Task { await model.openCollectionText(row) }
+    for _ in 0..<1000 {
+        if await fixture.waiting { break }
+        await Task.yield()
+    }
+    try #require(await fixture.waiting)
+    model.closeCollectionText()
+    await model.browseCollection(.labels)
+    await fixture.resume()
+    await task.value
+    #expect(model.collection.reading == nil && model.collection.labels.count == 1)
 }
 #endif
