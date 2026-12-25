@@ -307,6 +307,46 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Load more messages"].exists)
     }
 
+    @MainActor func testDraftSearchBySubjectAndStarKeepsReadOnlyScope() {
+        let app = launchReadOnlyFixture()
+        selectWorkspaceTab(app, "Drafts")
+        let browse = app.buttons["View server drafts"]
+        guard revealFormElement(app, browse) else { return }
+        browse.tap()
+        let search = app.buttons["draft-search"]
+        let row = app.buttons["server-draft-row"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        search.tap()
+        let star = app.switches["draft-search-starred"].firstMatch
+        XCTAssertTrue(star.waitForExistence(timeout: 8))
+        star.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        let subject = app.textFields["search-criterion-subject"]
+        XCTAssertTrue(subject.isHittable)
+        subject.tap()
+        subject.typeText("Library")
+        app.buttons["draft-search-apply"].tap()
+        let applied = app.staticTexts["draft-applied-query"]
+        XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        XCTAssertEqual(applied.label, #"subject:"Library""#)
+        XCTAssertTrue(app.staticTexts["draft-applied-star"].exists)
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let text = app.staticTexts["<b>Reserve the book</b>"]
+        XCTAssertTrue(text.waitForExistence(timeout: 8))
+        app.buttons["Back to drafts"].tap()
+        XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        search.tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        app.buttons["draft-search-clear"].tap()
+        XCTAssertTrue(applied.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["draft-applied-star"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["New plain-text draft"].exists)
+    }
+
     @MainActor func testExplicitActiveDraftReaderWithoutEdits() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]

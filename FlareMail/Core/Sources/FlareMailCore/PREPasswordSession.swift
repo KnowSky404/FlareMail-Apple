@@ -996,7 +996,7 @@ class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
     enum DraftRead: Sendable {
-        case list(cursor: String?)
+        case list(cursor: String?, search: ActiveDraft.Search)
         case active(id: String)
     }
 
@@ -1005,13 +1005,21 @@ extension PREPasswordSession {
         guard authenticated, !closed else { throw Failure.denied }
         let url: URL
         switch operation {
-        case .list(let cursor):
+        case .list(let cursor, let search):
             var items = [URLQueryItem(name: "folder", value: "drafts"), URLQueryItem(name: "limit", value: "20")]
+            if !search.query.isEmpty { items.append(.init(name: "q", value: search.query)) }
+            if search.starredOnly { items.append(.init(name: "filter", value: search.filter)) }
             if let cursor {
                 guard cursor.wholeMatch(of: #/[a-zA-Z0-9_-]{1,2048}/#) != nil else { throw Failure.invalidResponse }
                 items.append(.init(name: "cursor", value: cursor))
             }
-            url = serviceOrigin.url.appending(path: "/api/workspace/mailbox").appending(queryItems: items)
+            var parts = URLComponents(url: serviceOrigin.url.appending(path: "/api/workspace/mailbox"),
+                                      resolvingAgainstBaseURL: false)
+            parts?.queryItems = items
+            guard let encoded = parts?.percentEncodedQuery else { throw Failure.invalidResponse }
+            parts?.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+            guard let scoped = parts?.url else { throw Failure.invalidResponse }
+            url = scoped
         case .active(let id):
             guard id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil else { throw Failure.invalidResponse }
             url = serviceOrigin.url.appending(path: "/api/workspace/drafts/" + id)
