@@ -132,11 +132,20 @@ private actor HostFixture {
     await #expect(throws: ReadOnlyClient.Failure.authorizationDenied) {
         try await session.authorizedRead(URL(string: "https://sent.synthetic.example/api/workspace/messages/demo-sent/body")!)
     }
+    #if FLAREMAIL_SELF_HOSTED && !DEBUG
+    // Even an explicit fixture opt-in cannot grant a shipping session a body read.
+    #expect(!model.canOpenCurrentFolder)
+    let before = await fixture.methods.count
+    await model.open(messageID: "demo-sent", in: .sent)
+    #expect(await fixture.methods.count == before)
+    #expect(reader.body == nil)
+    #else
     await #expect(throws: ReadOnlyClient.Failure.authorizationDenied) {
         try await session.authorizedSentRead(URL(string: "https://other.synthetic.example/api/workspace/messages/demo-sent/body")!)
     }
     await model.open(messageID: "demo-sent", in: .sent)
     #expect(reader.body == "Thanks. I’ll stop by before Sunday.")
+    #endif
     await model.show(.archive)
     #expect(reader.body == nil)
 }
