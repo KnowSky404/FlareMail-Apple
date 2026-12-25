@@ -12,7 +12,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance | mailbox and mailbox/metrics identity domain/address scope, all counts, category and cross-folder starred/label views. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries | mailbox and mailbox/metrics identity domain/address scope, all counts, category and search within collections. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
@@ -93,3 +93,28 @@ the continuation to Owner and trash scope. Never reuse it across sessions.
   split view, opening the drawer and browsing Trash must dispatch zero
   mailbox mutations even after the read delay. Start a fresh two-second
   dwell only after dismissal. A subsequent manual unread must still win.
+
+## P1-S v1 · C2 / R2 · cross-folder Starred and Labels
+
+One native writer, independent source and privacy review. Internal feature
+profile only. At Web c655e89, GET /api/workspace/labels requires the Owner's
+D1 mailbox session. db/labels.listMailLabels returns id and name. The mailbox
+handler checks selected label ownership and loadCrossFolderMailboxPage merges
+active Inbox, Archive, Sent and draft rows. db/labels.attachMailLabels adds
+userLabels. A deleted label, mismatched response or stale page must never
+silently change scope.
+
+- S1. Opening the drawer loads neither collection. All starred requests only
+  folder=starred. Labels loads only the Owner catalog. A visible label selects
+  folder=label with its exact ID. Never query by display name or infer labels.
+- S2. Verify the page and each row, including starred membership or the chosen
+  user label. Derive Archive from an Inbox row with archivedAt. Retain only
+  a typed row key, original folder, subject and time. No body, detail or write.
+- S3. Refresh and page in the same collection. Reject duplicate keys and cursor
+  cycles. Back, dismissal and 401 retire pending reads. Preserve Mail state.
+- S4. Verify drawer, both collections and return using only synthetic fixtures.
+  This is summary browsing. Search within collections, label management,
+  detailed reading and bulk edits remain separate.
+- S5. Reuse the read-only sheet gate through dismissal. Reject pending
+  draft/reply competition, release on retirement even before mounting, and
+  verify zero automatic read attempts during an obscured split reader.

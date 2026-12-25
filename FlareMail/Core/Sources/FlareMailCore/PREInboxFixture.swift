@@ -256,6 +256,42 @@ extension SelfHostedInbox {
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if request.httpMethod == "GET" {
+                let label = #"{"id":"label-1","name":"Travel"}"#
+                if url.path == "/api/workspace/labels", url.query == nil {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"labels":[\(label)]}}
+                    """.utf8))
+                }
+                if url.path == "/api/workspace/mailbox", let query = url.query,
+                   ["folder=starred&limit=20", "folder=starred&limit=20&cursor=part_2",
+                    "folder=label&limit=20&label=label-1"].contains(query) {
+                    let labeled = query.hasPrefix("folder=label")
+                    let more = query == "folder=starred&limit=20"
+                    let message: String
+                    if labeled {
+                        message = """
+                        {"id":"draft-1","folder":"drafts","source":"workspace","deliveryStatus":"draft",
+                        "starred":false,"userLabels":[\(label)],"subject":"Arrival time","body":"Hidden synthetic content",
+                        "sentAt":"2026-03-01T00:00:00.000Z"}
+                        """
+                    } else if more {
+                        message = """
+                        {"id":"email:1","folder":"inbox","source":"inbound","starred":true,
+                        "subject":"Museum tickets","archivedAt":"2026-03-04T00:00:00.000Z",
+                        "body":"Hidden synthetic content","sentAt":"2026-03-03T00:00:00.000Z"}
+                        """
+                    } else {
+                        message = """
+                        {"id":"sent-2","folder":"sent","source":"workspace","starred":true,
+                        "subject":"Ferry receipt","sentAt":"2026-03-02T00:00:00.000Z"}
+                        """
+                    }
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"page":{"folder":"\(labeled ? "label" : "starred")","query":"","filter":"all",
+                    "labelId":\(labeled ? #""label-1""# : "null"),"identityFilter":null,"deliveryStatus":null,
+                    "limit":20,"messages":[\(message)],"hasMore":\(more),"nextCursor":\(more ? #""part_2""# : "null")}}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/trash", url.query == "limit=20" {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"items":[{"id":"email:11","kind":"inbound","originalFolder":"archive",

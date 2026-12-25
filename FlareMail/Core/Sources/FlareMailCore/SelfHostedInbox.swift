@@ -383,6 +383,64 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
     }
 
+    public private(set) var collection = MailCollection()
+
+    public func clearCollection() { collection = MailCollection() }
+
+    public func browseCollection(_ section: MailCollection.Section) async {
+        guard !retired, status == .ready, !Task.isCancelled else { return }
+        clearCollection()
+        collection.section = section
+        await fetchCollection()
+    }
+
+    public func chooseLabel(_ id: String) async {
+        guard !retired, status == .ready, !Task.isCancelled, collection.section == .labels,
+              !collection.loading, collection.selected == nil,
+              let label = collection.labels.first(where: { $0.id == id }) else { return }
+        collection.selected = label
+        await fetchCollection()
+    }
+
+    public func backToLabels() {
+        guard collection.section == .labels else { return }
+        let catalog = collection.labels
+        clearCollection()
+        collection.section = .labels
+        collection.labels = catalog
+    }
+
+    public func refreshCollection() async {
+        guard let section = collection.section, !collection.loading, !Task.isCancelled else { return }
+        if let label = collection.selected {
+            backToLabels()
+            await chooseLabel(label.id)
+        } else { await browseCollection(section) }
+    }
+
+    public func moreInCollection() async {
+        guard collection.hasMore else { return }
+        await fetchCollection()
+    }
+
+    private func fetchCollection() async {
+        guard !retired, status == .ready, !Task.isCancelled, !collection.loading,
+              let section = collection.section else { return }
+        let stamp = collection.stamp
+        collection.loading = true
+        collection.failed = false
+        defer { if collection.stamp == stamp { collection.loading = false } }
+        do {
+            let data = try await session.readCollection(section, label: collection.selected, cursor: collection.cursor)
+            guard !retired, stamp == collection.stamp, !Task.isCancelled else { return }
+            try collection.receive(data)
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, stamp == collection.stamp, !Task.isCancelled else { return }
+            collection.failed = true
+        }
+    }
+
     public private(set) var trashRows: [TrashSummary] = []
     public private(set) var trashLoading = false
     public private(set) var trashFailure = false
@@ -645,6 +703,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearCollection()
         clearTrash()
         clearServerDrafts()
         mailboxEditsEnabled = false

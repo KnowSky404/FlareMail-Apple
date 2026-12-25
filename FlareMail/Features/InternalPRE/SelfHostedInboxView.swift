@@ -49,9 +49,13 @@ struct SelfHostedInboxView: View {
         let id: UUID
     }
     @State private var draftEditor: DraftEditorRoute?
-    @State private var browsingTrash = false
+    private enum DrawerBrowser: String, Identifiable {
+        case trash, starred, labels
+        var id: String { rawValue }
+    }
+    @State private var drawerBrowser: DrawerBrowser?
     // The sheet binding may clear before the dismissal animation finishes.
-    @State private var trashPresentationActive = false
+    @State private var browserPresentationActive = false
     @State private var browsingDrafts = false
     @State private var openingDraft = false
     @State private var draftStartUnavailable = false
@@ -160,9 +164,13 @@ struct SelfHostedInboxView: View {
             }
         }
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        .sheet(isPresented: $browsingTrash, onDismiss: { trashPresentationActive = false }) {
+        .sheet(item: $drawerBrowser, onDismiss: { browserPresentationActive = false }) { browser in
             if let model, model.status == .ready {
-                OwnerTrashBrowser(model: model)
+                switch browser {
+                case .trash: OwnerTrashBrowser(model: model)
+                case .starred: MailCollectionBrowser(model: model, section: .starred)
+                case .labels: MailCollectionBrowser(model: model, section: .labels)
+                }
             }
         }
         .sheet(item: $draftEditor) { editor in
@@ -298,7 +306,9 @@ struct SelfHostedInboxView: View {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 // Do not dismiss a retired draft or outbound editor. Their
                 // explicit recovery/close decisions still belong to the owner.
-                browsingTrash = false
+                drawerBrowser = nil
+                // Retirement can precede sheet mounting, with no onDismiss.
+                browserPresentationActive = false
                 draftStartUnavailable = false
                 #if FLAREMAIL_INTERNAL_OUTBOUND
                 replyFailure = nil
@@ -902,6 +912,26 @@ struct SelfHostedInboxView: View {
             .accessibilityIdentifier("active-mailbox")
     }
 
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private func drawerBrowserButton(_ browser: DrawerBrowser, title: LocalizedStringKey, icon: String) -> some View {
+        Button {
+            guard !editorPresentationBusy, model?.status == .ready else { return }
+            browserPresentationActive = true
+            drawerBrowser = browser
+            setFolderDrawer(false)
+        } label: {
+            Label(title, systemImage: icon)
+                .foregroundStyle(FlareMailDesign.primaryText)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("drawer-\(browser.rawValue)")
+        .disabled(editorPresentationBusy)
+    }
+    #endif
+
     private func setFolderDrawer(_ open: Bool) {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
             folderDrawerOpen = open
@@ -967,21 +997,9 @@ struct SelfHostedInboxView: View {
                             .accessibilityValue(mailboxUnreadAccessibilityValue(folder: folder, model: model))
                         }
                         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                        Button {
-                            guard !editorPresentationBusy else { return }
-                            trashPresentationActive = true
-                            browsingTrash = true
-                            setFolderDrawer(false)
-                        } label: {
-                            Label("View Trash", systemImage: "trash")
-                                .foregroundStyle(FlareMailDesign.primaryText)
-                                .padding(.horizontal, 12)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("drawer-trash")
-                        .disabled(editorPresentationBusy)
+                        drawerBrowserButton(.trash, title: "View Trash", icon: "trash")
+                        drawerBrowserButton(.starred, title: "All starred", icon: "star")
+                        drawerBrowserButton(.labels, title: "Labels", icon: "tag")
                         #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -1331,7 +1349,7 @@ struct SelfHostedInboxView: View {
     // One root-owned editor route or asynchronous preparation at a time,
     // even after the user switches tabs while preparing a draft or reply.
     private var editorPresentationBusy: Bool {
-        if browsingTrash || trashPresentationActive { return true }
+        if drawerBrowser != nil || browserPresentationActive { return true }
         let draftBusy = signingOut || openingDraft || draftEditor != nil
         #if FLAREMAIL_INTERNAL_OUTBOUND
         return draftBusy || preparingReply || outboundEditor != nil
@@ -2281,6 +2299,108 @@ private struct ServerDraftBrowser: View {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct MailCollectionBrowser: View {
+    let model: SelfHostedInbox
+    let section: MailCollection.Section
+    @Environment(\.dismiss) private var dismiss
+    @State private var request: Task<Void, Never>?
+    @State private var started = false
+
+    var body: some View {
+        let page = model.collection
+        let catalog = section == .labels && page.selected == nil
+        NavigationStack {
+            List {
+                if catalog {
+                    ForEach(page.labels) { label in
+                        Button {
+                            request = Task { await model.chooseLabel(label.id) }
+                        } label: {
+                            HStack {
+                                Text(verbatim: label.name)
+                                Spacer()
+                                Image(systemName: "chevron.right").accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(page.loading)
+                    }
+                } else {
+                    if let label = page.selected {
+                        Button("Back to labels") {
+                            request?.cancel()
+                            model.backToLabels()
+                        }
+                        Text(verbatim: label.name).font(.headline).accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(page.rows) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if row.subject.isEmpty {
+                                Text("No subject").font(.headline)
+                            } else {
+                                Text(verbatim: row.subject).font(.headline)
+                            }
+                            Text(folderLabel(row.folder)).font(.subheadline)
+                            Text(row.date, format: .dateTime.year().month().day().hour().minute())
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if page.loading {
+                    ProgressView()
+                } else if page.failed {
+                    Text("Could not load this list. Refresh to try again.")
+                } else if started && catalog && page.labels.isEmpty {
+                    Text("No labels yet.")
+                } else if started && !catalog && page.rows.isEmpty {
+                    Text("No messages")
+                } else if page.hasMore {
+                    Button("Load more messages") {
+                        request = Task { await model.moreInCollection() }
+                    }
+                }
+            }
+            .navigationTitle(section == .starred ? Text("All starred") : Text("Labels"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                    #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG
+                    .accessibilityValue(Text(verbatim: FixtureReadAudit.shared.summary))
+                    #endif
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        request = Task { await model.refreshCollection() }
+                    } label: {
+                        Label("Refresh collection", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(page.loading)
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            await model.browseCollection(section)
+        }
+        .onDisappear {
+            request?.cancel()
+            model.clearCollection()
+        }
+    }
+
+    private func folderLabel(_ folder: MailCollection.Row.Folder) -> LocalizedStringKey {
+        switch folder {
+        case .inbox: "Inbox"
+        case .archive: "Archive"
+        case .sent: "Sent"
+        case .drafts: "Drafts"
+        }
+    }
+}
+
 private struct OwnerTrashBrowser: View {
     let model: SelfHostedInbox
     @Environment(\.dismiss) private var dismiss

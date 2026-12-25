@@ -983,3 +983,33 @@ extension PREPasswordSession {
     }
 }
 #endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension PREPasswordSession {
+    func readCollection(_ section: MailCollection.Section, label: MailCollection.Label?, cursor: String?) async throws -> Data {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let url: URL
+        if section == .labels && label == nil {
+            guard cursor == nil else { throw Failure.invalidResponse }
+            url = serviceOrigin.url.appending(path: "/api/workspace/labels")
+        } else {
+            var items = [URLQueryItem(name: "folder", value: section == .starred ? "starred" : "label"),
+                         URLQueryItem(name: "limit", value: "20")]
+            if let label {
+                guard section == .labels, label.valid else { throw Failure.invalidResponse }
+                items.append(.init(name: "label", value: label.id))
+            }
+            if let cursor {
+                guard cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil else { throw Failure.invalidResponse }
+                items.append(.init(name: "cursor", value: cursor))
+            }
+            url = serviceOrigin.url.appending(path: "/api/workspace/mailbox").appending(queryItems: items)
+        }
+        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard reply.status == 200, reply.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        return reply.data
+    }
+}
+#endif
