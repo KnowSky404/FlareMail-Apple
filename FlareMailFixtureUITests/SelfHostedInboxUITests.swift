@@ -14,6 +14,41 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
+    @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://draft-expiry.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let trash = app.buttons["drawer-trash"]
+        XCTAssertTrue(trash.waitForExistence(timeout: 8))
+        XCTAssertTrue(trash.isHittable)
+        XCTAssertFalse(app.staticTexts["Library return"].exists)
+        trash.tap()
+        let item = app.staticTexts["Library return"]
+        XCTAssertTrue(item.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Archive"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+        XCTAssertFalse(app.buttons["Delete"].exists || app.buttons["Restore"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(item.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Load more messages"].exists)
+    }
+
     @MainActor func testExplicitActiveDraftReaderWithoutEdits() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -51,9 +86,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["New plain-text draft"].exists)
     }
 
-    @MainActor func testDelayedReadKeepsOpenedBodyAndManualUnreadWins() {
+    @MainActor private func launchEditableFixture(audit: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        if audit { app.launchArguments.append("--fixture-read-audit") }
         app.launch()
         let address = app.textFields["HTTPS service address"]
         XCTAssertTrue(address.waitForExistence(timeout: 8))
@@ -69,8 +105,64 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         selectWorkspaceTab(app, "Settings")
         let allow = app.switches["Allow mailbox changes for this session"]
-        guard revealFormElement(app, allow) else { return }
+        _ = try XCTUnwrap(revealFormElement(app, allow) ? allow : nil)
         allow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        return app
+    }
+
+    @MainActor func testTrashSuspendsSplitReaderDwell() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
+        let previous = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = previous }
+        func waitPastDwell() {
+            let dwell = expectation(description: "Past two-second read delay")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { dwell.fulfill() }
+            wait(for: [dwell], timeout: 8)
+        }
+        let app = try launchEditableFixture(audit: true)
+        let probe = app.staticTexts["fixture-read-audit"]
+        let drawer = app.buttons["open-mailbox-drawer"]
+        selectWorkspaceTab(app, "Mail")
+        app.buttons["Load more messages"].tap()
+        let row = app.buttons["Second test message"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        row.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        drawer.tap()
+        let trash = app.buttons["drawer-trash"]
+        XCTAssertTrue(trash.waitForExistence(timeout: 8))
+        waitPastDwell()
+        trash.tap()
+        XCTAssertTrue(app.staticTexts["Library return"].waitForExistence(timeout: 8))
+        waitPastDwell()
+        let done = app.buttons["Done"]
+        XCTAssertEqual(done.value as? String, "0")
+        let closing = ProcessInfo.processInfo.systemUptime
+        done.tap()
+        XCTAssertEqual(probe.label, "0")
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        waitPastDwell()
+        let audit = probe.label.split(separator: "|")
+        XCTAssertEqual(audit.first, "1")
+        let first = try XCTUnwrap(audit.last.flatMap { Double($0) })
+        XCTAssertGreaterThanOrEqual(first - closing, 2)
+        XCTAssertTrue(body.exists)
+        app.navigationBars["Message"].buttons["triage-menu-email:demo-inbound-second"].tap()
+        let unread = app.alerts.buttons["Mark as unread"]
+        XCTAssertTrue(unread.waitForExistence(timeout: 8))
+        unread.tap()
+        app.buttons["Load more messages"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        waitPastDwell()
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        XCTAssertEqual(probe.label, "2|\(first)")
+    }
+
+    @MainActor func testDelayedReadKeepsOpenedBodyAndManualUnreadWins() throws {
+        let app = try launchEditableFixture()
         let automatic = app.switches["Automatically mark opened messages as read"]
         guard revealFormElement(app, automatic) else { return }
         automatic.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()

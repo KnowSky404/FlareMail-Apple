@@ -16,7 +16,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
-| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, dwell/explicit read, star and archive/restore | Full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
+| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, dwell/explicit read, star and archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
 | P3 writing | Limited plain-text compose and reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, To/Cc/Bcc, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | Metadata only, no external loads | messages/:id/html sandbox with no script/network/navigation, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
@@ -70,3 +70,26 @@ Core tests exercise pagination, expiry, late completion, oversize and scope
 rejections. A disposable iPhone Air simulator on iOS 27.2 ran the read-only
 browser and existing 401 editor recovery tests. Worker/D1, Access, physical
 hardware and production acceptance are pending. No change to release authority.
+
+## P2-T v1 · C2 / R2 · read-only Trash
+
+A single writer owns Core, drawer, localization, synthetic tests and docs.
+Keep Trash independent of Mail selection, draft state and mutation authority.
+At the pinned Web revision, routes/api/workspace/trash GET requires a
+D1 mailbox session. server/workspace/trash.listWorkspaceTrash merges
+Owner-scoped deleted workspace, inbound and draft rows. list-cursor binds
+the continuation to Owner and trash scope. Never reuse it across sessions.
+
+- T1. Internal feature only. Opening the drawer makes no Trash request.
+  Tap Trash to open a separate read-only list. Show subject, deletion date
+  and original folder. Preserve the existing Mail scope on dismissal.
+- T2. GET only with a fixed limit and optional server cursor. Preserve row
+  kind in identity, validate nested ID, folder, source and deletion time.
+  Reject duplicate rows, inconsistent paging and cycles. Refresh replaces.
+- T3. Ignore unsolicited bodies, recipients, links, attachments and metrics.
+  No detail request, restore, empty, delete or hidden retry. Retire on 401,
+  clear on dismissal and ignore delayed results. Verify with synthetic data.
+- T4. Block entry during draft or reply presentation. With edits enabled in
+  split view, opening the drawer and browsing Trash must dispatch zero
+  mailbox mutations even after the read delay. Start a fresh two-second
+  dwell only after dismissal. A subsequent manual unread must still win.

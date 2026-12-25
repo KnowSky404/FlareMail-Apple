@@ -383,6 +383,48 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
     }
 
+    public private(set) var trashRows: [TrashSummary] = []
+    public private(set) var trashLoading = false
+    public private(set) var trashFailure = false
+    public var hasMoreTrash: Bool { trashCursor != nil }
+    private var trashCursor: String?
+    private var trashCursors: Set<String> = []
+    private var trashStamp = UUID()
+
+    public func clearTrash() {
+        trashStamp = UUID()
+        trashRows = []
+        trashLoading = false
+        trashFailure = false
+        trashCursors = []
+        trashCursor = nil
+    }
+
+    public func loadTrash(more: Bool = false) async {
+        guard !retired, status == .ready, !trashLoading, !Task.isCancelled, !more || hasMoreTrash else { return }
+        if !more { clearTrash() }
+        let stamp = UUID()
+        trashStamp = stamp
+        trashLoading = true
+        trashFailure = false
+        defer { if stamp == trashStamp { trashLoading = false } }
+        do {
+            let page = try await session.trashPage(cursor: trashCursor)
+            guard !retired, stamp == trashStamp, !Task.isCancelled else { return }
+            let rows = trashRows + page.items
+            guard Set(rows.map(\.id)).count == rows.count,
+                  page.nextCursor.map({ !trashCursors.contains($0) }) ?? true
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            trashRows = rows
+            trashCursor = page.nextCursor
+            if let trashCursor { trashCursors.insert(trashCursor) }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, stamp == trashStamp, !Task.isCancelled else { return }
+            trashFailure = true
+        }
+    }
+
     public private(set) var serverDrafts: [ActiveDraft] = []
     public private(set) var selectedServerDraft: ActiveDraft?
     public private(set) var serverDraftText: String?
@@ -603,6 +645,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearTrash()
         clearServerDrafts()
         mailboxEditsEnabled = false
         #endif

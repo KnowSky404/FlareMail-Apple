@@ -961,3 +961,25 @@ extension PREPasswordSession {
     }
 }
 #endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension PREPasswordSession {
+    func trashPage(cursor: String?) async throws -> TrashSummary.Page {
+        struct Envelope: Decodable { let ok: Bool; let data: TrashSummary.Page }
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        var items = [URLQueryItem(name: "limit", value: "20")]
+        if let cursor {
+            guard cursor.wholeMatch(of: #/[a-zA-Z0-9_-]{1,4096}/#) != nil else { throw Failure.invalidResponse }
+            items.append(.init(name: "cursor", value: cursor))
+        }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/trash").appending(queryItems: items)
+        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        let response = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard response.status == 200, response.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: response.data)
+        guard envelope.ok else { throw Failure.invalidResponse }
+        return envelope.data
+    }
+}
+#endif

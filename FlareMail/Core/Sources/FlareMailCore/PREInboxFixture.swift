@@ -236,6 +236,17 @@ extension SelfHostedInbox {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+// One synthetic app launch per test. Count even rejected mutation attempts.
+@MainActor @Observable public final class FixtureReadAudit {
+    public static let shared = FixtureReadAudit()
+    private var attempts: [TimeInterval] = []
+    public var summary: String {
+        guard let first = attempts.first else { return "0" }
+        return "\(attempts.count)|\(first)"
+    }
+    fileprivate func record() { attempts.append(ProcessInfo.processInfo.systemUptime) }
+}
+
 extension SelfHostedInbox {
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
@@ -245,6 +256,14 @@ extension SelfHostedInbox {
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if request.httpMethod == "GET" {
+                if url.path == "/api/workspace/trash", url.query == "limit=20" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"items":[{"id":"email:11","kind":"inbound","originalFolder":"archive",
+                    "deletedAt":"2026-01-03T00:00:00.000Z","message":{"id":"email:11","source":"inbound",
+                    "folder":"inbox","archivedAt":"2026-01-02T00:00:00.000Z","subject":"Library return",
+                    "body":"Hidden synthetic content"}}],"hasMore":false,"nextCursor":null}}
+                    """.utf8))
+                }
                 let draft = #"{"id":"draft-sample","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Library request"}"#
                 if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
                     return .init(status: 200, body: Data("""
@@ -263,6 +282,7 @@ extension SelfHostedInbox {
                 return .init(status: 401, body: Data())
             }
             if url.path == "/api/workspace/mailbox/mutate", request.httpMethod == "POST" {
+                await FixtureReadAudit.shared.record()
                 guard request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
                       let bytes = request.httpBody,
                       let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
