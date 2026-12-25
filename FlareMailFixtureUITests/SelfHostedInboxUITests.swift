@@ -286,6 +286,50 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testProtectionListsRemainSeparateAndReadOnly() throws {
+        let app = try launchEditableFixture()
+        let rules = app.buttons["Blocked senders"]
+        XCTAssertTrue(revealFormElement(app, rules))
+        let blocked = app.staticTexts["sample@updates.invalid"]
+        let recent = app.staticTexts["Recent notice"]
+        let older = app.staticTexts["Older notice"]
+        XCTAssertFalse(blocked.exists || recent.exists)
+        rules.tap()
+        XCTAssertTrue(blocked.waitForExistence(timeout: 8))
+        XCTAssertFalse(recent.exists || app.buttons["Unblock"].exists || app.buttons["Remove"].exists)
+        app.buttons["Refresh list"].tap()
+        XCTAssertTrue(blocked.waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(blocked.waitForNonExistence(timeout: 8))
+        let quarantine = app.buttons["Quarantined mail"]
+        XCTAssertTrue(revealFormElement(app, quarantine))
+        quarantine.tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Desk <desk@example.invalid>"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden quarantine text"].exists || app.buttons["Release"].exists)
+        XCTAssertFalse(blocked.exists || older.exists)
+        let next = app.buttons["Next page"]
+        let previous = app.buttons["Previous page"]
+        XCTAssertFalse(previous.isEnabled)
+        next.tap()
+        XCTAssertTrue(older.waitForExistence(timeout: 8))
+        XCTAssertFalse(recent.exists || next.isEnabled)
+        previous.tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        XCTAssertFalse(older.exists)
+        next.tap()
+        XCTAssertTrue(older.waitForExistence(timeout: 8))
+        app.buttons["Refresh list"].tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 8))
+        selectWorkspaceTab(app, "Mail")
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
     @MainActor func testDeliveryIssueChangesRequireConfirmation() throws {
         let app = try launchEditableFixture()
         selectWorkspaceTab(app, "Mail")

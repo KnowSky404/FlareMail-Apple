@@ -133,7 +133,7 @@ struct SelfHostedInboxView: View {
     }
     @State private var draftEditor: DraftEditorRoute?
     private enum DrawerBrowser: String, Identifiable {
-        case trash, starred, labels, counts, notices
+        case trash, starred, labels, counts, notices, blocked, quarantine
         var id: String { rawValue }
     }
     private struct SentTarget: Identifiable {
@@ -262,6 +262,8 @@ struct SelfHostedInboxView: View {
                 case .counts: IdentityCountBrowser(model: model)
                 case .trash: OwnerTrashBrowser(model: model)
                 case .notices: DeliveryNoticeBrowser(model: model)
+                case .blocked: ProtectionBrowser(model: model, kind: .blocked)
+                case .quarantine: ProtectionBrowser(model: model, kind: .quarantine)
                 case .starred: MailCollectionBrowser(model: model, section: .starred)
                 case .labels: MailCollectionBrowser(model: model, section: .labels)
                 }
@@ -717,6 +719,17 @@ struct SelfHostedInboxView: View {
                 sessionSection(model)
                 appearanceSection
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Section("Mail protection") {
+                    Button("Blocked senders", systemImage: "person.crop.circle.badge.minus") {
+                        presentBrowser(.blocked)
+                    }
+                    Button("Quarantined mail", systemImage: "shield.lefthalf.filled") {
+                        presentBrowser(.quarantine)
+                    }
+                }
+                .disabled(editorPresentationBusy || model.status != .ready)
+                .listRowBackground(FlareMailDesign.surface)
+
                 Section("Mailbox changes") {
                     Toggle("Allow mailbox changes for this session", isOn: Binding(
                         get: { model.mailboxEditsEnabled },
@@ -1075,12 +1088,16 @@ struct SelfHostedInboxView: View {
     }
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private func presentBrowser(_ browser: DrawerBrowser) {
+        guard !editorPresentationBusy, model?.status == .ready else { return }
+        browserPresentationActive = true
+        drawerBrowser = browser
+        if folderDrawerOpen { setFolderDrawer(false) }
+    }
+
     private func drawerBrowserButton(_ browser: DrawerBrowser, title: LocalizedStringKey, icon: String) -> some View {
         Button {
-            guard !editorPresentationBusy, model?.status == .ready else { return }
-            browserPresentationActive = true
-            drawerBrowser = browser
-            setFolderDrawer(false)
+            presentBrowser(browser)
         } label: {
             Label(title, systemImage: icon)
                 .foregroundStyle(FlareMailDesign.primaryText)
@@ -3208,6 +3225,98 @@ private struct MailCollectionBrowser: View {
         case .sent: "Sent"
         case .drafts: "Drafts"
         }
+    }
+}
+
+private struct ProtectionBrowser: View {
+    let model: SelfHostedInbox
+    let kind: MailProtection.ListKind
+    @Environment(\.dismiss) private var dismiss
+    @State private var started = false
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        let page = model.protection
+        NavigationStack {
+            List {
+                Section {
+                    if kind == .blocked {
+                        Text("These rules match exact addresses. A message’s From address can be forged.")
+                    } else {
+                        Text("Sender headers are unverified. Removing a rule does not release held mail.")
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(FlareMailDesign.secondaryText)
+                .listRowBackground(FlareMailDesign.surface)
+
+                if !started || page.loading {
+                    ProgressView()
+                } else if page.failed {
+                    Text("Could not load this list. Refresh or try another page.")
+                } else if page.rules.isEmpty && page.messages.isEmpty {
+                    if kind == .blocked { Text("No blocked senders.") }
+                    else { Text("No quarantined messages on this page.") }
+                }
+                if page.kind == kind {
+                    ForEach(page.rules, id: \.email) { rule in
+                        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                            Text(verbatim: rule.email).font(.headline)
+                            date("Blocked since", rule.createdAt)
+                        }
+                        .listRowBackground(FlareMailDesign.surface)
+                    }
+                    ForEach(page.messages) { message in
+                        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                            if message.subject.isEmpty { Text("No subject").font(.headline) }
+                            else { Text(verbatim: message.subject).font(.headline) }
+                            if !message.sender.isEmpty { Text(verbatim: message.sender).font(.subheadline) }
+                            date("Quarantined", message.quarantinedAt)
+                            date("Message date", message.timestamp)
+                        }
+                        .listRowBackground(FlareMailDesign.surface)
+                    }
+                }
+            }
+            .id(page.messages.first?.id)
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle(kind == .blocked ? LocalizedStringKey("Blocked senders") : "Quarantined mail")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        request = Task { await model.loadProtection(kind) }
+                    } label: { Label("Refresh list", systemImage: "arrow.clockwise") }
+                    .disabled(page.loading)
+                }
+                if kind == .quarantine {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button("Previous page") { request = Task { await model.moveProtection(.previous) } }
+                            .disabled(page.loading || !page.hasPrevious)
+                        Spacer()
+                        Button("Next page") { request = Task { await model.moveProtection(.next) } }
+                            .disabled(page.loading || !page.hasNext)
+                    }
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            await model.loadProtection(kind)
+        }
+        .onDisappear {
+            request?.cancel()
+            model.clearProtection()
+        }
+    }
+
+    private func date(_ label: LocalizedStringKey, _ value: Date) -> some View {
+        LabeledContent(label) { Text(value, format: .dateTime.year().month().day().hour().minute()) }
+            .font(FlareMailDesign.Typography.metadata)
+            .foregroundStyle(FlareMailDesign.secondaryText)
     }
 }
 

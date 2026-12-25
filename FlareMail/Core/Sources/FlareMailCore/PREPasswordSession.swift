@@ -1035,6 +1035,23 @@ extension PREPasswordSession {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
+    func protectionPage(_ kind: MailProtection.ListKind,
+                        move: (direction: MailProtection.Direction, cursor: String)?) async throws -> Data {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let path = kind == .blocked ? "blocked-senders" : "quarantine"
+        var url = serviceOrigin.url.appending(path: "/api/workspace/\(path)")
+        if let move {
+            guard kind == .quarantine, MailProtection.validCursor(move.cursor) else { throw Failure.invalidResponse }
+            url = url.appending(queryItems: [.init(name: "cursor", value: move.cursor),
+                                             .init(name: "direction", value: move.direction.rawValue)])
+        }
+        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        let response = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard response.status == 200, response.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        return response.data
+    }
+
     enum IssueReceipt { case accepted, changed }
 
     func changeIssue(_ review: DeliveryNotices.Review) async throws -> IssueReceipt {

@@ -634,6 +634,39 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var protection = MailProtection()
+
+    public func clearProtection() { protection = MailProtection() }
+
+    public func loadProtection(_ kind: MailProtection.ListKind) async {
+        guard !retired, status == .ready, !Task.isCancelled, !protection.loading else { return }
+        protection = MailProtection(kind)
+        await fetchProtection(nil)
+    }
+
+    public func moveProtection(_ direction: MailProtection.Direction) async {
+        guard !retired, status == .ready, !Task.isCancelled, !protection.loading,
+              protection.kind == .quarantine, let cursor = protection.cursor(direction) else { return }
+        await fetchProtection((direction, cursor))
+    }
+
+    private func fetchProtection(_ move: (direction: MailProtection.Direction, cursor: String)?) async {
+        let stamp = UUID()
+        protection.stamp = stamp
+        protection.loading = true
+        protection.failed = false
+        defer { if protection.stamp == stamp { protection.loading = false } }
+        do {
+            let data = try await session.protectionPage(protection.kind, move: move)
+            guard !retired, stamp == protection.stamp, !Task.isCancelled else { return }
+            try protection.replace(data, moving: move?.direction)
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, stamp == protection.stamp, !Task.isCancelled else { return }
+            protection.failed = true
+        }
+    }
+
     public private(set) var notices = DeliveryNotices()
 
     private struct IssueKey: Hashable {
@@ -1034,6 +1067,7 @@ public final class SelfHostedInbox {
         clearIdentityCounts()
         clearCollection()
         clearNotices()
+        clearProtection()
         unresolvedIssues.removeAll()
         clearTrash()
         clearServerDrafts()

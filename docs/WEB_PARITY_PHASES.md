@@ -16,7 +16,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters | Delivery status, category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
-| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
+| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
@@ -510,3 +510,35 @@ The receipt contains only changed and summary, without the incident ID.
 - B4. Block reuse of an uncertain action in this session. Retire on 401 even
   if cancelled, clear dismissed results, and discard stale responses. Exercise
   synthetic conflicts, wrong receipts, repeated taps, revocation and UI flow.
+
+## P2-Q · Blocked senders and quarantine · C2 / R2
+
+One native writer, sequential local tests and independent review. Web c655e89
+docs/API.md, migration 0029, workspace/{blocked-senders,quarantine}/+server.ts
+and server/db/blocked-senders.ts:16–20,82–108 require a mailbox session.
+The first list selects the current Owner's exact rules. The second joins both
+Owner keys and excludes deleted and non-quarantined messages. The two sets
+can differ. Neither list establishes a sender's identity.
+
+- Q1. Settings opens either list explicitly in the internal profile. Only GET
+  the selected resource. No prefetch, permissions, rule writes, release,
+  bodies, links, notifications, automatic reads or changes to Inbox state.
+- Q2. Limit rules to 2,000 and responses to 512 KiB. Reject malformed rules,
+  duplicate IDs, invalid timestamps and cursors. Show bounded literal headers
+  as unverified. Keep quarantine time distinct from the message timestamp.
+- Q3. Use the server's opaque forward and backward cursors for 20-row pages.
+  Replace one page at a time. Retain the current page on navigation failure.
+  A fresh explicit refresh starts from the latest page. No broader fallback.
+- Q4. Empty, unavailable and loading states stay distinct. Drop stale results,
+  release local data on dismissal or logout, and retire after a cancelled 401.
+  Verify both views, pagination and the return to Mail with synthetic fixtures.
+
+### Related P5 dependency
+
+At c655e89 GET messages/:id/delivery uses workspace/delivery.ts:99–110,
+db/messages.ts:344–352 and db/deliveries.ts:100 onward. The first query checks
+Owner and the caller checks Sent, but neither excludes deleted rows before
+returning event previews. Require active Sent membership at the event read,
+an exact message binding and bounded safe event metadata before displaying
+a timeline. Test a concurrent move to Trash, wrong Owner and sensitive provider
+payloads upstream. No delivery retry is involved in P2-Q.
