@@ -901,6 +901,24 @@ struct SelfHostedInboxView: View {
                     mailboxHeading(model)
                     filterPicker(model)
                 }
+                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                if model.folder == .inbox {
+                    Menu {
+                        ForEach(IdentityMail.Category.allCases, id: \.self) { category in
+                            Button(categoryTitle(category)) {
+                                guard model.folder == .inbox, category != model.filter.category else { return }
+                                let selection = model.filter.withCategory(category)
+                                closeReader()
+                                Task { await model.changeFilter(selection, in: .inbox) }
+                            }
+                        }
+                    } label: {
+                        Label(categoryTitle(model.filter.category), systemImage: "line.3.horizontal.decrease.circle")
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    }
+                    .accessibilityIdentifier("inbox-category")
+                }
+                #endif
                 if searchFieldChoice == .advanced {
                     VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
                         searchFieldPicker
@@ -968,7 +986,7 @@ struct SelfHostedInboxView: View {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
                 }
-            } else if reader.page?.messages.allSatisfy({ model.filter == .unread && $0.read }) == true {
+            } else if reader.page?.messages.allSatisfy({ model.filter.subset == .unread && $0.read }) == true {
                 Text("No messages")
                     .foregroundStyle(FlareMailDesign.secondaryText)
                     .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
@@ -979,7 +997,7 @@ struct SelfHostedInboxView: View {
                 let selectedID = reader.selection.flatMap { index in
                     page.messages.indices.contains(index) ? page.messages[index].id : nil
                 }
-                ForEach(page.messages.filter { filter != .unread || !$0.read }, id: \.id) { row in
+                ForEach(page.messages.filter { filter.subset != .unread || !$0.read }, id: \.id) { row in
                     let selected = splitsMail
                         ? (readerRoute?.rowID == row.id && readerRoute.flatMap(scopedSummary) != nil)
                         : row.id == selectedID
@@ -1236,8 +1254,13 @@ struct SelfHostedInboxView: View {
     @ViewBuilder
     private func filterPicker(_ model: SelfHostedInbox) -> some View {
         let picker = Picker("Message filter", selection: Binding(
-            get: { model.filter }, set: { selection in
-                guard selection != model.filter else { return }
+            get: { model.filter.subset }, set: { subset in
+                guard subset != model.filter.subset else { return }
+                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                let selection = subset.withCategory(model.filter.category)
+                #else
+                let selection = subset
+                #endif
                 closeReader()
                 let folder = model.folder
                 Task { await model.changeFilter(selection, in: folder) }
@@ -2761,6 +2784,18 @@ private func sentDeliveryStatusLabel(_ value: SentMetadata.Status?) -> Localized
     }
 }
 
+private func categoryTitle(_ category: IdentityMail.Category) -> LocalizedStringKey {
+    switch category {
+    case .all: "All categories"
+    case .primary: "Primary"
+    case .transactions: "Transactions"
+    case .security: "Security"
+    case .updates: "Updates"
+    case .subscriptions: "Subscriptions"
+    case .promotions: "Promotions"
+    }
+}
+
 private struct IdentityCountBrowser: View {
     let model: SelfHostedInbox
     @Environment(\.dismiss) private var dismiss
@@ -2919,18 +2954,6 @@ private struct IdentityCountBrowser: View {
                     }
                 }
             } header: { Text(title) }
-        }
-    }
-
-    private func categoryTitle(_ category: IdentityMail.Category) -> LocalizedStringKey {
-        switch category {
-        case .all: "All categories"
-        case .primary: "Primary"
-        case .transactions: "Transactions"
-        case .security: "Security"
-        case .updates: "Updates"
-        case .subscriptions: "Subscriptions"
-        case .promotions: "Promotions"
         }
     }
 

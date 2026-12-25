@@ -92,6 +92,30 @@ enum BundledReadDemo {
             let query = params.first(where: { $0.name == "q" })?.value ?? ""
             let filter = params.first(where: { $0.name == "filter" })?.value ?? "all"
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            if let value = params.first(where: { $0.name == "category" })?.value {
+                guard folder == "inbox", let category = IdentityMail.Category(rawValue: value), category != .all,
+                      !params.contains(where: { $0.name == "cursor" || $0.name == "status" })
+                else { return .init(status: 400, data: Data()) }
+                let candidates: [Row] = category == .primary ? [inbound] : category == .updates ? [secondInbound] : []
+                let rows = candidates.filter { row in
+                    fixtureSearchMatches(query, row: row) &&
+                        (filter == "all" || (filter == "starred" && row.starred) || (filter == "unread" && !row.read))
+                }
+                let data = try JSONEncoder().encode(rows)
+                guard var messages = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+                else { throw ReadOnlyClient.Failure.invalidResponse }
+                for index in messages.indices {
+                    messages[index]["inboxCategory"] = value
+                    messages[index]["body"] = ""
+                }
+                let result: [String: Any] = [
+                    "folder": "inbox", "filter": filter, "category": value, "identityFilter": NSNull(),
+                    "query": query, "deliveryStatus": NSNull(), "messages": messages,
+                    "limit": 40, "nextCursor": NSNull(), "hasMore": false
+                ]
+                let body = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": result]])
+                return .init(status: 200, data: body)
+            }
             if let value = params.first(where: { $0.name == "status" })?.value {
                 guard folder == "sent", let status = SentMetadata.Status(rawValue: value),
                       !params.contains(where: { $0.name == "cursor" || $0.name == "filter" })

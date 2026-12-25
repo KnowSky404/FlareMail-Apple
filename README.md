@@ -41,6 +41,8 @@ In the internal feature profile, open Settings → Mail protection to inspect bl
 
 In the internal feature profile, open Delivery issues from the drawer to browse pending issues or their history. Filter by type, refresh or load more. The pending total counts issues across all types, including multiple issues for the same message. Viewing the list leaves issues unchanged. With mailbox changes enabled for this session, confirm a single pending issue to acknowledge it, or reopen an acknowledged issue. The app checks the first page of the destination list and reports when the result cannot be verified. It never retries delivery.
 
+In the internal Inbox, choose a category and combine it with Unread, Starred or search. All categories clears just the category. Leaving Inbox clears the category and keeps compatible filters. The server assigns categories. A Security category does not authenticate the sender. An explicit is:trash search can include deleted summaries.
+
 In the internal feature profile, open the Sent filter to select a recorded delivery status. Search stays applied across pages. Needs attention lists open delivery issues separately. Choose All messages to clear the filter. Refresh the list if a status changes while opening a message.
 
 In the internal feature profile, select a message in Sent to view its recipients, recorded delivery status and submission attempts. Choose Show Bcc to reveal blind copies for this view. Submission alone does not confirm delivery. The message body remains unavailable.

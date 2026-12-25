@@ -546,7 +546,7 @@ extension SelfHostedInbox {
                 let receipt: [String: Any] = ["ok": true, "data": ["result": [
                     "summaries": [["id": "email:demo-inbound-second", "source": "inbound", "folder": "inbox",
                                    "read": action == "read", "starred": false, "archivedAt": NSNull()]],
-                    "movement": []
+                    "movement": [], "scope": scope, "metricsScope": ["identityFilter": NSNull()]
                 ]]]
                 return .init(status: 200, body: try JSONSerialization.data(withJSONObject: receipt))
             }
