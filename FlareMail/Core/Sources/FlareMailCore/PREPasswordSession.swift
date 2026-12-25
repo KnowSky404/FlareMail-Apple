@@ -1141,3 +1141,41 @@ extension PREPasswordSession {
     }
 }
 #endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension PREPasswordSession {
+    func changeInboundLabel(_ choice: SelfHostedInbox.LabelChoice, rowID: String, origin: URL) async throws {
+        struct Receipt: Decodable {
+            struct Payload: Decodable { let labels: [MailCollection.Label] }
+            let ok: Bool
+            let data: Payload
+        }
+        try Task.checkCancellation()
+        guard authenticated, !closed, origin == serviceOrigin.url,
+              rowID.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+              MailCollection.Label.validSet([choice.label]) else { throw Failure.denied }
+        let stamp = generation
+        let url = origin.appending(path: "/api/workspace/labels/\(choice.label.id)/messages")
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url)
+        request.httpMethod = choice.adding ? "PUT" : "DELETE"
+        request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["kind": "inbound", "id": String(rowID.dropFirst(6))])
+        let reply = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.superseded }
+        if reply.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard reply.status == 200, reply.body.count <= 64 * 1024,
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: reply.body), receipt.ok,
+              MailCollection.Label.matches(receipt.data.labels, expected: choice.expected)
+        else { throw Failure.invalidResponse }
+    }
+}
+#endif

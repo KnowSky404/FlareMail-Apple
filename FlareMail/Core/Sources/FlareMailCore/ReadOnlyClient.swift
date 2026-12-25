@@ -44,6 +44,17 @@ public actor ReadOnlyClient {
         public fileprivate(set) var read: Bool
         public let starred: Bool?
         let archivedAt: String?
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        let userLabels: [MailCollection.Label]?
+
+        var editableLabels: [MailCollection.Label]? {
+            guard source == .inbound, folder == .inbox,
+                  id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  (pageFolder == .inbox && archivedAt == nil) || (pageFolder == .archive && canEditArchiveFlags),
+                  let userLabels, MailCollection.Label.validSet(userLabels) else { return nil }
+            return userLabels
+        }
+        #endif
 
         // A row can only be opened by the client that returned it.
         fileprivate var clientID: UUID?
@@ -52,6 +63,9 @@ public actor ReadOnlyClient {
         #endif
         private enum CodingKeys: CodingKey {
             case source, folder, id, fromName, fromEmail, toEmail, subject, preview, sentAt, read, starred, archivedAt
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            case userLabels
+            #endif
         }
 
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)

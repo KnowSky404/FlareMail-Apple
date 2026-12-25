@@ -394,6 +394,52 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(probe.label, "2|\(first)")
     }
 
+    @MainActor func testSingleMessageLabelReviewAndConfirmation() throws {
+        let app = try launchEditableFixture()
+        selectWorkspaceTab(app, "Mail")
+        app.buttons["open-mailbox-drawer"].tap()
+        app.buttons["Archive"].tap()
+        let row = app.buttons["Archived test message"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
+        let menuID = "triage-menu-email:demo-archive"
+        let option = app.buttons["message-label-label-1"]
+        for step in 0...2 {
+            let menu = step == 0 ? app.navigationBars["Message"].buttons[menuID] : app.buttons[menuID]
+            XCTAssertTrue(menu.waitForExistence(timeout: 8))
+            menu.tap()
+            app.alerts.buttons["Change labels"].tap()
+            XCTAssertTrue(option.waitForExistence(timeout: 8))
+            XCTAssertTrue(option.label.contains("Travel"))
+            let action = step == 1 ? "Remove label" : "Add label"
+            XCTAssertTrue(option.label.contains(action))
+            if step == 2 {
+                app.navigationBars["Change labels"].buttons["Cancel"].tap()
+                break
+            }
+            option.tap()
+            let confirm = app.alerts.buttons[action]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+            let context = app.alerts.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Travel")).firstMatch
+            XCTAssertTrue(context.label.contains("Archived test message"))
+            XCTAssertTrue(context.label.contains("archive@demo.example"))
+            XCTAssertTrue(context.label.contains("https://draft-expiry.synthetic.example"))
+            if step == 0 {
+                app.alerts.buttons["Cancel"].tap()
+                XCTAssertTrue(option.waitForExistence(timeout: 8))
+                XCTAssertTrue(option.label.contains("Add label"))
+                option.tap()
+            }
+            confirm.tap()
+            XCTAssertTrue(option.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Message updated."].waitForExistence(timeout: 8))
+            XCTAssertEqual(app.staticTexts["active-mailbox"].label, "Archive")
+        }
+        XCTAssertTrue(option.waitForNonExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+    }
+
     @MainActor func testExplicitArchiveFlagsPreserveFolder() throws {
         let app = try launchEditableFixture()
         selectWorkspaceTab(app, "Mail")

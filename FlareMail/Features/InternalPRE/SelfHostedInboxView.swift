@@ -105,7 +105,12 @@ struct SelfHostedInboxView: View {
     #endif
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-    private struct FixtureTriageChoice {
+    private struct FixtureTriageChoice: Identifiable {
+        var id: UUID { token }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        var review: SelfHostedInbox.LabelReview?
+        var sender = ""
+        #endif
         let model: SelfHostedInbox
         let rowID: String
         let folder: ReadOnlyClient.Mailbox
@@ -131,6 +136,7 @@ struct SelfHostedInboxView: View {
         case trash, starred, labels, counts
         var id: String { rawValue }
     }
+    @State private var editingLabels: FixtureTriageChoice?
     @State private var drawerBrowser: DrawerBrowser?
     // The sheet binding may clear before the dismissal animation finishes.
     @State private var browserPresentationActive = false
@@ -252,6 +258,12 @@ struct SelfHostedInboxView: View {
                 }
             }
         }
+        .sheet(item: $editingLabels, onDismiss: { browserPresentationActive = false }) { target in
+            if let review = target.review {
+                MessageLabelEditor(model: target.model, review: review, sender: reviewedSubject(target.sender),
+                                   subject: reviewedSubject(target.subject), closeReader: closeReader)
+            }
+        }
         .sheet(item: $draftEditor) { editor in
             InternalPlainTextDraftView(model: editor.model, editor: editor.id)
                 .presentationSizing(.page)
@@ -276,6 +288,7 @@ struct SelfHostedInboxView: View {
                     }
                 } else {
                     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                    labelAction(target)
                     if target.canChangeArchiveFlags, let starred = target.starred {
                         Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
                             runFixtureChoice(target.read ? .unread : .read, target: target)
@@ -299,6 +312,7 @@ struct SelfHostedInboxView: View {
             Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
                 runFixtureChoice(target.read ? .unread : .read, target: target)
             }
+            labelAction(target)
             if !target.read, target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID) {
                 Button("Mark as unread") { runFixtureChoice(.unread, target: target) }
             }
@@ -395,6 +409,7 @@ struct SelfHostedInboxView: View {
                 // Do not dismiss a retired draft or outbound editor. Their
                 // explicit recovery/close decisions still belong to the owner.
                 drawerBrowser = nil
+                editingLabels = nil
                 // Retirement can precede sheet mounting, with no onDismiss.
                 browserPresentationActive = false
                 draftStartUnavailable = false
@@ -1436,6 +1451,10 @@ struct SelfHostedInboxView: View {
                                          canChangeArchiveFlags: row.canEditArchiveFlags,
                                          subject: row.subject, query: query, filter: filter,
                                          token: reader.fixtureTriagePageToken)
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            pendingFixtureChoice?.review = model.prepareLabelReview(rowID: row.id, pageToken: reader.fixtureTriagePageToken)
+            pendingFixtureChoice?.sender = row.fromEmail
+            #endif
             showFixtureChoices = true
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -1484,10 +1503,29 @@ struct SelfHostedInboxView: View {
     #endif
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    @ViewBuilder private func labelAction(_ target: FixtureTriageChoice) -> some View {
+        if target.model.labelNeedsRefresh(rowID: target.rowID) {
+            Button("Refresh mailbox") {
+                pendingFixtureChoice = nil
+                guard isCurrentTriageChoice(target) else { return }
+                closeReader()
+                Task { await target.model.search(target.query, in: target.folder) }
+            }
+        } else if target.review != nil {
+            Button("Change labels") {
+                pendingFixtureChoice = nil
+                guard !editorPresentationBusy, isCurrentTriageChoice(target) else { return }
+                browserPresentationActive = true
+                editingLabels = target
+            }
+            .disabled(editorPresentationBusy)
+        }
+    }
+
     // One root-owned editor route or asynchronous preparation at a time,
     // even after the user switches tabs while preparing a draft or reply.
     private var editorPresentationBusy: Bool {
-        if drawerBrowser != nil || browserPresentationActive { return true }
+        if drawerBrowser != nil || editingLabels != nil || browserPresentationActive { return true }
         let draftBusy = signingOut || openingDraft || draftEditor != nil
         #if FLAREMAIL_INTERNAL_OUTBOUND
         return draftBusy || preparingReply || outboundEditor != nil
@@ -2910,6 +2948,89 @@ private struct OwnerTrashBrowser: View {
         case .archive: "Archive"
         case .sent: "Sent"
         case .drafts: "Drafts"
+        }
+    }
+}
+#endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct MessageLabelEditor: View {
+    let model: SelfHostedInbox
+    let review: SelfHostedInbox.LabelReview
+    let sender, subject: String
+    let closeReader: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var choices: [SelfHostedInbox.LabelChoice]?
+    @State private var failed = false
+    @State private var saving = false
+    @State private var selected: SelfHostedInbox.LabelChoice?
+    @State private var confirming = false
+
+    private var context: String {
+        String(localized: "Server:") + " " + model.origin.url.absoluteString + "\n" +
+        String(localized: "Sender:") + " " + sender + "\n" +
+        String(localized: "Message:") + " " + subject
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Text(verbatim: context).font(.subheadline)
+                if let choices {
+                    if choices.isEmpty { Text("No labels yet.") }
+                    ForEach(choices) { choice in
+                        Button {
+                            selected = choice
+                            confirming = true
+                        } label: {
+                            HStack {
+                                Text(verbatim: choice.label.name)
+                                    .foregroundStyle(FlareMailDesign.primaryText)
+                                Spacer()
+                                Text(choice.adding ? LocalizedStringKey("Add label") : LocalizedStringKey("Remove label"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(FlareMailDesign.action)
+                            }
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("message-label-\(choice.id)")
+                    }
+                } else if failed {
+                    Text("Labels unavailable. Refresh the mailbox before trying again.")
+                } else {
+                    ProgressView()
+                }
+                if saving { Text("Updating message…") }
+            }
+            .disabled(saving)
+            .navigationTitle("Change labels")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+            }
+            .alert("Change labels", isPresented: $confirming, presenting: selected) { choice in
+                Button(choice.adding ? LocalizedStringKey("Add label") : LocalizedStringKey("Remove label")) {
+                    guard !saving else { return }
+                    saving = true
+                    closeReader()
+                    Task {
+                        await model.changeLabel(choice, in: review)
+                        dismiss()
+                    }
+                }
+                Button("Cancel", role: .cancel) { selected = nil }
+            } message: { choice in
+                Text(verbatim: choice.label.name + "\n" + context + "\n" +
+                     String(localized: "The mailbox will reload to verify the change."))
+            }
+        }
+        .interactiveDismissDisabled(saving)
+        .task {
+            choices = await model.labelChoices(review)
+            failed = choices == nil
         }
     }
 }
