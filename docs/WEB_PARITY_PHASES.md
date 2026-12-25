@@ -89,3 +89,7 @@ the continuation to Owner and trash scope. Never reuse it across sessions.
 - T3. Ignore unsolicited bodies, recipients, links, attachments and metrics.
   No detail request, restore, empty, delete or hidden retry. Retire on 401,
   clear on dismissal and ignore delayed results. Verify with synthetic data.
+- T4. Block entry during draft or reply presentation. With edits enabled in
+  split view, opening the drawer and browsing Trash must dispatch zero
+  mailbox mutations even after the read delay. Start a fresh two-second
+  dwell only after dismissal. A subsequent manual unread must still win.

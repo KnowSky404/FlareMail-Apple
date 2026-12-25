@@ -236,6 +236,17 @@ extension SelfHostedInbox {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+// One synthetic app launch per test. Count even rejected mutation attempts.
+@MainActor @Observable public final class FixtureReadAudit {
+    public static let shared = FixtureReadAudit()
+    private var attempts: [TimeInterval] = []
+    public var summary: String {
+        guard let first = attempts.first else { return "0" }
+        return "\(attempts.count)|\(first)"
+    }
+    fileprivate func record() { attempts.append(ProcessInfo.processInfo.systemUptime) }
+}
+
 extension SelfHostedInbox {
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
@@ -271,6 +282,7 @@ extension SelfHostedInbox {
                 return .init(status: 401, body: Data())
             }
             if url.path == "/api/workspace/mailbox/mutate", request.httpMethod == "POST" {
+                await FixtureReadAudit.shared.record()
                 guard request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
                       let bytes = request.httpBody,
                       let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],

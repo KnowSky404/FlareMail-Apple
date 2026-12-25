@@ -50,6 +50,8 @@ struct SelfHostedInboxView: View {
     }
     @State private var draftEditor: DraftEditorRoute?
     @State private var browsingTrash = false
+    // The sheet binding may clear before the dismissal animation finishes.
+    @State private var trashPresentationActive = false
     @State private var browsingDrafts = false
     @State private var openingDraft = false
     @State private var draftStartUnavailable = false
@@ -158,7 +160,7 @@ struct SelfHostedInboxView: View {
             }
         }
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        .sheet(isPresented: $browsingTrash) {
+        .sheet(isPresented: $browsingTrash, onDismiss: { trashPresentationActive = false }) {
             if let model, model.status == .ready {
                 OwnerTrashBrowser(model: model)
             }
@@ -399,6 +401,15 @@ struct SelfHostedInboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+        .overlay(alignment: .bottomTrailing) {
+            if ProcessInfo.processInfo.arguments.contains("--fixture-read-audit") {
+                Text(verbatim: FixtureReadAudit.shared.summary)
+                    .accessibilityIdentifier("fixture-read-audit")
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { width in
@@ -957,8 +968,10 @@ struct SelfHostedInboxView: View {
                         }
                         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                         Button {
-                            setFolderDrawer(false)
+                            guard !editorPresentationBusy else { return }
+                            trashPresentationActive = true
                             browsingTrash = true
+                            setFolderDrawer(false)
                         } label: {
                             Label("View Trash", systemImage: "trash")
                                 .foregroundStyle(FlareMailDesign.primaryText)
@@ -968,6 +981,7 @@ struct SelfHostedInboxView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("drawer-trash")
+                        .disabled(editorPresentationBusy)
                         #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -1317,6 +1331,7 @@ struct SelfHostedInboxView: View {
     // One root-owned editor route or asynchronous preparation at a time,
     // even after the user switches tabs while preparing a draft or reply.
     private var editorPresentationBusy: Bool {
+        if browsingTrash || trashPresentationActive { return true }
         let draftBusy = signingOut || openingDraft || draftEditor != nil
         #if FLAREMAIL_INTERNAL_OUTBOUND
         return draftBusy || preparingReply || outboundEditor != nil
@@ -2308,6 +2323,9 @@ private struct OwnerTrashBrowser: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                    #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+                    .accessibilityValue(Text(verbatim: FixtureReadAudit.shared.summary))
+                    #endif
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Refresh Trash") {
