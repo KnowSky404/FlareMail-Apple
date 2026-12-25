@@ -3,6 +3,63 @@ import FlareMailCore
 import SwiftUI
 import UIKit
 
+private struct MailSearchCriteriaFields: View {
+    @Binding var form: MailboxSearchForm
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+            field("From", text: $form.from, id: "from")
+            field("To", text: $form.to, id: "to")
+            field("Cc", text: $form.cc, id: "cc")
+            field("Subject", text: $form.subject, id: "subject")
+            field("Label name", text: $form.label, id: "label")
+            Picker("Attachments", selection: $form.attachment) {
+                Text("Any attachment status").tag(MailboxSearchForm.Attachment.any)
+                Text("With attachments").tag(MailboxSearchForm.Attachment.present)
+                Text("Without attachments").tag(MailboxSearchForm.Attachment.absent)
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("search-attachment-filter")
+            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            Picker("Message date (UTC)", selection: $form.dateFilter) {
+                Text("Any date").tag(MailboxSearchForm.DateFilter.any)
+                Text("On date (UTC)").tag(MailboxSearchForm.DateFilter.day)
+                Text("On or after (UTC)").tag(MailboxSearchForm.DateFilter.since)
+                Text("Before (UTC)").tag(MailboxSearchForm.DateFilter.before)
+                Text("Date range (UTC)").tag(MailboxSearchForm.DateFilter.range)
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("search-date-filter")
+            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            if form.dateFilter == .day {
+                DatePicker("On date (UTC)", selection: $form.start, displayedComponents: .date)
+            }
+            if form.dateFilter == .since || form.dateFilter == .range {
+                DatePicker("On or after (UTC)", selection: $form.start, displayedComponents: .date)
+            }
+            if form.dateFilter == .before || form.dateFilter == .range {
+                DatePicker("Before (UTC)", selection: $form.end, displayedComponents: .date)
+            }
+        }
+        .environment(\.calendar, MailboxSearchForm.calendar)
+        .environment(\.timeZone, MailboxSearchForm.calendar.timeZone)
+    }
+
+    private func field(_ title: LocalizedStringKey, text: Binding<String>, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(FlareMailDesign.secondaryText)
+            TextField(title, text: text, prompt: Text("Optional"))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(.horizontal, FlareMailDesign.Spacing.md)
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                .background(FlareMailDesign.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityLabel(Text(title))
+                .accessibilityIdentifier("search-criterion-\(id)")
+        }
+    }
+}
+
 struct SelfHostedInboxView: View {
     @Binding var appearancePreferenceRaw: String
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -17,7 +74,27 @@ struct SelfHostedInboxView: View {
     @State private var remoteLogoutUnconfirmed = false
     @State private var signingOut = false
     @State private var searchDraft = ""
-    @State private var searchFieldChoice: MailboxFieldSearch = .query
+    private enum SearchChoice: Hashable {
+        case quick(MailboxFieldSearch)
+        case advanced
+    }
+    @State private var searchFieldChoice: SearchChoice = .quick(.query)
+    @State private var criteria = MailboxSearchForm()
+    @State private var editingCriteria = true
+
+    private var pendingQuery: String? {
+        switch searchFieldChoice {
+        case .quick(let field): field.reviewedQuery(searchDraft)
+        case .advanced: criteria.query
+        }
+    }
+
+    private func resetSearchDraft() {
+        searchDraft = ""
+        searchFieldChoice = .quick(.query)
+        criteria = MailboxSearchForm()
+        editingCriteria = true
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var folderDrawerOpen = false
     @AccessibilityFocusState private var folderDrawerFocused: Bool
@@ -297,8 +374,7 @@ struct SelfHostedInboxView: View {
                 splitsMail = false
                 compactNavigationGeneration = UUID()
                 mailAvailableWidth = 0
-                searchDraft = ""
-                searchFieldChoice = .query
+                resetSearchDraft()
                 searchFocused = false
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                 pendingFixtureChoice = nil
@@ -455,6 +531,7 @@ struct SelfHostedInboxView: View {
                     #endif
                     status(model.status)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(FlareMailDesign.canvas)
@@ -734,8 +811,7 @@ struct SelfHostedInboxView: View {
             #endif
             password = ""
             username = ""
-            searchDraft = ""
-            searchFieldChoice = .query
+            resetSearchDraft()
             Task {
                 defer { signingOut = false }
                 await model.signOut()
@@ -766,7 +842,19 @@ struct SelfHostedInboxView: View {
                     mailboxHeading(model)
                     filterPicker(model)
                 }
-                if dynamicTypeSize.isAccessibilitySize {
+                if searchFieldChoice == .advanced {
+                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+                        searchFieldPicker
+                        if editingCriteria {
+                            MailSearchCriteriaFields(form: $criteria)
+                        } else {
+                            Button("Edit search filters") { editingCriteria = true }
+                                .buttonStyle(.borderless)
+                                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                        }
+                        searchActions(model)
+                    }
+                } else if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
                         searchFieldPicker
                         searchField(model)
@@ -788,7 +876,14 @@ struct SelfHostedInboxView: View {
                         }
                     }
                 }
-                if searchFieldChoice.reviewedQuery(searchDraft) == nil {
+                if searchFieldChoice == .advanced && criteria.invalidDates {
+                    Text("Choose a valid UTC day or an end date later than the start.")
+                        .font(.footnote)
+                        .foregroundStyle(FlareMailDesign.warning)
+                } else if searchFieldChoice == .advanced && criteria.isEmpty {
+                    Text("Choose at least one search filter.").font(.footnote)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                } else if pendingQuery == nil {
                     Text("Search must fit within 200 UTF-16 code units.")
                         .font(.footnote)
                         .foregroundStyle(FlareMailDesign.warning)
@@ -1082,14 +1177,16 @@ struct SelfHostedInboxView: View {
 
     private var searchFieldPicker: some View {
         Picker("Search field", selection: $searchFieldChoice) {
-            Text("All fields").tag(MailboxFieldSearch.query)
-            Text("From").tag(MailboxFieldSearch.from)
-            Text("To").tag(MailboxFieldSearch.to)
-            Text("Subject").tag(MailboxFieldSearch.subject)
+            Text("All fields").tag(SearchChoice.quick(.query))
+            Text("From").tag(SearchChoice.quick(.from))
+            Text("To").tag(SearchChoice.quick(.to))
+            Text("Subject").tag(SearchChoice.quick(.subject))
+            Text("Advanced search").tag(SearchChoice.advanced)
         }
         .pickerStyle(.menu)
         .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
         .accessibilityIdentifier("mail-search-field")
+        .onChange(of: searchFieldChoice) { _, _ in editingCriteria = true }
     }
 
     private func searchField(_ model: SelfHostedInbox) -> some View {
@@ -1119,11 +1216,10 @@ struct SelfHostedInboxView: View {
                            minHeight: FlareMailDesign.Spacing.minimumHitTarget)
                     .contentShape(Rectangle())
             }
-            .disabled(searchFieldChoice.reviewedQuery(searchDraft) == nil)
-            if !searchDraft.isEmpty || !model.activeSearch.isEmpty {
+            .disabled(pendingQuery == nil)
+            if !searchDraft.isEmpty || !model.activeSearch.isEmpty || searchFieldChoice == .advanced || !criteria.isEmpty {
                 Button {
-                    searchDraft = ""
-                    searchFieldChoice = .query
+                    resetSearchDraft()
                     search(model)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -1495,7 +1591,8 @@ struct SelfHostedInboxView: View {
     private func search(_ model: SelfHostedInbox) {
         searchFocused = false
         guard !signingOut, self.model === model,
-              let query = searchFieldChoice.reviewedQuery(searchDraft) else { return }
+              let query = pendingQuery else { return }
+        if searchFieldChoice == .advanced { editingCriteria = false }
         closeReader()
         let folder = model.folder
         Task { await model.search(query, in: folder) }

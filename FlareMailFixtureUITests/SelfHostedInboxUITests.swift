@@ -1855,6 +1855,52 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(cc.exists)
     }
 
+    @MainActor func testCombinedSearchIsExplicitAndClearRestoresInbox() {
+        let app = launchReadOnlyFixture()
+        let first = app.buttons["Your library hold is ready"]
+        let second = app.buttons["Second test message"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        let picker = app.buttons["mail-search-field"]
+        picker.tap()
+        app.buttons["Advanced search"].tap()
+        let submit = app.buttons["Search"]
+        let applied = app.staticTexts["applied-mail-search"]
+        let attachments = app.buttons["search-attachment-filter"]
+        XCTAssertTrue(attachments.waitForExistence(timeout: 8))
+        XCTAssertFalse(submit.isEnabled)
+        attachments.tap()
+        app.buttons["Without attachments"].tap()
+        XCTAssertFalse(applied.exists)
+        XCTAssertTrue(submit.isEnabled)
+        submit.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertEqual(applied.label, "attachment:no")
+        XCTAssertFalse(first.exists)
+        app.buttons["Edit search filters"].tap()
+        attachments.tap()
+        app.buttons["With attachments"].tap()
+        let cc = app.textFields["search-criterion-cc"]
+        cc.tap()
+        cc.typeText("team@demo.example")
+        XCTAssertEqual(applied.label, "attachment:no")
+        XCTAssertFalse(first.exists)
+        if !submit.isHittable { app.collectionViews["mail-list"].swipeUp() }
+        XCTAssertTrue(submit.isHittable)
+        submit.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        XCTAssertEqual(applied.label, #"cc:"team@demo.example" attachment:yes"#)
+        XCTAssertFalse(app.buttons["Load more messages"].exists)
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(app.buttons["Load more messages"].waitForExistence(timeout: 8))
+        XCTAssertFalse(applied.exists)
+        picker.tap()
+        app.buttons["Advanced search"].tap()
+        XCTAssertTrue(cc.waitForExistence(timeout: 8))
+        XCTAssertFalse(submit.isEnabled)
+        XCTAssertFalse(applied.exists)
+    }
+
     @MainActor func testNativeFieldSearchPreservesAppliedQueryUntilExplicitSubmit() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]

@@ -146,6 +146,8 @@ enum BundledReadDemo {
     // claiming to implement the real Web parser or search index.
     private static func fixtureSearchMatches(_ query: String, row: Row) -> Bool {
         switch query {
+        case #"cc:"team@demo.example" attachment:yes"#, "attachment:yes": return row.id == inbound.id
+        case "attachment:no": return row.id != inbound.id
         case #"subject:"Second test""#: return row.subject.localizedCaseInsensitiveContains("Second test")
         case #"from:"Juniper Library""#: return row.fromName == "Juniper Library"
         case #"to:"reader@demo.example""#: return row.toEmail == recipient
