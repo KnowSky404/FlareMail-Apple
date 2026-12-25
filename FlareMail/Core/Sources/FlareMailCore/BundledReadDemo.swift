@@ -91,6 +91,29 @@ enum BundledReadDemo {
             let folder = params.first(where: { $0.name == "folder" })?.value
             let query = params.first(where: { $0.name == "q" })?.value ?? ""
             let filter = params.first(where: { $0.name == "filter" })?.value ?? "all"
+            #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            if let value = params.first(where: { $0.name == "status" })?.value {
+                guard folder == "sent", let status = SentMetadata.Status(rawValue: value),
+                      !params.contains(where: { $0.name == "cursor" || $0.name == "filter" })
+                else { return .init(status: 400, data: Data()) }
+                let candidates: [Row] = status == .submitted ? [sent] : status == .failed ? [deliveryIssue] : []
+                let rows = candidates.filter { fixtureSearchMatches(query, row: $0) }
+                let data = try JSONEncoder().encode(rows)
+                guard var messages = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+                else { throw ReadOnlyClient.Failure.invalidResponse }
+                for index in messages.indices {
+                    messages[index]["deliveryStatus"] = value
+                    messages[index]["body"] = ""
+                }
+                let result: [String: Any] = [
+                    "folder": "sent", "filter": "all", "category": "all", "identityFilter": NSNull(),
+                    "query": query, "deliveryStatus": value, "messages": messages,
+                    "limit": 40, "nextCursor": NSNull(), "hasMore": false
+                ]
+                let body = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": result]])
+                return .init(status: 200, data: body)
+            }
+            #endif
             if paginated, !query.isEmpty || filter != "all" {
                 // This is intentionally a bounded UI fixture, not a replica
                 // of the upstream search parser or index.

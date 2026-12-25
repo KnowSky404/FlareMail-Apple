@@ -26,9 +26,17 @@ public actor ReadOnlyClient {
 
     public enum MailboxFilter: String, Sendable {
         case all, unread, starred, attention
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        case queued, submitting, submitted, sent, delivered, delayed, bounced, failed, complained, suppressed
+
+        var sentStatus: SentMetadata.Status? { SentMetadata.Status(rawValue: rawValue) }
+        #endif
 
         func isSupported(in folder: Mailbox) -> Bool {
-            switch (folder, self) {
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if sentStatus != nil { return folder == .sent }
+            #endif
+            return switch (folder, self) {
             case (.sent, .all), (.sent, .attention), (.inbox, .all), (.inbox, .starred),
                  (.inbox, .unread), (.archive, .all), (.archive, .starred), (.archive, .unread): true
             default: false
@@ -47,6 +55,8 @@ public actor ReadOnlyClient {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         let userLabels: [MailCollection.Label]?
         let senderAddressId: String?
+        // Bound locally after checking the entire filtered page. Never decoded from a row.
+        fileprivate(set) var filteredStatus: SentMetadata.Status?
 
         public var canShowSentMetadata: Bool {
             pageFolder == .sent && SentMetadata.eligible(self)
@@ -263,7 +273,13 @@ public actor ReadOnlyClient {
         var request = origin
         request.path = "/api/workspace/mailbox"
         var items = [URLQueryItem(name: "folder", value: folder.rawValue)]
-        if filter != .all { items.append(URLQueryItem(name: "filter", value: filter.rawValue)) }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        let parameter = filter.sentStatus == nil ? "filter" : "status"
+        if filter.sentStatus != nil, let cursor, !Self.validStatusCursor(cursor) { throw Failure.invalidResponse }
+        #else
+        let parameter = "filter"
+        #endif
+        if filter != .all { items.append(URLQueryItem(name: parameter, value: filter.rawValue)) }
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
         if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
             items.append(URLQueryItem(name: "q", value: query))
@@ -271,9 +287,20 @@ public actor ReadOnlyClient {
         request.queryItems = items
         // Preserve literal plus signs when the server decodes the query.
         request.percentEncodedQuery = request.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        let payload: MailboxPayload = try await load(request, requiring: .mailbox,
-                                                   reportsUnsupportedAttention: filter == .attention)
-        var page = payload.page
+        var page: Page
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        if let status = filter.sentStatus {
+            let payload: SentStatusPayload = try await load(request, requiring: .mailbox)
+            let expected = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard payload.status == status, payload.query.utf8.elementsEqual(expected.utf8)
+            else { throw Failure.invalidResponse }
+            page = payload.page
+        } else {
+            page = try await regularPage(request, filter: filter)
+        }
+        #else
+        page = try await regularPage(request, filter: filter)
+        #endif
         let rowFolder: Mailbox = folder == .archive ? .inbox : folder
         guard page.folder == folder,
               Set(page.messages.map(\.id)).count == page.messages.count,
@@ -283,6 +310,9 @@ public actor ReadOnlyClient {
         }
         for index in page.messages.indices {
             page.messages[index].clientID = clientID
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            page.messages[index].filteredStatus = filter.sentStatus
+            #endif
             #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
             page.messages[index].pageFolder = folder
             #endif
@@ -428,6 +458,52 @@ public actor ReadOnlyClient {
         let ok: Bool
         let data: T?
     }
+
+    private func regularPage(_ request: URLComponents, filter: MailboxFilter) async throws(Failure) -> Page {
+        let payload: MailboxPayload = try await load(request, requiring: .mailbox,
+                                                    reportsUnsupportedAttention: filter == .attention)
+        return payload.page
+    }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    static func validStatusCursor(_ cursor: String) -> Bool {
+        cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil
+    }
+
+    private struct SentStatusPayload: Decodable {
+        private enum Root: CodingKey { case page }
+        private enum Keys: CodingKey {
+            case deliveryStatus, query, filter, category, identityFilter, labelId, limit, nextCursor, messages
+        }
+        private struct Row: Decodable {
+            let deliveryStatus: SentMetadata.Status
+            let body: String
+        }
+        let page: Page
+        let status: SentMetadata.Status
+        let query: String
+
+        init(from decoder: Decoder) throws {
+            let root = try decoder.container(keyedBy: Root.self)
+            let values = try root.nestedContainer(keyedBy: Keys.self, forKey: .page)
+            page = try root.decode(Page.self, forKey: .page)
+            status = try values.decode(SentMetadata.Status.self, forKey: .deliveryStatus)
+            query = try values.decode(String.self, forKey: .query)
+            guard try values.decodeNil(forKey: .identityFilter),
+                  try values.decodeIfPresent(String.self, forKey: .labelId) == nil,
+                  try values.decode(String.self, forKey: .filter) == "all",
+                  try values.decode(String.self, forKey: .category) == "all",
+                  try values.decode(Int.self, forKey: .limit) == 40,
+                  page.messages.count <= 40, values.contains(.nextCursor),
+                  page.hasMore == (page.nextCursor != nil), !page.hasMore || !page.messages.isEmpty,
+                  page.nextCursor.map(ReadOnlyClient.validStatusCursor) ?? true
+            else { throw Failure.invalidResponse }
+            let rows = try values.decode([Row].self, forKey: .messages)
+            guard rows.allSatisfy({ $0.deliveryStatus == status && $0.body.isEmpty })
+            else { throw Failure.invalidResponse }
+        }
+    }
+    #endif
 
     private struct MailboxPayload: Decodable { let page: Page }
     private struct DetailPayload: Decodable { let detail: InboundDetail }
