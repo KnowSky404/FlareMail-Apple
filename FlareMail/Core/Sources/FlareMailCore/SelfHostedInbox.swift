@@ -383,6 +383,73 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
     }
 
+    public private(set) var serverDrafts: [ActiveDraft] = []
+    public private(set) var selectedServerDraft: ActiveDraft?
+    public private(set) var serverDraftText: String?
+    public private(set) var serverDraftLoading = false
+    public private(set) var serverDraftFailure = false
+    public var hasMoreDrafts: Bool { draftCursor != nil }
+    private var draftCursor: String?
+    private var draftCursors: Set<String> = []
+    private var draftReadStamp = UUID()
+
+    public func clearServerDrafts() {
+        draftReadStamp = UUID()
+        serverDraftLoading = false
+        serverDraftFailure = false
+        serverDrafts = []
+        draftCursors = []
+        draftCursor = nil
+        closeServerDraft()
+    }
+
+    public func closeServerDraft() {
+        selectedServerDraft = nil
+        serverDraftText = nil
+    }
+
+    public func loadServerDrafts(more: Bool = false) async {
+        guard status == .ready, !retired, !serverDraftLoading, !more || hasMoreDrafts else { return }
+        if !more { clearServerDrafts() }
+        await readDraftSnapshot(nil)
+    }
+
+    public func openServerDraft(id: String) async {
+        guard status == .ready, !retired, !serverDraftLoading, selectedServerDraft == nil,
+              let row = serverDrafts.first(where: { $0.id == id }) else { return }
+        await readDraftSnapshot(row)
+    }
+
+    private func readDraftSnapshot(_ row: ActiveDraft?) async {
+        serverDraftLoading = true
+        serverDraftFailure = false
+        let stamp = UUID()
+        draftReadStamp = stamp
+        defer { if draftReadStamp == stamp { serverDraftLoading = false } }
+        do {
+            let request = row.map { PREPasswordSession.DraftRead.active(id: $0.id) } ?? .list(cursor: draftCursor)
+            let bytes = try await session.readServerDrafts(request)
+            guard !retired, stamp == draftReadStamp, !Task.isCancelled else { return }
+            if let row {
+                serverDraftText = try row.text(bytes)
+                selectedServerDraft = row
+            } else {
+                let page = try ActiveDraft.page(bytes)
+                let combined = serverDrafts + page.messages
+                guard Set(combined.map(\.id)).count == combined.count,
+                      page.nextCursor.map({ !draftCursors.contains($0) }) ?? true
+                else { throw PREPasswordSession.Failure.invalidResponse }
+                serverDrafts = combined
+                draftCursor = page.nextCursor
+                if let draftCursor { draftCursors.insert(draftCursor) }
+            }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, stamp == draftReadStamp, !Task.isCancelled else { return }
+            serverDraftFailure = true
+        }
+    }
+
     public enum DraftEditorOutcome: Sendable {
         case saved, conflict, rejected, uncertain, retired
     }
@@ -536,6 +603,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearServerDrafts()
         mailboxEditsEnabled = false
         #endif
         #endif

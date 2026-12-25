@@ -14,6 +14,43 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
+    @MainActor func testExplicitActiveDraftReaderWithoutEdits() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://draft-expiry.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        selectWorkspaceTab(app, "Drafts")
+        let browse = app.buttons["View server drafts"]
+        guard revealFormElement(app, browse) else { return }
+        XCTAssertFalse(app.buttons["server-draft-row"].exists)
+        browse.tap()
+        let row = app.buttons["server-draft-row"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(row.label.contains("Library request"))
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let text = app.staticTexts["<b>Reserve the book</b>"]
+        XCTAssertTrue(text.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["hidden HTML"].exists || app.webViews.firstMatch.exists)
+        app.buttons["Back to drafts"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertFalse(text.exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["New plain-text draft"].exists)
+    }
+
     @MainActor func testDelayedReadKeepsOpenedBodyAndManualUnreadWins() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -118,7 +155,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         connect.tap()
         selectWorkspaceTab(app, "Drafts")
         XCTAssertTrue(app.staticTexts["Plain-text drafts"].waitForExistence(timeout: 8))
-        guard revealFormElement(app, app.staticTexts["Draft listing is not available in this version."],
+        guard revealFormElement(app, app.staticTexts["Browse saved drafts as read-only text."],
                                 requireHittable: false),
               revealFormElement(app, app.staticTexts["Enable mailbox changes in Settings to save plain-text drafts."],
                                 requireHittable: false) else { return }
