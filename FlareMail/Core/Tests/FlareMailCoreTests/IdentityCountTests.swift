@@ -55,6 +55,37 @@ private actor IdentityCountFixture {
              "archiveCount":1,"sentCount":2,"draftsCount":0,"starredCount":2,
              "trashCount":\(mode == "overflow" ? 9007199254740992 : 4)}}
             """
+        case let path where path.hasPrefix("/api/workspace/mailbox?") && path.contains("identity="):
+            let address = path.contains("identity=address:same")
+            let kind = address ? "address" : "domain"
+            let next = path.hasSuffix("&cursor=next_2")
+            let folder = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "folder" })?.value)
+            let unread = path.contains("&filter=unread")
+            let expected = "/api/workspace/mailbox?folder=\(folder)&identity=\(kind):same&limit=20"
+                + (unread ? "&filter=unread" : "") + (next ? "&cursor=next_2" : "")
+            #expect(route == expected)
+            if mode == "expiredPage" { return .init(status: 401, body: Data()) }
+            if mode == "latePage" && next { await withCheckedContinuation { release = $0 } }
+            let received = folder == "archive" || folder == "inbox"
+            let more = folder == "inbox" && (!next || mode == "cycle")
+            let source = received && !next ? "inbound" : "workspace"
+            let key = mode == "duplicatePage" || !next ? "email:1" : "workspace-2"
+            let linked = ["unlinked", "foreignPage"].contains(mode) ? "other" : "same"
+            let row = """
+            {"source":"\(mode == "duplicatePage" ? "inbound" : source)","id":"\(key)",
+             "folder":"\(received ? "inbox" : folder)","subject":"Scoped \(folder)","body":"private",
+             "read":\(mode == "readMismatch"),"sentAt":"2026-01-03T00:00:00.000Z",
+             "archivedAt":\(folder == "archive" && mode != "notArchived" ? #""2026-01-04T00:00:00.000Z""# : "null"),
+             "recipientAddressId":"\(received ? linked : "same")","senderAddressId":"\(received ? "same" : linked)",
+             "deliveryStatus":\(folder == "drafts" ? #""draft""# : "null")}
+            """
+            payload = """
+            {"page":{"folder":"\(folder)","query":"","category":"all","filter":"\(unread ? "unread" : "all")",
+             "identityFilter":{"kind":"\(mode == "echo" ? "wrong" : kind)","id":"same"},
+             "deliveryStatus":null,"limit":20,"messages":[\(row)],"hasMore":\(more),
+             "nextCursor":\(more ? #""next_2""# : "null")}}
+            """
         default:
             let response = try BundledReadDemo.response(for: url, paginated: true)
             return .init(status: response.status, body: response.data)
@@ -140,5 +171,77 @@ private actor IdentityCountFixture {
     #expect(model.identityCounts.selected == address && model.identityCounts.totals?.unreadCount == 0)
     await model.signOut()
     #expect(model.identityCounts.options.isEmpty && model.identityCounts.totals == nil)
+}
+@Test @MainActor func identityMailUsesSelectedScopeOnly() async throws {
+    let (model, service) = try await countSession()
+    await model.showIdentityMail(.inbox)
+    #expect(await service.requests.isEmpty)
+    await model.showCountIdentities()
+    let domain = try #require(model.identityCounts.options.first)
+    let address = try #require(model.identityCounts.options.last)
+    for option in [domain, address] {
+        await model.showCounts(for: option)
+        #expect(model.identityCounts.mail == nil)
+        for scope in IdentityMail.Scope.allCases {
+            await model.showIdentityMail(scope)
+            #expect(model.identityCounts.mail?.rows.map(\.subject) == ["Scoped " + scope.folder])
+            if scope == .inbox {
+                await model.moreIdentityMail()
+                #expect(model.identityCounts.mail?.rows.count == 2)
+                await model.showIdentityMail(.inbox)
+                #expect(model.identityCounts.mail?.rows.count == 1)
+                #expect(await service.requests.last?.contains("cursor") == false)
+            }
+            model.backToCounts()
+            #expect(model.identityCounts.mail == nil && model.identityCounts.selected == option)
+        }
+        model.backToCountIdentities()
+    }
+    #expect(model.inboxUnreadCount == 8 && model.folder == .inbox && !model.mailboxEditsEnabled)
+}
+
+@Test @MainActor func invalidIdentityMailNeverWidensScope() async throws {
+    for (mode, scope) in [("unlinked", IdentityMail.Scope.inbox), ("foreignPage", .sent),
+                          ("echo", .drafts), ("notArchived", .archive), ("readMismatch", .unread),
+                          ("cycle", .inbox), ("duplicatePage", .inbox), ("expiredPage", .inbox)] {
+        let (model, _) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(mode == "foreignPage" ? model.identityCounts.options.last : model.identityCounts.options.first)
+        await model.showCounts(for: option)
+        await model.showIdentityMail(scope)
+        if mode == "expiredPage" {
+            #expect(model.reader == nil && model.identityCounts.mail == nil)
+            continue
+        }
+        let paging = mode == "cycle" || mode == "duplicatePage"
+        if paging { await model.moreIdentityMail() }
+        #expect(model.identityCounts.mail?.failed == true)
+        #expect(model.identityCounts.mail?.rows.count == (paging ? 1 : 0))
+        #expect(model.inboxUnreadCount == 8)
+    }
+}
+
+@Test @MainActor func lateIdentityPageDoesNotCrossSelections() async throws {
+    let (model, service) = try await countSession("latePage")
+    await model.showCountIdentities()
+    let domain = try #require(model.identityCounts.options.first)
+    let address = try #require(model.identityCounts.options.last)
+    await model.showCounts(for: domain)
+    await model.showIdentityMail(.inbox)
+    let task = Task { await model.moreIdentityMail() }
+    for _ in 0..<1000 {
+        if await service.waiting { break }
+        await Task.yield()
+    }
+    try #require(await service.waiting)
+    model.backToCountIdentities()
+    await model.showCounts(for: address)
+    await model.showIdentityMail(.sent)
+    await service.resume()
+    await task.value
+    #expect(model.identityCounts.selected == address)
+    #expect(model.identityCounts.mail?.rows.map(\.subject) == ["Scoped sent"])
+    model.clearIdentityCounts()
+    #expect(model.identityCounts.mail == nil)
 }
 #endif

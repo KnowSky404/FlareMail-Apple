@@ -408,6 +408,39 @@ public final class SelfHostedInbox {
         await fetchIdentityCounts()
     }
 
+    public func backToCounts() { identityCounts.mail = nil }
+
+    public func showIdentityMail(_ scope: IdentityMail.Scope) async {
+        guard !retired, status == .ready, !Task.isCancelled, identityCounts.selected != nil,
+              identityCounts.totals != nil, !identityCounts.loading else { return }
+        identityCounts.mail = IdentityMail(scope: scope)
+        await fetchIdentityPage()
+    }
+
+    public func moreIdentityMail() async {
+        guard identityCounts.mail?.hasMore == true, identityCounts.mail?.failed == false else { return }
+        await fetchIdentityPage()
+    }
+
+    private func fetchIdentityPage() async {
+        guard !retired, status == .ready, !Task.isCancelled, let option = identityCounts.selected,
+              let page = identityCounts.mail, !page.loading else { return }
+        identityCounts.mail?.loading = true
+        defer {
+            if identityCounts.mail?.stamp == page.stamp { identityCounts.mail?.loading = false }
+        }
+        do {
+            let data = try await session.identityMail(for: option, scope: page.scope, cursor: page.cursor)
+            guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
+            let addresses = identityCounts.addressKeys(for: option)
+            try identityCounts.mail?.receive(data, option: option, addresses: addresses)
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
+            identityCounts.mail?.failed = true
+        }
+    }
+
     private func fetchIdentityCounts() async {
         let stamp = identityCounts.stamp
         identityCounts.loading = true

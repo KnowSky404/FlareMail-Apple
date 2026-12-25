@@ -1001,7 +1001,7 @@ struct SelfHostedInboxView: View {
                         drawerBrowserButton(.trash, title: "View Trash", icon: "trash")
                         drawerBrowserButton(.starred, title: "All starred", icon: "star")
                         drawerBrowserButton(.labels, title: "Labels", icon: "tag")
-                        drawerBrowserButton(.counts, title: "Counts by identity", icon: "number")
+                        drawerBrowserButton(.counts, title: "Mail by identity", icon: "person.crop.rectangle")
                         #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -2311,7 +2311,9 @@ private struct IdentityCountBrowser: View {
         let state = model.identityCounts
         NavigationStack {
             List {
-                if let selected = state.selected {
+                if let page = state.mail {
+                    messages(page)
+                } else if let selected = state.selected {
                     Button("Back to identities") {
                         request?.cancel()
                         model.backToCountIdentities()
@@ -2321,13 +2323,13 @@ private struct IdentityCountBrowser: View {
                         .accessibilityAddTraits(.isHeader)
                     if let totals = state.totals {
                         Section {
-                            count("Unread", totals.unreadCount, id: "unread")
-                            count("Total", totals.inboxCount, id: "inbox")
-                        } header: { Text("Inbox") }
+                            count("Unread", totals.unreadCount, scope: .unread)
+                            count("Inbox", totals.inboxCount, scope: .inbox)
+                        }
                         Section {
-                            count("Archive", totals.archiveCount, id: "archive")
-                            count("Sent", totals.sentCount, id: "sent")
-                            count("Drafts", totals.draftsCount, id: "drafts")
+                            count("Archive", totals.archiveCount, scope: .archive)
+                            count("Sent", totals.sentCount, scope: .sent)
+                            count("Drafts", totals.draftsCount, scope: .drafts)
                             count("Starred", totals.starredCount, id: "starred")
                             count("Trash", totals.trashCount, id: "trash")
                         }
@@ -2344,7 +2346,23 @@ private struct IdentityCountBrowser: View {
                     Text("No mailbox identities.")
                 }
             }
-            .navigationTitle("Counts by identity")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if state.mail != nil, let selected = state.selected {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button("Back to counts") {
+                            request?.cancel()
+                            model.backToCounts()
+                        }
+                        .frame(minHeight: 44)
+                        Text(verbatim: selected.name).font(.headline).accessibilityAddTraits(.isHeader)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .background(FlareMailDesign.surface)
+                }
+            }
+            .navigationTitle(title(state.mail?.scope))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2353,16 +2371,22 @@ private struct IdentityCountBrowser: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         request = Task {
-                            if let selected = state.selected {
+                            if let page = state.mail {
+                                await model.showIdentityMail(page.scope)
+                            } else if let selected = state.selected {
                                 await model.showCounts(for: selected)
                             } else {
                                 await model.showCountIdentities()
                             }
                         }
                     } label: {
-                        Label("Refresh counts", systemImage: "arrow.clockwise")
+                        if state.mail != nil {
+                            Label("Refresh messages", systemImage: "arrow.clockwise")
+                        } else {
+                            Label("Refresh counts", systemImage: "arrow.clockwise")
+                        }
                     }
-                    .disabled(state.loading)
+                    .disabled(state.loading || state.mail?.loading == true)
                 }
             }
         }
@@ -2395,6 +2419,60 @@ private struct IdentityCountBrowser: View {
                 }
             } header: { Text(title) }
         }
+    }
+
+    private func title(_ scope: IdentityMail.Scope?) -> LocalizedStringKey {
+        switch scope {
+        case .inbox: "Inbox"
+        case .unread: "Unread Inbox"
+        case .archive: "Archive"
+        case .sent: "Sent"
+        case .drafts: "Drafts"
+        case nil: "Mail by identity"
+        }
+    }
+
+    @ViewBuilder private func messages(_ page: IdentityMail) -> some View {
+        ForEach(page.rows) { row in
+            VStack(alignment: .leading, spacing: 4) {
+                if !row.read { Text("Unread").font(.caption.bold()).foregroundStyle(FlareMailDesign.action) }
+                if row.subject.isEmpty {
+                    Text("No subject").font(.headline)
+                } else {
+                    Text(verbatim: row.subject).font(.headline)
+                }
+                Text(row.date, format: .dateTime.year().month().day().hour().minute())
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if page.loading {
+            ProgressView()
+        } else if page.failed {
+            Text("Could not verify this page. Refresh or go back to counts.")
+        } else if page.rows.isEmpty {
+            Text("No messages")
+        } else if page.hasMore {
+            Button("Load more messages") {
+                request = Task { await model.moreIdentityMail() }
+            }
+        }
+    }
+
+    private func count(_ title: LocalizedStringKey, _ value: Int, scope: IdentityMail.Scope) -> some View {
+        Button {
+            request = Task { await model.showIdentityMail(scope) }
+        } label: {
+            HStack {
+                LabeledContent(title) { Text(value, format: .number).monospacedDigit() }
+                Image(systemName: "chevron.right").accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(value, format: .number))
+        .accessibilityIdentifier("identity-\(scope.rawValue)")
     }
 
     private func count(_ title: LocalizedStringKey, _ value: Int, id: String) -> some View {
