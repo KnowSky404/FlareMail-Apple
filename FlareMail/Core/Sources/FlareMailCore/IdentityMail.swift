@@ -17,7 +17,19 @@ public struct IdentityMail: Sendable {
         public let id, subject: String
         public let date: Date
         public let read: Bool
+        let token = UUID()
+        let target: MailCollection.Target?
+        public var canReadText: Bool { target != nil }
     }
+
+    public struct Reading: Sendable {
+        public let row: Row
+        public internal(set) var text: String?
+        public internal(set) var failed = false
+        let stamp = UUID()
+    }
+
+    public internal(set) var reading: Reading?
 
     public let scope: Scope
     public let category: Category
@@ -57,7 +69,7 @@ public struct IdentityMail: Sendable {
     }
 
     private struct Message: Decodable {
-        let inboxCategory: String?
+        let inboxCategory, messageId, envelopeRecipient: String?
         let source, folder, subject, id, sentAt: String
         let recipientAddressId, senderAddressId, archivedAt, deliveryStatus, deletedAt, quarantinedAt: String?
         let read: Bool
@@ -67,20 +79,30 @@ public struct IdentityMail: Sendable {
             guard id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   subject.utf8.count <= 4096, let date = MailSummaryTimestamp.parse(sentAt),
                   deletedAt == nil, quarantinedAt == nil else { throw invalid }
+            let target: MailCollection.Target?
             switch scope {
             case .inbox, .archive, .unread:
-                guard folder == "inbox", let recipientAddressId, addresses.contains(recipientAddressId),
+                guard folder == "inbox", let recipientAddressId, recipientAddressId.utf8.allSatisfy({ $0 < 128 }),
+                      addresses.contains(recipientAddressId),
                       source == "workspace" || (source == "inbound" && id.hasPrefix("email:") && id.count > 6),
                       scope != .unread || !read else { throw invalid }
                 if scope == .archive {
                     guard let archivedAt, MailSummaryTimestamp.parse(archivedAt) != nil else { throw invalid }
                 } else if archivedAt != nil { throw invalid }
+                target = .inboundSnapshot(id: id, folder: folder, source: source, sentAt: sentAt, messageId: messageId,
+                                          envelopeRecipient: envelopeRecipient, recipientAddressId: recipientAddressId)
             case .sent, .drafts:
                 guard folder == scope.folder, source == "workspace", archivedAt == nil,
-                      let senderAddressId, addresses.contains(senderAddressId),
+                      let senderAddressId, senderAddressId.utf8.allSatisfy({ $0 < 128 }),
+                      addresses.contains(senderAddressId),
                       (deliveryStatus == "draft") == (scope == .drafts) else { throw invalid }
+                if scope == .drafts, let draft = ActiveDraft.collectionSnapshot(
+                    id: id, subject: subject, sentAt: sentAt, folder: folder, source: source, deliveryStatus: deliveryStatus
+                ) {
+                    target = .draft(draft, senderID: senderAddressId)
+                } else { target = nil }
             }
-            return .init(id: source + ":" + id, subject: subject, date: date, read: read)
+            return .init(id: source + ":" + id, subject: subject, date: date, read: read, target: target)
         }
     }
 

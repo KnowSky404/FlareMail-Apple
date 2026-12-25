@@ -418,6 +418,26 @@ public final class SelfHostedInbox {
         await fetchIdentityPage()
     }
 
+    public func closeIdentityText() { identityCounts.mail?.reading = nil }
+
+    public func openIdentityText(_ row: IdentityMail.Row) async {
+        guard !retired, status == .ready, !Task.isCancelled, let page = identityCounts.mail,
+              !page.loading, page.reading == nil,
+              let current = page.rows.first(where: { $0.token == row.token }),
+              let target = current.target else { return }
+        let selection = IdentityMail.Reading(row: current)
+        identityCounts.mail?.reading = selection
+        do {
+            let text = try await session.readCollectionText(target)
+            guard !retired, identityCounts.mail?.reading?.stamp == selection.stamp, !Task.isCancelled else { return }
+            identityCounts.mail?.reading?.text = text
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, identityCounts.mail?.reading?.stamp == selection.stamp, !Task.isCancelled else { return }
+            identityCounts.mail?.reading?.failed = true
+        }
+    }
+
     public func moreIdentityMail() async {
         guard identityCounts.mail?.hasMore == true, identityCounts.mail?.failed == false else { return }
         await fetchIdentityPage()
@@ -425,7 +445,7 @@ public final class SelfHostedInbox {
 
     private func fetchIdentityPage() async {
         guard !retired, status == .ready, !Task.isCancelled, let option = identityCounts.selected,
-              let page = identityCounts.mail, !page.loading else { return }
+              let page = identityCounts.mail, page.reading == nil, !page.loading else { return }
         identityCounts.mail?.loading = true
         defer {
             if identityCounts.mail?.stamp == page.stamp { identityCounts.mail?.loading = false }

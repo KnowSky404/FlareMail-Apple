@@ -2312,7 +2312,24 @@ private struct IdentityCountBrowser: View {
         NavigationStack {
             List {
                 if let page = state.mail {
-                    messages(page)
+                    if let reading = page.reading {
+                        VStack(alignment: .leading, spacing: 4) { summary(reading.row) }
+                        if let text = reading.text {
+                            if text.isEmpty {
+                                Text("No plain text available.")
+                            } else {
+                                Text(verbatim: text)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("identity-plain-text")
+                            }
+                        } else if reading.failed {
+                            Text("Could not verify this message. Return to the list and refresh.")
+                        } else {
+                            ProgressView()
+                        }
+                    } else {
+                        messages(page)
+                    }
                 } else if let selected = state.selected {
                     Button("Back to identities") {
                         request?.cancel()
@@ -2349,13 +2366,23 @@ private struct IdentityCountBrowser: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let page = state.mail, let selected = state.selected {
                     VStack(alignment: .leading, spacing: 4) {
-                        Button("Back to counts") {
-                            request?.cancel()
-                            model.backToCounts()
+                        if page.reading != nil {
+                            Button("Back to messages") {
+                                request?.cancel()
+                                model.closeIdentityText()
+                            }
+                            .frame(minHeight: 44)
+                        } else {
+                            Button("Back to counts") {
+                                request?.cancel()
+                                model.backToCounts()
+                            }
+                            .frame(minHeight: 44)
                         }
-                        .frame(minHeight: 44)
                         Text(verbatim: selected.name).font(.headline).accessibilityAddTraits(.isHeader)
-                        if page.scope == .inbox || page.scope == .unread {
+                        if page.reading != nil {
+                            if page.category != .all { Text(categoryTitle(page.category)).font(.subheadline) }
+                        } else if page.scope == .inbox || page.scope == .unread {
                             Menu {
                                 ForEach(IdentityMail.Category.allCases, id: \.self) { category in
                                     Button(categoryTitle(category)) {
@@ -2400,7 +2427,7 @@ private struct IdentityCountBrowser: View {
                             Label("Refresh counts", systemImage: "arrow.clockwise")
                         }
                     }
-                    .disabled(state.loading || state.mail?.loading == true)
+                    .disabled(state.loading || state.mail?.loading == true || state.mail?.reading != nil)
                 }
             }
         }
@@ -2458,17 +2485,33 @@ private struct IdentityCountBrowser: View {
         }
     }
 
+    @ViewBuilder private func summary(_ row: IdentityMail.Row) -> some View {
+        if !row.read { Text("Unread").font(.caption.bold()).foregroundStyle(FlareMailDesign.action) }
+        if row.subject.isEmpty {
+            Text("No subject").font(.headline)
+        } else {
+            Text(verbatim: row.subject).font(.headline)
+        }
+        Text(row.date, format: .dateTime.year().month().day().hour().minute())
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
     @ViewBuilder private func messages(_ page: IdentityMail) -> some View {
         ForEach(page.rows) { row in
             VStack(alignment: .leading, spacing: 4) {
-                if !row.read { Text("Unread").font(.caption.bold()).foregroundStyle(FlareMailDesign.action) }
-                if row.subject.isEmpty {
-                    Text("No subject").font(.headline)
-                } else {
-                    Text(verbatim: row.subject).font(.headline)
+                summary(row)
+                if row.canReadText {
+                    Button {
+                        request = Task { await model.openIdentityText(row) }
+                    } label: {
+                        Label("Read plain text", systemImage: "doc.plaintext")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(page.loading)
+                    .accessibilityHint(Text(verbatim: row.subject))
+                    .accessibilityIdentifier("identity-read-text")
                 }
-                Text(row.date, format: .dateTime.year().month().day().hour().minute())
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         if page.loading {

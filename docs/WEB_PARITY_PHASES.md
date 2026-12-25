@@ -12,7 +12,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories | scoped detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
@@ -159,7 +159,7 @@ Independent review of identity attribution and request lifetime required.
 - B3. Same-scope cursor only. Refresh starts over. Reject duplicate row
   keys, malformed and cyclic cursors. Cancel or discard late responses after
   Back, dismissal or scope change. Retire on 401. No Owner-wide fallback.
-- B4. Retain only key, subject, date and read flag. No body, send, edit or
+- B4. Retain key, subject, date, read flag and P2-I binding fields. No list body, send, edit or
   automatic read, and no change to global badge, reader, search or cursor.
   Test synthetic pages, malicious mismatches and a real drawer round trip.
 
@@ -200,3 +200,27 @@ can resolve a same-ID draft when a workspace message is absent.
   A 401 retires the session. No fallback or hidden retry.
 - R4. Synthetic tests cover both routes, colliding Sent/draft IDs, stale
   selection, late responses, rejection, and returning to a split reader.
+
+## P2-I v1 · Identity mail reader · C2 / R2
+
+Web c655e89, same Owner session, inbound detail and active draft GETs as
+P2-R. The list and both handlers use workspace/shared.ts address keys.
+One writer, independent review required for scope and lifetime.
+
+- I-R1. Only an explicit tap on the current scoped row can load literal text.
+  Bind inbound Inbox, Unread and Archive to the exact recipientAddressId,
+  envelope, RFC Message-ID and time. Require the exact senderAddressId for
+  active drafts in addition to the P2-R snapshot. A different address in
+  the same domain is still a mismatch. Never infer ownership from headers.
+- I-R2. Keep the selected identity and folder visible. Back restores category,
+  cursor and loaded pages. Reject stale taps, mismatches and late replies
+  across Back, refresh, identity changes, dismissal and retirement. A 401
+  clears the session. No hidden fetch, mutation, global badge or sender change.
+- I-R3. Category, unread and folder reflect the list snapshot. Neither GET
+  verifies continued membership. Unsupported rows stay summaries. Sent
+  requires a server contract scoped to the active Owner and nondeleted
+  workspace Sent row, with exact source, folder, ID, senderAddressId and
+  version bound to the returned text. Missing rows must never fall through
+  to drafts. No generic body request, editing, HTML, links or attachment I/O.
+- Verify with synthetic transport and drawer navigation including pagination,
+  retained identity, draft sender changes, stale selection and a Sent collision.

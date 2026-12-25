@@ -32,9 +32,11 @@ private actor IdentityCountFixture {
         case "/api/workspace/mail-identities":
             let domain = #"{"id":"same","domain_name":"example.invalid"}"#
             let address = #"{"id":"same","domain_id":"same","email":"team@example.invalid","send_enabled":0,"signature":"private"}"#
+            let sibling = #"{"id":"other","domain_id":"same","email":"second@example.invalid"}"#
+            let extra = mode.hasPrefix("other") ? "," + sibling : ""
             payload = """
             {"domains":[\(domain)\(mode == "duplicate" ? "," + domain : "")],
-             "addresses":[\(address)],"providerConfiguration":{"hidden":true}}
+             "addresses":[\(address)\(extra)],"providerConfiguration":{"hidden":true}}
             """.replacingOccurrences(of: "team@example.invalid", with: mode == "foreign" ? "team@other.invalid" : "team@example.invalid")
                .replacingOccurrences(of: "same", with: mode == "unsafe" ? "bad&filter" : "same")
         case "/api/workspace/mailbox/metrics?identity=domain:same",
@@ -55,6 +57,20 @@ private actor IdentityCountFixture {
              "archiveCount":1,"sentCount":2,"draftsCount":0,"starredCount":2,
              "trashCount":\(mode == "overflow" ? 9007199254740992 : 4)}}
             """
+        case "/api/workspace/messages/email:1/detail":
+            if mode == "lateDetail" { await withCheckedContinuation { release = $0 } }
+            if mode == "expiredDetail" { return .init(status: 401, body: Data()) }
+            payload = """
+            {"detail":{"date":"2026-01-03T00:00:00.000Z","messageId":"<msg@example.invalid>",
+             "envelopeRecipient":"team@example.invalid","recipientAddressId":"\(mode == "otherRecipient" ? "other" : "same")",
+             "body":"<b>Inbound</b>","html":"hidden"}}
+            """
+        case "/api/workspace/drafts/shared?active=1":
+            payload = """
+            {"message":{"id":"shared","source":"workspace","folder":"drafts","deliveryStatus":"draft",
+             "sentAt":"2026-01-03T00:00:00.000Z","subject":"Scoped drafts","body":"Draft text","bcc":"hidden",
+             "senderAddressId":\(mode == "missingSender" ? "null" : mode == "otherSender" ? #""other""# : #""same""#)}}
+            """
         case let path where path.hasPrefix("/api/workspace/mailbox?") && path.contains("identity="):
             let address = path.contains("identity=address:same")
             let kind = address ? "address" : "domain"
@@ -73,11 +89,12 @@ private actor IdentityCountFixture {
             let received = folder == "archive" || folder == "inbox"
             let more = folder == "inbox" && (!next || mode == "cycle")
             let source = received && !next ? "inbound" : "workspace"
-            let key = mode == "duplicatePage" || !next ? "email:1" : "workspace-2"
+            let key = !received ? "shared" : mode == "duplicatePage" || !next ? "email:1" : "workspace-2"
             let linked = ["unlinked", "foreignPage"].contains(mode) ? "other" : "same"
             let row = """
             {"source":"\(mode == "duplicatePage" ? "inbound" : source)","id":"\(key)",
              "folder":"\(received ? "inbox" : folder)","subject":"Scoped \(folder)","body":"private",
+             "messageId":"\(mode == "noProof" ? "" : "<msg@example.invalid>")","envelopeRecipient":"team@example.invalid",
              "inboxCategory":"\(mode == "wrongRow" ? "updates" : category)",
              "read":\(mode == "readMismatch"),"sentAt":"2026-01-03T00:00:00.000Z",
              "archivedAt":\(folder == "archive" && mode != "notArchived" ? #""2026-01-04T00:00:00.000Z""# : "null"),
@@ -279,5 +296,99 @@ private actor IdentityCountFixture {
         await model.showIdentityMail(.inbox, category: .primary)
         #expect(model.identityCounts.mail?.failed == true && model.identityCounts.mail?.rows.isEmpty == true)
     }
+}
+
+@Test @MainActor func identityTextRequiresCurrentExplicitRowAndPreservesPages() async throws {
+    let (model, service) = try await countSession()
+    await model.showCountIdentities()
+    for option in model.identityCounts.options {
+        await model.showCounts(for: option)
+        for scope in IdentityMail.Scope.allCases {
+            let category: IdentityMail.Category = scope == .unread ? .updates : .all
+            await model.showIdentityMail(scope, category: category)
+            let row = try #require(model.identityCounts.mail?.rows.first)
+            let count = await service.requests.count
+            #expect(model.identityCounts.mail?.reading == nil)
+            #expect(row.canReadText == (scope != .sent))
+            await model.openIdentityText(row)
+            if scope == .sent {
+                #expect(model.identityCounts.mail?.reading == nil)
+                #expect(await service.requests.count == count)
+                continue
+            }
+            #expect(model.identityCounts.mail?.reading?.text == (scope == .drafts ? "Draft text" : "<b>Inbound</b>"))
+            await model.moreIdentityMail()
+            await model.openIdentityText(row)
+            #expect(await service.requests.count == count + 1)
+            model.closeIdentityText()
+            #expect(model.identityCounts.mail?.reading == nil && model.identityCounts.selected == option)
+            #expect(model.identityCounts.mail?.category == category)
+            if scope == .unread {
+                await model.moreIdentityMail()
+                let rows = try #require(model.identityCounts.mail?.rows)
+                #expect(rows.count == 2 && rows.last?.canReadText == false)
+                await model.openIdentityText(row)
+                model.closeIdentityText()
+                #expect(model.identityCounts.mail?.rows.count == 2)
+            }
+            await model.showIdentityMail(scope, category: category)
+            let refreshed = await service.requests.count
+            await model.openIdentityText(row)
+            #expect(await service.requests.count == refreshed)
+        }
+        model.backToCountIdentities()
+    }
+    #expect(model.inboxUnreadCount == 8 && !model.mailboxEditsEnabled)
+}
+
+@Test @MainActor func identityTextRejectsUnprovenOrChangedAddressAndExpires() async throws {
+    for mode in ["otherSender", "missingSender", "otherRecipient", "noProof", "expiredDetail"] {
+        let (model, service) = try await countSession(mode)
+        await model.showCountIdentities()
+        let domain = try #require(model.identityCounts.options.first)
+        await model.showCounts(for: domain)
+        await model.showIdentityMail(mode.hasSuffix("Sender") ? .drafts : .archive)
+        let row = try #require(model.identityCounts.mail?.rows.first)
+        let count = await service.requests.count
+        await model.openIdentityText(row)
+        #expect(model.identityCounts.mail?.reading?.text == nil)
+        if mode == "expiredDetail" {
+            #expect(model.identityCounts.mail == nil && model.reader == nil && model.inboxUnreadCount == nil)
+        } else if mode == "noProof" {
+            #expect(!row.canReadText && model.identityCounts.mail?.reading == nil)
+            #expect(await service.requests.count == count)
+        } else {
+            #expect(model.identityCounts.mail?.reading?.failed == true)
+            #expect(await service.requests.count == count + 1)
+        }
+    }
+}
+
+@Test @MainActor func identityTextLateResponseCannotReplaceAnotherIdentity() async throws {
+    let (model, service) = try await countSession("lateDetail")
+    await model.showCountIdentities()
+    let domain = try #require(model.identityCounts.options.first)
+    let address = try #require(model.identityCounts.options.last)
+    await model.showCounts(for: domain)
+    await model.showIdentityMail(.inbox)
+    let row = try #require(model.identityCounts.mail?.rows.first)
+    let task = Task { await model.openIdentityText(row) }
+    for _ in 0..<1000 {
+        if await service.waiting { break }
+        await Task.yield()
+    }
+    try #require(await service.waiting)
+    model.closeIdentityText()
+    model.backToCountIdentities()
+    await model.showCounts(for: address)
+    await model.showIdentityMail(.drafts)
+    let draft = try #require(model.identityCounts.mail?.rows.first)
+    await model.openIdentityText(draft)
+    await service.resume()
+    await task.value
+    #expect(model.identityCounts.selected == address)
+    #expect(model.identityCounts.mail?.reading?.text == "Draft text")
+    model.clearIdentityCounts()
+    #expect(model.identityCounts.mail == nil)
 }
 #endif
