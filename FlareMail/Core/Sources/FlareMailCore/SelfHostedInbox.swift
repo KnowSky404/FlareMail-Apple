@@ -634,6 +634,41 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var notices = DeliveryNotices()
+
+    public func clearNotices() { notices = DeliveryNotices() }
+
+    public func loadNotices(view: DeliveryNotices.View = .pending, kind: DeliveryNotices.Kind? = nil) async {
+        guard !retired, status == .ready, !Task.isCancelled, !notices.loading else { return }
+        notices = DeliveryNotices(view: view, kind: kind)
+        await fetchNotices()
+    }
+
+    public func refreshNotices() async {
+        await loadNotices(view: notices.view, kind: notices.kind)
+    }
+
+    public func moreNotices() async {
+        guard !retired, status == .ready, !Task.isCancelled, !notices.loading, notices.hasMore else { return }
+        await fetchNotices()
+    }
+
+    private func fetchNotices() async {
+        let stamp = UUID()
+        notices.stamp = stamp
+        notices.loading = true
+        defer { if stamp == notices.stamp { notices.loading = false } }
+        do {
+            let data = try await session.deliveryNotices(view: notices.view, kind: notices.kind, cursor: notices.cursor)
+            guard !retired, stamp == notices.stamp, !Task.isCancelled else { return }
+            try notices.append(data)
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, stamp == notices.stamp, !Task.isCancelled else { return }
+            notices.failed = true
+        }
+    }
+
     public private(set) var trashRows: [TrashSummary] = []
     public private(set) var trashLoading = false
     public private(set) var trashFailure = false
@@ -931,6 +966,7 @@ public final class SelfHostedInbox {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         clearIdentityCounts()
         clearCollection()
+        clearNotices()
         clearTrash()
         clearServerDrafts()
         mailboxEditsEnabled = false

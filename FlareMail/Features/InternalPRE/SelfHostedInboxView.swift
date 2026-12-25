@@ -133,7 +133,7 @@ struct SelfHostedInboxView: View {
     }
     @State private var draftEditor: DraftEditorRoute?
     private enum DrawerBrowser: String, Identifiable {
-        case trash, starred, labels, counts
+        case trash, starred, labels, counts, notices
         var id: String { rawValue }
     }
     private struct SentTarget: Identifiable {
@@ -261,6 +261,7 @@ struct SelfHostedInboxView: View {
                 switch browser {
                 case .counts: IdentityCountBrowser(model: model)
                 case .trash: OwnerTrashBrowser(model: model)
+                case .notices: DeliveryNoticeBrowser(model: model)
                 case .starred: MailCollectionBrowser(model: model, section: .starred)
                 case .labels: MailCollectionBrowser(model: model, section: .labels)
                 }
@@ -1162,6 +1163,7 @@ struct SelfHostedInboxView: View {
                         drawerBrowserButton(.starred, title: "All starred", icon: "star")
                         drawerBrowserButton(.labels, title: "Labels", icon: "tag")
                         drawerBrowserButton(.counts, title: "Mail by identity", icon: "person.crop.rectangle")
+                        drawerBrowserButton(.notices, title: "Delivery issues", icon: "exclamationmark.bubble")
                         #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -3205,6 +3207,117 @@ private struct MailCollectionBrowser: View {
         case .archive: "Archive"
         case .sent: "Sent"
         case .drafts: "Drafts"
+        }
+    }
+}
+
+private struct DeliveryNoticeBrowser: View {
+    let model: SelfHostedInbox
+    @Environment(\.dismiss) private var dismiss
+    @State private var started = false
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        let page = model.notices
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Issue view", selection: Binding(get: { page.view }, set: { view in
+                        request = Task { await model.loadNotices(view: view, kind: page.kind) }
+                    })) {
+                        Text("Pending").tag(DeliveryNotices.View.pending)
+                        Text("History").tag(DeliveryNotices.View.history)
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("Issue type", selection: Binding(get: { page.kind }, set: { kind in
+                        request = Task { await model.loadNotices(view: page.view, kind: kind) }
+                    })) {
+                        Text("All types").tag(DeliveryNotices.Kind?.none)
+                        ForEach(DeliveryNotices.Kind.allCases, id: \.self) { kind in
+                            Text(title(kind)).tag(Optional(kind))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("issue-kind")
+                    if let total = page.pendingCount, let date = page.asOf {
+                        LabeledContent("All pending issues") { Text(verbatim: String(total)) }
+                        LabeledContent("As of") {
+                            Text(date, format: .dateTime.year().month().day().hour().minute())
+                        }
+                    }
+                } footer: {
+                    Text("The pending total includes all issue types. Viewing an issue leaves it unchanged.")
+                }
+                .disabled(page.loading)
+                .listRowBackground(FlareMailDesign.surface)
+
+                ForEach(page.rows) { row in
+                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                        if row.subject.isEmpty { Text("No subject").font(.headline) }
+                        else { Text(verbatim: row.subject).font(.headline) }
+                        if !row.sender.isEmpty { Text(verbatim: row.sender).font(.subheadline) }
+                        ViewThatFits(in: .horizontal) {
+                            HStack { Text(title(row.kind)); Spacer(); Text(state(row.state)) }
+                            VStack(alignment: .leading) { Text(title(row.kind)); Text(state(row.state)) }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        Text(row.occurredAt, format: .dateTime.year().month().day().hour().minute())
+                            .font(FlareMailDesign.Typography.metadata)
+                            .foregroundStyle(FlareMailDesign.secondaryText)
+                    }
+                    .foregroundStyle(FlareMailDesign.primaryText)
+                    .listRowBackground(FlareMailDesign.surface)
+                }
+                if page.loading {
+                    ProgressView()
+                } else if page.failed {
+                    Text("Could not load delivery issues. Refresh to try again.")
+                } else if started && page.rows.isEmpty {
+                    Text("No issues in this view.")
+                } else if page.hasMore {
+                    Button("Load more issues") { request = Task { await model.moreNotices() } }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle("Delivery issues")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh issues") { request = Task { await model.refreshNotices() } }
+                        .disabled(page.loading)
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            await model.loadNotices()
+        }
+        .onDisappear {
+            request?.cancel()
+            model.clearNotices()
+        }
+    }
+
+    private func title(_ kind: DeliveryNotices.Kind) -> LocalizedStringKey {
+        switch kind {
+        case .delayed: "Delayed"
+        case .failed: "Failed"
+        case .bounced: "Bounced"
+        case .complained: "Complaint reported"
+        case .suppressed: "Suppressed"
+        case .stalled: "Submission stalled"
+        }
+    }
+
+    private func state(_ value: DeliveryNotices.State) -> LocalizedStringKey {
+        switch value {
+        case .open: "Pending"
+        case .acknowledged: "Acknowledged"
+        case .resolved: "Resolved"
+        case .superseded: "Superseded"
         }
     }
 }
