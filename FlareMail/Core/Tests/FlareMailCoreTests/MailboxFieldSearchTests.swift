@@ -50,3 +50,75 @@ private actor ScopedFieldSearchFixture {
     let rejected = try #require(URLComponents(url:(await fake.urls)[1],resolvingAgainstBaseURL:false)?.queryItems)
     #expect(rejected.contains(URLQueryItem(name:"q",value:"unknown:word")) && rejected.contains(URLQueryItem(name:"filter",value:"starred")))
 }
+
+@Test func combinedSearchQuotesEveryValueAndUsesOneAttachmentChoice() throws {
+    var form = MailboxSearchForm()
+    #expect(form.query == nil)
+    form.attachment = .absent
+    #expect(form.query == "attachment:no")
+    form.attachment = .present
+    form.from = "  a+b@example.invalid "
+    form.to = "reader"
+    form.cc = #"team" is:trash"#
+    form.subject = #"x\y"#
+    form.label = "Customer: reply"
+    #expect(form.query == #"from:"a+b@example.invalid" to:"reader" cc:"team\" is:trash" subject:"x\\y" label:"Customer: reply" attachment:yes"#)
+    form = MailboxSearchForm()
+    form.cc = "   "
+    #expect(form.query == nil)
+    form.cc = "\"\u{0301} is:trash"
+    #expect(form.query == "cc:\"\\\"\u{0301} is:trash\"")
+    form = MailboxSearchForm()
+    form.subject = String(repeating: "🍎", count: 95)
+    #expect(form.query?.utf16.count == 200)
+    form.attachment = .present
+    #expect(form.query == nil)
+}
+
+@Test func combinedSearchUsesUTCAndRejectsEmptyIntervals() throws {
+    var form = MailboxSearchForm()
+    let iso = ISO8601DateFormatter()
+    form.start = try #require(iso.date(from: "2024-03-01T00:01:00+01:00"))
+    form.end = try #require(iso.date(from: "2024-03-01T00:00:00Z"))
+    form.dateFilter = .day
+    #expect(form.query == "date:2024-02-29")
+    form.dateFilter = .since
+    #expect(form.query == "after:2024-02-29")
+    form.dateFilter = .before
+    #expect(form.query == "before:2024-03-01")
+    form.dateFilter = .range
+    #expect(form.query == "after:2024-02-29 before:2024-03-01")
+    form.end = form.start.addingTimeInterval(1)
+    #expect(form.invalidDates && form.query == nil)
+    form.end = form.start.addingTimeInterval(-86400)
+    #expect(form.invalidDates && form.query == nil)
+    form.start = Date(timeIntervalSince1970: .nan)
+    form.dateFilter = .day
+    #expect(form.invalidDates && form.query == nil)
+}
+
+@Test func combinedSearchBindsCursorFilterAndMailboxToCompleteQuery() async throws {
+    let origin = try #require(URL(string: "https://fields.synthetic.example"))
+    let fake = ScopedFieldSearchFixture()
+    let client = try ReadOnlyClient(origin: origin, ownerID: "synthetic",
+        session: .authorized(origin: origin, ownerID: "synthetic", capabilities: [.mailbox], expiresAt: .distantFuture)
+    ) { try await fake.get($0) }
+    var form = MailboxSearchForm()
+    form.cc = "team+dev@example.invalid"
+    form.attachment = .absent
+    let query = try #require(form.query)
+    for cursor in [nil, "cursor+two"] as [String?] {
+        _ = try await client.mailbox(.archive, cursor: cursor, query: query, filter: .unread)
+    }
+    let urls = await fake.urls
+    #expect(urls.count == 2)
+    for (index, url) in urls.enumerated() {
+        let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let items = try #require(parts.queryItems)
+        #expect(items.filter { $0.name == "q" }.map(\.value) == [#"cc:"team+dev@example.invalid" attachment:no"#])
+        #expect(items.contains(URLQueryItem(name: "folder", value: "archive")))
+        #expect(items.contains(URLQueryItem(name: "filter", value: "unread")))
+        #expect(items.contains(URLQueryItem(name: "cursor", value: "cursor+two")) == (index == 1))
+        #expect(parts.percentEncodedQuery?.contains("team%2Bdev") == true)
+    }
+}

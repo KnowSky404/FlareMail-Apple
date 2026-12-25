@@ -13,7 +13,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
-| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
+| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates | Delivery status, category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, dwell/explicit read, star and archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
@@ -251,3 +251,41 @@ CID capabilities. No source document, attributes or URLs enter a browser.
   invalid documents, resource and script attempts, late replies, expiry,
   metadata and existing reader behavior. Full visual fidelity, images,
   attachment export and Sent remain separate work.
+
+## P4-A dependency · Verified inbound export
+
+Web c655e89 does verify owned attachment bytes server-side for new rows.
+However, src/lib/server/db/attachments.ts listAttachmentsForMessage selects
+both inbound and message relations by owner and bare message ID. The download
+handler strips the inbound prefix before findOwnedAttachment, which can also
+resolve either relation. The detail omits relation and digest. Legacy inbound
+rows without a checksum may pass size verification and produce the same 200
+headers as verified rows. No client can distinguish those outcomes by length,
+MIME or Content-Disposition. The native reader therefore keeps metadata only.
+
+Before export, require an upstream inbound-only detail and download binding
+for the same Owner, typed message ID and attachment ID, plus an authenticated
+expected digest and length for the exact bytes. Reject absent or unverified
+digests. Keep explicit user selection, bounded streaming, no inline display
+and a safe user-selected destination as native requirements.
+
+## P1-Q v1 · Combined mailbox search · C2 / R1
+
+One writer. Review query construction, scope and UI lifetime independently.
+Web c655e89, docs/API.md, domain/mail/search-query.ts, server/search/fts.ts,
+workspace/mailbox-query.ts, workspace/mailbox.ts and db/mailbox.ts.
+
+- Q1. Offer a separate structured draft alongside existing raw and single
+  field search. Combine quoted From, To, Cc, Subject and Label values with
+  attachment presence and UTC day or date bounds. No Bcc or file contents.
+  Leave parsing, indexing and ownership checks to the existing mailbox GET.
+- Q2. Escape quotes and backslashes before checking the final 200 UTF-16
+  units. UTC lower bounds include midnight and upper bounds exclude it.
+  Reject empty advanced forms, invalid dates and reversed or empty ranges.
+  Never submit raw syntax inside structured fields or clip the request.
+- Q3. Only Search applies changes. Keep the current applied query visible,
+  retain folder, filter and pagination bindings, and collapse the form on
+  submit. Clear resets both drafts and removes the query explicitly. Clear
+  on retirement. No widened fallback after a server error or new authority.
+- Q4. Exercise injected literals, UTC boundaries, filter-only queries,
+  encoded pagination, rejected requests and the real synthetic inbox UI.
