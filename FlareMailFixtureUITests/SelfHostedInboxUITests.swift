@@ -286,6 +286,43 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testDeliveryIssueViewsAreExplicitAndReadOnly() {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        let notices = app.buttons["drawer-notices"]
+        XCTAssertTrue(notices.waitForExistence(timeout: 8))
+        let first = app.staticTexts["Book delivery"]
+        XCTAssertFalse(first.exists)
+        notices.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Hidden provider text"].exists)
+        app.buttons["Load more issues"].tap()
+        let second = app.staticTexts["Desk delivery"]
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.exists)
+        app.buttons["History"].tap()
+        let earlier = app.staticTexts["Earlier delivery"]
+        XCTAssertTrue(earlier.waitForExistence(timeout: 8))
+        XCTAssertFalse(first.exists || second.exists)
+        app.buttons["issue-kind"].tap()
+        app.buttons["Bounced"].tap()
+        let bounced = app.staticTexts["Earlier bounce"]
+        XCTAssertTrue(bounced.waitForExistence(timeout: 8))
+        XCTAssertFalse(earlier.exists)
+        XCTAssertTrue(app.staticTexts["All pending issues, 2"].exists)
+        XCTAssertFalse(app.buttons["Retry"].exists || app.buttons["Acknowledge"].exists)
+        app.buttons["Refresh issues"].tap()
+        XCTAssertTrue(bounced.waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(bounced.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Load more messages"].exists)
+        drawer.tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
     @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]

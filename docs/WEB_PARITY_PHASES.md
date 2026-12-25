@@ -19,7 +19,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
-| P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
+| P5 operations | Selected-row state, send acceptance, P5-A delivery issue list and owner-wide pending count | delivery timeline, acknowledgement, reopening, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
@@ -462,3 +462,26 @@ star, FTS fields, labels, attachment presence and draft update date.
   outstanding work. A late 401 still retires the session.
 - D4. Use synthetic tests for scope mismatch, cursor chaining, stale pages
   and interaction. No changes to editing, saving, sending or account scope.
+
+## P5-A · Read delivery issues · C2 / R2
+
+Pinned Web c655e89. GET /api/workspace/attention requires a mailbox session.
+server/db/delivery-attention.ts:63–100 joins the same Owner's non-deleted
+Sent rows, pages incidents by eligible time and numeric ID, and returns a
+separate Owner-wide pending summary in the same batch. The count is neither
+a message count nor a count of the visible type. list-cursor.ts binds the
+opaque cursor to the Owner, view and kind. Reopened incidents may retain
+their previous acknowledgement timestamp.
+
+- A1. Only an explicit drawer selection opens the read-only list. Use the
+  existing sheet lifecycle that suspends automatic read and blocks competing
+  editors. No notification permission, background polling, summary POST,
+  acknowledgement, retry, send, or link to a generic message endpoint.
+- A2. Pending and History are distinct from the Sent mailbox filter.
+  Support the six issue kinds, reset paging on changes, preserve scope on
+  refresh and keep Owner-wide pending totals separate from displayed rows.
+- A3. Reject wrong states or kinds, malformed or duplicate rows, invalid
+  summary snapshots and cursor loops. Show no provider payload, raw message
+  IDs, URLs or untrusted HTML. Never retry a rejected scope more broadly.
+- A4. Drop dismissed requests, including late pages. Retire even after a
+  cancelled 401. Use synthetic sessions and test the drawer flow and return.

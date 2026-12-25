@@ -422,6 +422,30 @@ extension SelfHostedInbox {
                     "limit":20,"messages":[\(message)],"hasMore":\(more),"nextCursor":\(more ? #""part_2""# : "null")}}}
                     """.utf8))
                 }
+                if url.path == "/api/workspace/attention" {
+                    let subject: String
+                    let state: String
+                    let kind: String
+                    let next: String
+                    switch url.query {
+                    case "view=pending&limit=20":
+                        (subject, state, kind, next) = ("Book delivery", "open", "failed", #""page_2""#)
+                    case "view=pending&limit=20&cursor=page_2":
+                        (subject, state, kind, next) = ("Desk delivery", "open", "delayed", "null")
+                    case "view=history&limit=20":
+                        (subject, state, kind, next) = ("Earlier delivery", "acknowledged", "delayed", "null")
+                    case "view=history&limit=20&kind=bounced":
+                        (subject, state, kind, next) = ("Earlier bounce", "acknowledged", "bounced", "null")
+                    default: return .init(status: 400, body: Data())
+                    }
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"notices":[{"id":\(kind == "failed" ? 21 : 20),"version":5,
+                    "messageId":"demo-sent","kind":"\(kind)","state":"\(state)","subject":"\(subject)",
+                    "sender":"reader@demo.example","occurredAt":"2026-01-02T00:00:00.000Z",
+                    "acknowledgedAt":"2026-01-03T00:00:00.000Z","closedAt":null,"payloadPreview":"Hidden provider text"}],
+                    "nextCursor":\(next),"summary":{"pendingCount":2,"snapshot":{"version":9,"asOf":"2026-01-04T00:00:00.000Z"}}}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/trash", url.query == "limit=20" {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"items":[{"id":"email:11","kind":"inbound","originalFolder":"archive",
