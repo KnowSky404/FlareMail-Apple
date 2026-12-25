@@ -49,6 +49,7 @@ struct SelfHostedInboxView: View {
         let id: UUID
     }
     @State private var draftEditor: DraftEditorRoute?
+    @State private var browsingTrash = false
     @State private var browsingDrafts = false
     @State private var openingDraft = false
     @State private var draftStartUnavailable = false
@@ -157,6 +158,11 @@ struct SelfHostedInboxView: View {
             }
         }
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        .sheet(isPresented: $browsingTrash) {
+            if let model, model.status == .ready {
+                OwnerTrashBrowser(model: model)
+            }
+        }
         .sheet(item: $draftEditor) { editor in
             InternalPlainTextDraftView(model: editor.model, editor: editor.id)
                 .presentationSizing(.page)
@@ -290,6 +296,7 @@ struct SelfHostedInboxView: View {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 // Do not dismiss a retired draft or outbound editor. Their
                 // explicit recovery/close decisions still belong to the owner.
+                browsingTrash = false
                 draftStartUnavailable = false
                 #if FLAREMAIL_INTERNAL_OUTBOUND
                 replyFailure = nil
@@ -948,6 +955,20 @@ struct SelfHostedInboxView: View {
                             .accessibilityAddTraits(folder == model.folder ? .isSelected : [])
                             .accessibilityValue(mailboxUnreadAccessibilityValue(folder: folder, model: model))
                         }
+                        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                        Button {
+                            setFolderDrawer(false)
+                            browsingTrash = true
+                        } label: {
+                            Label("View Trash", systemImage: "trash")
+                                .foregroundStyle(FlareMailDesign.primaryText)
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("drawer-trash")
+                        #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
                             .foregroundStyle(FlareMailDesign.secondaryText)
@@ -2239,6 +2260,80 @@ private struct ServerDraftBrowser: View {
         .onDisappear {
             request?.cancel()
             model.clearServerDrafts()
+        }
+    }
+}
+#endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct OwnerTrashBrowser: View {
+    let model: SelfHostedInbox
+    @Environment(\.dismiss) private var dismiss
+    @State private var started = false
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(model.trashRows) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if row.subject.isEmpty {
+                                Text("No subject").font(.headline)
+                            } else {
+                                Text(verbatim: row.subject).font(.headline)
+                            }
+                            Text(folderLabel(row.originalFolder)).font(.subheadline)
+                            Text(row.deletedAt, format: .dateTime.year().month().day().hour().minute())
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Deleted mail · original folder and deletion time")
+                }
+                if model.trashLoading {
+                    ProgressView()
+                } else if model.trashFailure {
+                    Text("Trash unavailable. Refresh to load the latest list.")
+                } else if started && model.trashRows.isEmpty {
+                    Text("Trash is empty.")
+                } else if model.hasMoreTrash {
+                    Button("Load more deleted mail") {
+                        request = Task { await model.loadTrash(more: true) }
+                    }
+                }
+            }
+            .navigationTitle("Trash")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh Trash") {
+                        request = Task { await model.loadTrash() }
+                    }
+                    .disabled(model.trashLoading)
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            await model.loadTrash()
+        }
+        .onDisappear {
+            request?.cancel()
+            model.clearTrash()
+        }
+    }
+
+    private func folderLabel(_ folder: TrashSummary.Folder) -> LocalizedStringKey {
+        switch folder {
+        case .inbox: "Inbox"
+        case .archive: "Archive"
+        case .sent: "Sent"
+        case .drafts: "Drafts"
         }
     }
 }

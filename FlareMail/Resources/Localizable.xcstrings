@@ -1,6 +1,13 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Refresh Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新回收站" } } } },
+    "Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回收站" } } } },
+    "Load more deleted mail" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "加载更多已删除邮件" } } } },
+    "Trash is empty." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回收站为空。" } } } },
+    "Trash unavailable. Refresh to load the latest list." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回收站不可用，请刷新列表。" } } } },
+    "Deleted mail · original folder and deletion time" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已删除邮件 · 原文件夹和删除时间" } } } },
+    "View Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看回收站" } } } },
     "Refresh drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新草稿" } } } },
     "Back to drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "返回草稿列表" } } } },
     "Server drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务端草稿" } } } },

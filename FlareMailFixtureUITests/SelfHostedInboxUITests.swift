@@ -14,6 +14,41 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
+    @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap()
+        address.typeText("https://draft-expiry.synthetic.example")
+        app.buttons["Review server address"].tap()
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        username.tap()
+        username.typeText("fixture")
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let trash = app.buttons["drawer-trash"]
+        XCTAssertTrue(trash.waitForExistence(timeout: 8))
+        XCTAssertTrue(trash.isHittable)
+        XCTAssertFalse(app.staticTexts["Library return"].exists)
+        trash.tap()
+        let item = app.staticTexts["Library return"]
+        XCTAssertTrue(item.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Archive"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+        XCTAssertFalse(app.buttons["Delete"].exists || app.buttons["Restore"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(item.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Load more messages"].exists)
+    }
+
     @MainActor func testExplicitActiveDraftReaderWithoutEdits() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]

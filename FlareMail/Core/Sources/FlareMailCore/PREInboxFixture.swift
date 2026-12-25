@@ -245,6 +245,14 @@ extension SelfHostedInbox {
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if request.httpMethod == "GET" {
+                if url.path == "/api/workspace/trash", url.query == "limit=20" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"items":[{"id":"email:11","kind":"inbound","originalFolder":"archive",
+                    "deletedAt":"2026-01-03T00:00:00.000Z","message":{"id":"email:11","source":"inbound",
+                    "folder":"inbox","archivedAt":"2026-01-02T00:00:00.000Z","subject":"Library return",
+                    "body":"Hidden synthetic content"}}],"hasMore":false,"nextCursor":null}}
+                    """.utf8))
+                }
                 let draft = #"{"id":"draft-sample","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Library request"}"#
                 if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
                     return .init(status: 200, body: Data("""
