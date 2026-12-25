@@ -929,3 +929,35 @@ class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
 }
 #endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension PREPasswordSession {
+    enum DraftRead: Sendable {
+        case list(cursor: String?)
+        case active(id: String)
+    }
+
+    func readServerDrafts(_ operation: DraftRead) async throws -> Data {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let url: URL
+        switch operation {
+        case .list(let cursor):
+            var items = [URLQueryItem(name: "folder", value: "drafts"), URLQueryItem(name: "limit", value: "20")]
+            if let cursor {
+                guard cursor.wholeMatch(of: #/[a-zA-Z0-9_-]{1,2048}/#) != nil else { throw Failure.invalidResponse }
+                items.append(.init(name: "cursor", value: cursor))
+            }
+            url = serviceOrigin.url.appending(path: "/api/workspace/mailbox").appending(queryItems: items)
+        case .active(let id):
+            guard id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil else { throw Failure.invalidResponse }
+            url = serviceOrigin.url.appending(path: "/api/workspace/drafts/" + id)
+                .appending(queryItems: [.init(name: "active", value: "1")])
+        }
+        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        let result = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard result.status == 200, result.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        return result.data
+    }
+}
+#endif

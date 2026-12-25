@@ -1,6 +1,15 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Refresh drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新草稿" } } } },
+    "Back to drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "返回草稿列表" } } } },
+    "Server drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务端草稿" } } } },
+    "Load more drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "加载更多草稿" } } } },
+    "No active drafts." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无草稿。" } } } },
+    "Draft unavailable or changed. Refresh the list." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿不可用或已更改，请刷新列表。" } } } },
+    "No plain text available." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有可显示的纯文本。" } } } },
+    "View server drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看服务端草稿" } } } },
+    "Browse saved drafts as read-only text." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "以只读纯文本查看已保存的草稿。" } } } },
     "Recipient summary" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收件人摘要" } } } },
     "Some recipient details were omitted." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "部分收件人详情已省略。" } } } },
     "Applied search" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前搜索" } } } },
@@ -170,7 +179,6 @@
     "Drafts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿" } } } },
     "Settings" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } } } },
     "Enable mailbox changes in Settings to save plain-text drafts." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在设置中启用本次会话的邮箱修改权限后，可保存纯文本草稿。" } } } },
-    "Draft listing is not available in this version." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前版本暂不支持草稿列表。" } } } },
     "Synthetic draft practice. No real mailbox is modified." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "合成草稿练习，不会修改真实邮箱。" } } } },
     "Drafts unavailable" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿不可用" } } } },
     "This connection is read-only." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前连接为只读。" } } } },

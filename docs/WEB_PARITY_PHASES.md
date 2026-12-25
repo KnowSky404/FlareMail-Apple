@@ -1,0 +1,72 @@
+# Web parity v1 · native feature profile
+
+Apple base f218ebf23427f659757ed630e0133fb40544650fbd79218dbee40e57ae707da9.
+[Web source](https://github.com/KnowSky404/FlareMail/tree/c655e89ef8be342c4e8fa49be99f45209bbc7076)
+and [prior acceptance](MAIL_WORKFLOW_ACCEPTANCE.md) are source baselines.
+X marks a supported step and 0 a missing step. Rows describe the base unless
+marked candidate. No row implies physical acceptance or full workflow parity.
+Web paths below are relative to src/routes/api/workspace. Check docs/API.md,
+src/hooks.server.ts, server/workspace-api and each handler before expansion.
+
+| Order / requirement | Native X | Gap 0 and contract or design dependency |
+|---|---|---|
+| P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
+| P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance | mailbox and mailbox/metrics identity domain/address scope, all counts, category and cross-folder starred/label views. Reset cursors on scope changes |
+| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
+| P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
+| P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
+| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, dwell/explicit read, star and archive/restore | Full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
+| P3 writing | Limited plain-text compose and reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, To/Cc/Bcc, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
+| P4 content | Metadata only, no external loads | messages/:id/html sandbox with no script/network/navigation, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
+| P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
+| P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
+| P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
+| Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
+
+## P1-D v1 · C2 / R2
+
+One native writer owns Core, Drafts tab, localization, fixtures, tests and docs.
+Sequential implementation with independent exact review before merge.
+Internal feature only. Explicit reads use the existing authenticated transport.
+Web mailbox-query, db/mailbox.listDraftPage, workspace/shared.mapDraftRow and
+domain/mail/compose.createDraftMessage define workspace drafts ordered by
+updated time. The list body is empty. drafts/[id] with active=1 checks Owner
+and active state and resolves an owned canonical body when needed.
+
+- D1. Opening Drafts makes no request. Explicit load asks for folder=drafts,
+  limit=20. Support empty, refresh and opaque cursor paging. Reject wrong
+  scope, duplicate rows, cursor cycles and malformed responses.
+- D2. Only a displayed row requests drafts/:id?active=1. Verify ID, type,
+  timestamp and subject. Display literal text only. Ignore HTML, Bcc and URLs.
+  Never attach editor authority or treat attachment revisions as write grants.
+- D3. Reject stale, deleted, changed or oversized responses. No fallback to
+  generic body. Clear volatile reads on dismissal or retirement. Retire on 401.
+- D4. Verify explicit list → detail → back and existing write opt-in isolation
+  using synthetic data. Separate local, simulator, Worker and device evidence.
+
+### Route inventory and evidence limits
+
+The API prefix is /api/workspace. The session handler and hooks enforce
+Owner scope. The browser's Access principal is not a native login credential.
+The draft browser only performs GET requests in the verified password session.
+It does not use the broader messages/:id/body endpoint or accept a URL from
+a row. The two new reads do not grant save, resend or attachment authority.
+Bounds are 512 KiB per response after transport, 256 KiB of plain text,
+4 KiB per subject and 20 rows per page. Fail closed on incompatible versions.
+
+| Group | Web route family | Remaining native work |
+|---|---|---|
+| Mail | mailbox, metrics, categories, mutate, messages, messages/:id, detail, flags | Per-identity counts, category controls, full detail and message state operations |
+| Writing | drafts, drafts/:id, drafts/:id/attachments/:attachmentId, /api/send | Versioned editor re-entry, rich mail, recipient sets, files, authoritative send reconciliation |
+| Reading | messages/:id/body, html, raw, attachments/:attachmentId, unsubscribe-frame | Typed Sent body, raw export, restricted rendering, file and unsubscribe consent |
+| Organisation | labels, labels/:id, labels/:id/messages, blocked-senders, quarantine and trash collections/items | Filter, assign, manage, release, restore and confirm destructive operations separately |
+| Delivery | attention, attention/summary, messages/:id/delivery and retry | Timeline, bounce and complaint visibility, safe explicit retry |
+| Owner | session, profile, mail-identities including address delete-preview, domains, check, refresh and sync | Account controls, routing and sender lifecycle with preview before deletion |
+| Services | ai/settings, providers, message ai/translate, cloudflare-usage, integrations/mcp, notifications/telegram | Opt-in settings, processing, pairing/confirmation, test, unbind, delivery history/retry |
+
+Local evidence for D1–D4 uses an injected synthetic transport. Internal Debug
+Core tests exercise pagination, expiry, late completion, oversize and scope
+rejections. A disposable iPhone Air simulator on iOS 27.2 ran the read-only
+browser and existing 401 editor recovery tests. Worker/D1, Access, physical
+hardware and production acceptance are pending. No change to release authority.

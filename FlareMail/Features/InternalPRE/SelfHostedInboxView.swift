@@ -49,6 +49,7 @@ struct SelfHostedInboxView: View {
         let id: UUID
     }
     @State private var draftEditor: DraftEditorRoute?
+    @State private var browsingDrafts = false
     @State private var openingDraft = false
     @State private var draftStartUnavailable = false
     #endif
@@ -490,8 +491,13 @@ struct SelfHostedInboxView: View {
             Form {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section {
-                    landingHeader("Plain-text drafts", description: "Draft listing is not available in this version.",
+                    landingHeader("Plain-text drafts", description: "Browse saved drafts as read-only text.",
                                   symbol: "doc.text")
+                    Button("View server drafts") { browsingDrafts = true }
+                        .disabled(editorPresentationBusy)
+                        .sheet(isPresented: $browsingDrafts) {
+                            ServerDraftBrowser(model: model)
+                        }
                     if model.mailboxEditsEnabled {
                         Button(action: { openInternalDraft(model) }) {
                             FlareMailPrimaryActionLabel("New plain-text draft")
@@ -2145,4 +2151,95 @@ private struct OfflineDraftPracticeView: View {
 }
 #endif
 
+#endif
+
+#if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+private struct ServerDraftBrowser: View {
+    let model: SelfHostedInbox
+    @Environment(\.dismiss) private var dismiss
+    @State private var started = false
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let row = model.selectedServerDraft, let text = model.serverDraftText {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text(verbatim: row.subject).font(.title2.bold())
+                            if text.isEmpty {
+                                Text("No plain text available.").foregroundStyle(.secondary)
+                            } else {
+                                Text(verbatim: text).textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                } else {
+                    List {
+                        if model.serverDraftFailure {
+                            Text("Draft unavailable or changed. Refresh the list.")
+                        } else if started && !model.serverDraftLoading && model.serverDrafts.isEmpty {
+                            Text("No active drafts.")
+                        }
+                        ForEach(model.serverDrafts) { row in
+                            Button {
+                                request = Task { await model.openServerDraft(id: row.id) }
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: row.subject).font(.headline)
+                                    if let date = MailSummaryTimestamp.parse(row.sentAt) {
+                                        Text(date, format: .dateTime.year().month().day().hour().minute())
+                                            .font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("server-draft-row")
+                        }
+                        if model.serverDraftLoading {
+                            ProgressView()
+                        } else if model.hasMoreDrafts {
+                            Button("Load more drafts") {
+                                request = Task { await model.loadServerDrafts(more: true) }
+                            }
+                        }
+                    }
+                    .disabled(model.serverDraftLoading)
+                }
+            }
+            .navigationTitle("Server drafts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if model.selectedServerDraft != nil {
+                        Button("Back to drafts") { model.closeServerDraft() }
+                    } else {
+                        Button("Done") { dismiss() }
+                    }
+                }
+                if model.selectedServerDraft == nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Refresh drafts") {
+                            request = Task { await model.loadServerDrafts() }
+                        }
+                        .disabled(model.serverDraftLoading)
+                    }
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            await model.loadServerDrafts()
+        }
+        .onChange(of: model.status) { _, status in
+            if status != .ready { dismiss() }
+        }
+        .onDisappear {
+            request?.cancel()
+            model.clearServerDrafts()
+        }
+    }
+}
 #endif

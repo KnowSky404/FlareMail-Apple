@@ -48,7 +48,7 @@ different clients or devices.
 3. Prioritize ordinary read/search/triage UX, per-folder unread counts from
    authoritative scoped metrics (not local page counts), explicit single-row
    unarchive from Archive (implemented with the pinned scoped contract); starred navigation remains a follow-up.
-4. Separate work: server-backed draft list/restore, definitive owned Sent body
+4. The [internal browser](WEB_PARITY_PHASES.md) adds active draft list and text. Separate work includes existing-draft restoration, definitive owned Sent body
    (existing fallback must stay closed), safe local attachment download,
    attachment draft optimistic revisions, explicit delete/trash/bulk selection,
    label/identity filtering and management. Each must follow real route and

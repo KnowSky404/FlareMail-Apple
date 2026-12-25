@@ -244,6 +244,21 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if request.httpMethod == "GET" {
+                let draft = #"{"id":"draft-sample","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Library request"}"#
+                if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"page":{"folder":"drafts","query":"","filter":"all","category":"all",
+                    "identityFilter":null,"deliveryStatus":null,"limit":20,"messages":[\(draft)],"hasMore":false,"nextCursor":null}}}
+                    """.utf8))
+                }
+                if url.path == "/api/workspace/drafts/draft-sample", url.query == "active=1" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"message":\(draft.dropLast()),"body":"<b>Reserve the book</b>"},
+                    "html":"hidden HTML","bodyRevision":null,"attachmentRevision":0,"attachments":[]}}
+                    """.utf8))
+                }
+            }
             if url.path == "/api/workspace/drafts", request.httpMethod == "POST" {
                 return .init(status: 401, body: Data())
             }
