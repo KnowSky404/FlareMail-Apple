@@ -990,9 +990,9 @@ extension PREPasswordSession {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         switch target {
-        case .draft(let draft):
+        case .draft(let draft, let senderID):
             let data = try await readServerDrafts(.active(id: draft.id))
-            return try draft.text(data)
+            return try draft.text(data, expectedSenderID: senderID)
         case .inbound(let id, _, _, _, _):
             guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
                   var parts = URLComponents(url: serviceOrigin.url, resolvingAgainstBaseURL: false)

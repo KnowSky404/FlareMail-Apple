@@ -264,6 +264,15 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 if url.path == "/api/workspace/mailbox", let query = url.query, query.contains("identity=") {
+                    if query == "folder=drafts&identity=address:same&limit=20" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"page":{"folder":"drafts","category":"all","query":"","filter":"all","limit":20,
+                        "identityFilter":{"kind":"address","id":"same"},"deliveryStatus":null,
+                        "messages":[{"id":"draft-1","folder":"drafts","source":"workspace","senderAddressId":"same",
+                        "deliveryStatus":"draft","subject":"Arrival time","read":true,"sentAt":"2026-03-01T00:00:00.000Z"}],
+                        "hasMore":false,"nextCursor":null}}}
+                        """.utf8))
+                    }
                     let sent = query == "folder=sent&identity=address:same&limit=20"
                     let next = query == "folder=inbox&identity=domain:same&limit=20&cursor=second"
                     let first = query == "folder=inbox&identity=domain:same&limit=20"
@@ -278,7 +287,8 @@ extension SelfHostedInbox {
                     "messages":[{"id":"\(next ? "email:2" : sent ? "sent-3" : "email:1")","folder":"\(folder)",
                     "source":"\(sent ? "workspace" : "inbound")","\(link)":"same","read":\(sent),
                     "inboxCategory":"\(updates ? "updates" : "primary")",
-                    "subject":"\(subject)","body":"Hidden synthetic content","sentAt":"2026-02-03T00:00:00.000Z"}],
+                    "messageId":\(first ? #""<tickets@museum.invalid>""# : "null"),"envelopeRecipient":"desk@books.invalid",
+                    "subject":"\(subject)","body":"Hidden synthetic content","sentAt":"2026-03-03T00:00:00.000Z"}],
                     "hasMore":\(first),"nextCursor":\(first ? #""second""# : "null")}}}
                     """.utf8))
                 }
@@ -303,7 +313,7 @@ extension SelfHostedInbox {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"message":{"id":"draft-1","folder":"drafts","source":"workspace",
                     "deliveryStatus":"draft","sentAt":"2026-03-01T00:00:00.000Z","subject":"Arrival time",
-                    "body":"<i>Arriving at noon</i>","bcc":"Hidden synthetic content"}}}
+                    "senderAddressId":"same","body":"<i>Arriving at noon</i>","bcc":"Hidden synthetic content"}}}
                     """.utf8))
                 }
                 let label = #"{"id":"label-1","name":"Travel"}"#

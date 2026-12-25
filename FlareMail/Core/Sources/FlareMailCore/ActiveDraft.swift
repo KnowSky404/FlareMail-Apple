@@ -56,18 +56,25 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
     private struct Detail: Decodable {
         let message: ActiveDraft
         let text: String
-        enum Keys: CodingKey { case message, body }
+        let senderID: String?
+        enum Keys: CodingKey { case message, body, senderAddressId }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
             message = try fields.decode(ActiveDraft.self, forKey: .message)
-            text = try fields.nestedContainer(keyedBy: Keys.self, forKey: .message).decode(String.self, forKey: .body)
+            let detail = try fields.nestedContainer(keyedBy: Keys.self, forKey: .message)
+            text = try detail.decode(String.self, forKey: .body)
+            senderID = try detail.decodeIfPresent(String.self, forKey: .senderAddressId)
         }
     }
 
-    func text(_ data: Data) throws -> String {
+    func text(_ data: Data, expectedSenderID: String? = nil) throws -> String {
         let result = try JSONDecoder().decode(Envelope<Detail>.self, from: data)
         guard result.ok, valid, result.data.message == self, result.data.text.utf8.count <= 256 * 1024
         else { throw PREPasswordSession.Failure.invalidResponse }
+        if let expectedSenderID {
+            guard let actual = result.data.senderID, actual.utf8.elementsEqual(expectedSenderID.utf8)
+            else { throw PREPasswordSession.Failure.invalidResponse }
+        }
         return result.data.text
     }
 }

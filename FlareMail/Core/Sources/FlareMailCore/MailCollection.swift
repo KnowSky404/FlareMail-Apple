@@ -38,8 +38,23 @@ public struct MailCollection: Sendable {
     public internal(set) var reading: Reading?
 
     enum Target: Sendable {
-        case draft(ActiveDraft)
+        case draft(ActiveDraft, senderID: String?)
         case inbound(id: String, sentAt: String, messageID: String, recipient: String, addressID: String?)
+
+        static func inboundSnapshot(id: String, folder: String, source: String, sentAt: String, messageId: String?,
+                                    envelopeRecipient: String?, recipientAddressId: String?) -> Self? {
+            guard source == "inbound", folder == "inbox",
+                  id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  let messageId, let envelopeRecipient,
+                  [messageId, envelopeRecipient].allSatisfy({
+                      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 1024 &&
+                      !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                  }),
+                  recipientAddressId.map({ $0.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil }) ?? true
+            else { return nil }
+            return .inbound(id: id, sentAt: sentAt, messageID: messageId,
+                            recipient: envelopeRecipient, addressID: recipientAddressId)
+        }
     }
 
     private struct InboundPayload: Decodable {
@@ -56,6 +71,7 @@ public struct MailCollection: Sendable {
         guard case let .inbound(_, sentAt, messageID, recipient, addressID) = target, result.ok,
               detail.date == sentAt, detail.messageId.utf8.elementsEqual(messageID.utf8),
               detail.envelopeRecipient.utf8.elementsEqual(recipient.utf8),
+              detail.recipientAddressId?.utf8.allSatisfy({ $0 < 128 }) ?? true,
               detail.recipientAddressId == addressID, detail.body.utf8.count <= 256 * 1024
         else { throw PREPasswordSession.Failure.invalidResponse }
         return detail.body
@@ -84,19 +100,10 @@ public struct MailCollection: Sendable {
         private var target: Target? {
             if let draft = ActiveDraft.collectionSnapshot(id: id, subject: subject, sentAt: sentAt,
                                                           folder: folder, source: source, deliveryStatus: deliveryStatus) {
-                return .draft(draft)
+                return .draft(draft, senderID: nil)
             }
-            guard source == "inbound", folder == "inbox",
-                  id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
-                  let messageId, let envelopeRecipient,
-                  [messageId, envelopeRecipient].allSatisfy({
-                      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 1024 &&
-                      !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-                  }),
-                  recipientAddressId.map({ $0.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil }) ?? true
-            else { return nil }
-            return .inbound(id: id, sentAt: sentAt, messageID: messageId,
-                            recipient: envelopeRecipient, addressID: recipientAddressId)
+            return Target.inboundSnapshot(id: id, folder: folder, source: source, sentAt: sentAt, messageId: messageId,
+                                          envelopeRecipient: envelopeRecipient, recipientAddressId: recipientAddressId)
         }
         let userLabels: [Label]?
 
