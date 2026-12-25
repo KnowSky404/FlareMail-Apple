@@ -62,8 +62,11 @@ private actor IdentityCountFixture {
             let folder = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "folder" })?.value)
             let unread = path.contains("&filter=unread")
+            let category = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "category" })?.value ?? "all"
             let expected = "/api/workspace/mailbox?folder=\(folder)&identity=\(kind):same&limit=20"
-                + (unread ? "&filter=unread" : "") + (next ? "&cursor=next_2" : "")
+                + (unread ? "&filter=unread" : "") + (category == "all" ? "" : "&category=\(category)")
+                + (next ? "&cursor=next_2" : "")
             #expect(route == expected)
             if mode == "expiredPage" { return .init(status: 401, body: Data()) }
             if mode == "latePage" && next { await withCheckedContinuation { release = $0 } }
@@ -75,13 +78,14 @@ private actor IdentityCountFixture {
             let row = """
             {"source":"\(mode == "duplicatePage" ? "inbound" : source)","id":"\(key)",
              "folder":"\(received ? "inbox" : folder)","subject":"Scoped \(folder)","body":"private",
+             "inboxCategory":"\(mode == "wrongRow" ? "updates" : category)",
              "read":\(mode == "readMismatch"),"sentAt":"2026-01-03T00:00:00.000Z",
              "archivedAt":\(folder == "archive" && mode != "notArchived" ? #""2026-01-04T00:00:00.000Z""# : "null"),
              "recipientAddressId":"\(received ? linked : "same")","senderAddressId":"\(received ? "same" : linked)",
              "deliveryStatus":\(folder == "drafts" ? #""draft""# : "null")}
             """
             payload = """
-            {"page":{"folder":"\(folder)","query":"","category":"all","filter":"\(unread ? "unread" : "all")",
+            {"page":{"folder":"\(folder)","query":"","category":"\(mode == "wrongPage" ? "all" : category)","filter":"\(unread ? "unread" : "all")",
              "identityFilter":{"kind":"\(mode == "echo" ? "wrong" : kind)","id":"same"},
              "deliveryStatus":null,"limit":20,"messages":[\(row)],"hasMore":\(more),
              "nextCursor":\(more ? #""next_2""# : "null")}}
@@ -243,5 +247,37 @@ private actor IdentityCountFixture {
     #expect(model.identityCounts.mail?.rows.map(\.subject) == ["Scoped sent"])
     model.clearIdentityCounts()
     #expect(model.identityCounts.mail == nil)
+}
+@Test @MainActor func categoriesPreserveUnreadAndRestartPagination() async throws {
+    let (model, service) = try await countSession()
+    await model.showCountIdentities()
+    let option = try #require(model.identityCounts.options.last)
+    await model.showCounts(for: option)
+    for category in IdentityMail.Category.allCases {
+        await model.showIdentityMail(.unread, category: category)
+        #expect(model.identityCounts.mail?.rows.count == 1)
+        await model.moreIdentityMail()
+        #expect(model.identityCounts.mail?.rows.count == 2)
+        let query = category == .all ? "" : "&category=" + category.rawValue
+        #expect(await service.requests.last == "/api/workspace/mailbox?folder=inbox&identity=address:same&limit=20&filter=unread" + query + "&cursor=next_2")
+    }
+    model.backToCounts()
+    let count = await service.requests.count
+    for scope in [IdentityMail.Scope.archive, .sent, .drafts] {
+        await model.showIdentityMail(scope, category: .security)
+    }
+    #expect(await service.requests.count == count)
+    #expect(model.identityCounts.mail == nil && model.inboxUnreadCount == 8)
+}
+
+@Test @MainActor func categoryMismatchesRejectEntirePage() async throws {
+    for mode in ["wrongRow", "wrongPage"] {
+        let (model, _) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first)
+        await model.showCounts(for: option)
+        await model.showIdentityMail(.inbox, category: .primary)
+        #expect(model.identityCounts.mail?.failed == true && model.identityCounts.mail?.rows.isEmpty == true)
+    }
 }
 #endif
