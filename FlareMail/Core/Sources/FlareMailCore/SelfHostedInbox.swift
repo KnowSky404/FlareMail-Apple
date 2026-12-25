@@ -383,6 +383,20 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
     }
 
+    public func formattedText(rowID: String, pageToken: UUID) async -> AttributedString? {
+        guard !retired, status == .ready, let reader, canOpenCurrentFolder,
+              reader.page?.folder == folder, !Task.isCancelled else { return nil }
+        do {
+            let result = try await reader.formattedText(rowID: rowID, pageToken: pageToken)
+            guard !retired, self.reader === reader, reader.fixtureTriagePageToken == pageToken,
+                  !Task.isCancelled else { return nil }
+            return result
+        } catch {
+            if !(await session.authenticated), !retired { await signOut() }
+            return nil
+        }
+    }
+
     public private(set) var identityCounts = IdentityCounts()
 
     public func clearIdentityCounts() { identityCounts = IdentityCounts() }

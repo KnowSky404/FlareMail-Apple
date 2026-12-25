@@ -11,6 +11,7 @@ actor PREPasswordSession {
     struct Reply: Sendable {
         let status: Int
         let body: Data
+        var htmlUTF8 = false
     }
 
     typealias Transport = @Sendable (URLRequest) async throws -> Reply
@@ -905,6 +906,22 @@ extension PREPasswordSession {
                 session.invalidateAndCancel()
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if request.value(forHTTPHeaderField: "Accept") == "text/html" {
+                    let (bytes, response) = try await session.bytes(for: request)
+                    defer { bytes.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status: http.statusCode, body: Data()) }
+                    guard http.mimeType?.lowercased() == "text/html", http.textEncodingName?.lowercased() == "utf-8",
+                          http.expectedContentLength <= InboundFormatting.byteLimit else { throw Failure.invalidResponse }
+                    var data = Data()
+                    for try await byte in bytes {
+                        guard data.count < InboundFormatting.byteLimit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status: 200, body: data, htmlUTF8: true)
+                }
+                #endif
                 let (data, reply) = try await session.data(for: request)
                 guard let http = reply as? HTTPURLResponse, http.url == request.url else {
                     throw Failure.invalidResponse
@@ -986,6 +1003,31 @@ extension PREPasswordSession {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
+    // Deliberately outside the ordinary JSON read allowlist.
+    func safeInboundText(id: String) async throws -> AttributedString {
+        try Task.checkCancellation()
+        guard authenticated, !closed, id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+              var parts = URLComponents(url: serviceOrigin.url, resolvingAgainstBaseURL: false)
+        else { throw Failure.denied }
+        parts.percentEncodedPath = "/api/workspace/messages/email%3A\(id.dropFirst(6))/html"
+        parts.queryItems = [.init(name: "mode", value: "safe")]
+        guard let url = parts.url, serviceOrigin.contains(url) else { throw Failure.denied }
+        var request = URLRequest(url: url)
+        request.setValue("text/html", forHTTPHeaderField: "Accept")
+        let current = generation
+        let reply = try await exchange(request)
+        guard generation == current, authenticated, !closed else { throw Failure.superseded }
+        if reply.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+        }
+        try Task.checkCancellation()
+        guard reply.status == 200, reply.htmlUTF8 else { throw Failure.invalidResponse }
+        return try InboundFormatting.project(reply.body)
+    }
+
     func readCollectionText(_ target: MailCollection.Target) async throws -> String {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }

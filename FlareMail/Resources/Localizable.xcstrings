@@ -1,6 +1,11 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Inline attachment" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "内嵌附件" } } } },
+    "Formatting unavailable. Showing plain text." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "排版不可用，已显示纯文本。" } } } },
+    "Images and links are disabled." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已停用图片和链接。" } } } },
+    "Show formatted text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "显示排版文本" } } } },
+    "Show plain text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "显示纯文本" } } } },
     "Refresh Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新回收站" } } } },
     "Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回收站" } } } },
     "Load more deleted mail" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "加载更多已删除邮件" } } } },

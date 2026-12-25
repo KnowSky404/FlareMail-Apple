@@ -33,6 +33,33 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testExplicitFormattedInboundAndAttachmentMetadata() {
+        let app = launchReadOnlyFixture()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let plain = app.staticTexts["mail-reader-body"]
+        let formatted = app.staticTexts["mail-formatted-body"]
+        XCTAssertTrue(plain.waitForExistence(timeout: 8))
+        XCTAssertFalse(formatted.exists)
+        XCTAssertEqual(plain.label, "The book is at the front desk through Sunday.")
+        let show = app.buttons["Show formatted text"]
+        XCTAssertTrue(show.isHittable)
+        show.tap()
+        XCTAssertTrue(formatted.waitForExistence(timeout: 8))
+        XCTAssertEqual(formatted.label, "Pickup & hours")
+        XCTAssertFalse(plain.exists || app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Images and links are disabled."].exists)
+        XCTAssertEqual(app.staticTexts["attachment-media-type"].label, "text/plain")
+        XCTAssertTrue(app.staticTexts["Inline attachment"].exists)
+        XCTAssertTrue(app.staticTexts["library-note.txt"].exists)
+        app.buttons["Show plain text"].tap()
+        XCTAssertTrue(plain.waitForExistence(timeout: 8))
+        XCTAssertEqual(plain.label, "The book is at the front desk through Sunday.")
+        XCTAssertFalse(formatted.exists)
+        XCTAssertTrue(show.isHittable)
+    }
+
     @MainActor func testIdentityCountsPreserveGlobalUnread() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
@@ -381,7 +408,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         let body = app.staticTexts["mail-reader-body"]
         XCTAssertTrue(body.waitForExistence(timeout: 8))
         let content = body.label
-        let menu = app.buttons["triage-menu-email:demo-inbound-second"]
+        let menu = app.navigationBars["Message"].buttons["triage-menu-email:demo-inbound-second"]
         // When automatic read is off, opening the actual body and waiting
         // longer than the dwell must not change the available manual action.
         let offDwell = expectation(description: "Off dwell elapsed")

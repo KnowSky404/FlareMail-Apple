@@ -54,12 +54,12 @@ Three stable destinations: **Mail, Drafts, Settings**. Mail contains Inbox/Archi
 | Surface | Content order and behavior |
 | --- | --- |
 | Mail | Folder and identity scope, search/filter, sender or recipient/time, subject, preview, unread/star, attachment metadata where supported. Native refresh; stable row identity and no jump after paging. Menu/swipe expose equivalent permitted actions; bind existing mutations to visible scope/selection. |
-| Reader | Subject, verified From/To/delivered envelope and time, expandable metadata, selectable plain text, supported attachment metadata. Back restores exact prior row and scroll anchor. Sent summary-only/read-only; no invented body, inferred subject threads or automatic remote content/download. |
+| Reader | Subject, verified From/To/delivered envelope and time, expandable metadata, selectable plain text, supported attachment metadata. In the internal feature reader, offer native formatted text only on demand for eligible incoming mail. Show a return to plain text and explain that images and links are disabled. Back restores exact prior row and scroll anchor. Sent summary-only/read-only; no invented body, inferred subject threads or automatic remote content/download. |
 | Search | Native field, explicit supported scope and clear/cancel, authoritative count only when available. Latest request wins; clear restores normal context. No fake search history/operators. |
 | Drafts/compose | Draft state and safe recovery; authorized From (never silently swapped), one recipient/subject/body, primary action only when capability permits. Preserve editor focus/unsent edits/sender as keyboard/window change; existing retention and limits fixed. Draft-only state cannot imply send. Existing explicit confirmation, freeze and no ambiguous replay remain. |
 | Setup/settings | Exact HTTPS origin and existing credential flow, appearance, privacy, About, grouped diagnostics. No secret/raw token/real mail in diagnostics. Sign-out, expiry and instance changes retain existing cleanup. |
 
-Gestures must have visible menu/button equivalents; no new destructive full-swipe or invented Undo/automatic replay. No capability expansion (CC/BCC, Reply All, HTML, downloadable attachments, admin, AI, other providers, macOS).
+Gestures must have visible menu/button equivalents; no new destructive full-swipe or invented Undo/automatic replay. No capability expansion (CC/BCC, Reply All, active HTML, downloadable attachments, admin, AI, other providers, macOS).
 
 ## 5. States, privacy and quality
 

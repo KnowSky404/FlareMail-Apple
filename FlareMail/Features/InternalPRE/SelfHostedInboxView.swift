@@ -1203,6 +1203,22 @@ struct SelfHostedInboxView: View {
         }
     }
 
+    private func formatting(for route: ReaderRoute) -> NativeMailReader.Formatting? {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard route.reader.offersFormatting, phase(for: route).isReady,
+              scopedSummary(route)?.source == .inbound else { return nil }
+        let token = route.reader.fixtureTriagePageToken
+        return .init(token: token) {
+            guard readerRoute?.id == route.id, phase(for: route).isReady else { return nil }
+            let text = await route.model.formattedText(rowID: route.rowID, pageToken: token)
+            guard readerRoute?.id == route.id, phase(for: route).isReady else { return nil }
+            return text
+        }
+        #else
+        return nil
+        #endif
+    }
+
     @ViewBuilder
     private func readerWorkspace(_ route: ReaderRoute, close: (() -> Void)? = nil) -> some View {
         if readerRoute?.id != route.id {
@@ -1219,7 +1235,8 @@ struct SelfHostedInboxView: View {
             let replyUnavailable = false
             #endif
             NativeMailReader(summary: row, origin: route.model.origin.url.absoluteString,
-                             phase: presentation, replyUnavailable: replyUnavailable, close: close)
+                             phase: presentation, replyUnavailable: replyUnavailable, close: close,
+                             formatting: formatting(for: route))
                 .navigationTitle("Message")
                 .navigationBarTitleDisplayMode(.inline)
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED

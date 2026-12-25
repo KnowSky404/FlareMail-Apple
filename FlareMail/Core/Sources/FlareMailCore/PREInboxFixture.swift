@@ -256,6 +256,15 @@ extension SelfHostedInbox {
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if request.httpMethod == "GET" {
+                if url.path == "/api/workspace/messages/email:demo-inbound/html", url.query == "mode=safe" {
+                    return .init(status: 200, body: Data("""
+                    <!doctype html>
+                    <html lang="zh-CN">
+                    <head><style>body {background:url(https://blocked.invalid/never)}</style></head>
+                    <body><div class="fm-email-content"><fm-email-html><fm-email-body><p><b>Pickup</b> &amp; <a href="https://blocked.invalid/link">hours</a><img src="/blocked?cid_signature=hidden"></p></fm-email-body></fm-email-html></div></body>
+                    </html>
+                    """.utf8), htmlUTF8: true)
+                }
                 if url.path == "/api/workspace/mail-identities", url.query == nil {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"domains":[{"id":"same","domain_name":"books.invalid"}],
