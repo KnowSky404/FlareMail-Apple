@@ -1038,3 +1038,25 @@ extension PREPasswordSession {
     }
 }
 #endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension PREPasswordSession {
+    func identityMail(for option: IdentityCounts.Option, scope: IdentityMail.Scope, cursor: String?) async throws -> Data {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        var items = [URLQueryItem(name: "folder", value: scope.folder),
+                     URLQueryItem(name: "identity", value: option.id),
+                     URLQueryItem(name: "limit", value: "20")]
+        if scope == .unread { items.append(.init(name: "filter", value: scope.filter)) }
+        if let cursor {
+            guard cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil else { throw Failure.invalidResponse }
+            items.append(.init(name: "cursor", value: cursor))
+        }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/mailbox").appending(queryItems: items)
+        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard reply.status == 200, reply.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        return reply.data
+    }
+}
+#endif

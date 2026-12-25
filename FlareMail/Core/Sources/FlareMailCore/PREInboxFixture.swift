@@ -263,6 +263,23 @@ extension SelfHostedInbox {
                     "send_enabled":0,"signature":"Hidden synthetic content"}]}}
                     """.utf8))
                 }
+                if url.path == "/api/workspace/mailbox", let query = url.query, query.contains("identity=") {
+                    let sent = query == "folder=sent&identity=address:same&limit=20"
+                    let next = query == "folder=inbox&identity=domain:same&limit=20&cursor=second"
+                    let first = query == "folder=inbox&identity=domain:same&limit=20"
+                    guard first || next || sent else { return .init(status: 400, body: Data()) }
+                    let folder = sent ? "sent" : "inbox"
+                    let subject = sent ? "Sent itinerary" : first ? "Rail tickets" : "Museum hours"
+                    let link = sent ? "senderAddressId" : "recipientAddressId"
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"page":{"folder":"\(folder)","category":"all","query":"","filter":"all","limit":20,
+                    "identityFilter":{"kind":"\(sent ? "address" : "domain")","id":"same"},"deliveryStatus":null,
+                    "messages":[{"id":"\(next ? "email:2" : sent ? "sent-3" : "email:1")","folder":"\(folder)",
+                    "source":"\(sent ? "workspace" : "inbound")","\(link)":"same","read":\(sent),
+                    "subject":"\(subject)","body":"Hidden synthetic content","sentAt":"2026-02-03T00:00:00.000Z"}],
+                    "hasMore":\(first),"nextCursor":\(first ? #""second""# : "null")}}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/mailbox/metrics", let query = url.query {
                     guard ["identity=domain:same", "identity=address:same"].contains(query)
                     else { return .init(status: 400, body: Data()) }

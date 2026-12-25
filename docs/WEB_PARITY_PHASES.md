@@ -12,7 +12,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries, P1-I per-domain and per-address folder counts | identity-filtered message lists, delivery counts, category and search within collections. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries, P1-I per-domain and per-address folder counts, P1-B scoped summaries | scoped detail, delivery counts, category and search within collections. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
@@ -126,7 +126,7 @@ GET, parseIdentityFilter, mailboxIdentityFilterExists and getMailboxMetrics.
 One native writer. Independent scope, privacy and lifecycle review required.
 
 - I1. Internal feature profile only. Opening the drawer issues no request.
-  Counts by identity explicitly requests the current Owner's domains and
+  Mail by identity explicitly requests the current Owner's domains and
   addresses. Keep only typed IDs and validated names in memory. Do not read
   configuration into the model or derive sender eligibility from this list.
 - I2. Only a catalog selection issues a scoped metrics GET. Require the
@@ -137,4 +137,27 @@ One native writer. Independent scope, privacy and lifecycle review required.
   results. Keep the Owner badge, Mail folder, search, cursor, automatic read
   and editor boundaries independent. Verify with synthetic fixtures.
 - I4. No identity management, sender changes or identity-filtered message
-  actions. Scoped message browsing and scoped writes require separate work.
+  actions. P1-B extends browsing. Scoped writes remain separate.
+
+## P1-B v1 · C2 / R2 · mail summaries by identity
+
+Web c655e89. See GET /api/workspace/mailbox, workspace/mailbox-query.ts,
+workspace/mailbox.ts, db/mailbox.ts and workspace/shared.ts. One writer.
+Independent review of identity attribution and request lifetime required.
+
+- B1. Use the current typed Owner catalog and validated scoped counts.
+  Only explicit Inbox, unread Inbox, Archive, Sent or Drafts selection
+  requests rows. Keep the active identity visible. Back returns to counts.
+- B2. Require exact page echo for identity, folder, filter, category, empty
+  query, delivery status and page size. Require a typed source, active
+  folder, timestamp and authoritative recipientAddressId for received rows
+  or senderAddressId for outgoing rows. Match a domain using the catalog's
+  domain_id links. Web can match inbound mail by mail_domain_id alone but
+  does not echo this on each row. Fail the page if the address link cannot
+  be verified, including catch-all mail. Never infer from display headers.
+- B3. Same-scope cursor only. Refresh starts over. Reject duplicate row
+  keys, malformed and cyclic cursors. Cancel or discard late responses after
+  Back, dismissal or scope change. Retire on 401. No Owner-wide fallback.
+- B4. Retain only key, subject, date and read flag. No body, send, edit or
+  automatic read, and no change to global badge, reader, search or cursor.
+  Test synthetic pages, malicious mismatches and a real drawer round trip.

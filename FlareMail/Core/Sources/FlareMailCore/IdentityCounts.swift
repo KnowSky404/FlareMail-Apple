@@ -7,7 +7,8 @@ public struct IdentityCounts: Sendable {
     public struct Option: Identifiable, Equatable, Sendable {
         public let kind: Kind
         public let name: String
-        fileprivate let key: String
+        let key: String
+        fileprivate let domainID: String
         public var id: String { kind.rawValue + ":" + key }
     }
 
@@ -22,6 +23,13 @@ public struct IdentityCounts: Sendable {
     public internal(set) var options: [Option] = []
     public internal(set) var selected: Option?
     public internal(set) var totals: Totals?
+    public internal(set) var mail: IdentityMail?
+
+    func addressKeys(for option: Option) -> Set<String> {
+        if option.kind == .address { return [option.key] }
+        return Set(options.filter { $0.kind == .address && $0.domainID == option.key }.map(\.key))
+    }
+
     public internal(set) var loading = false
     public internal(set) var failed = false
     var stamp = UUID()
@@ -53,7 +61,7 @@ public struct IdentityCounts: Sendable {
                   parts.allSatisfy({ $0.wholeMatch(of: #/[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?/#) != nil })
             else { throw PREPasswordSession.Failure.invalidResponse }
             domains[domain.id] = name
-            options.append(.init(kind: .domain, name: name, key: domain.id))
+            options.append(.init(kind: .domain, name: name, key: domain.id, domainID: domain.id))
         }
         for address in result.data.addresses {
             let parts = address.email.split(separator: "@", omittingEmptySubsequences: false)
@@ -64,7 +72,7 @@ public struct IdentityCounts: Sendable {
                   parts[0].wholeMatch(of: #/[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]{1,64}/#) != nil,
                   !parts[0].hasPrefix("."), !parts[0].hasSuffix("."), !parts[0].contains("..")
             else { throw PREPasswordSession.Failure.invalidResponse }
-            options.append(.init(kind: .address, name: address.email, key: address.id))
+            options.append(.init(kind: .address, name: address.email, key: address.id, domainID: address.domain_id))
         }
         guard Set(options.map(\.id)).count == options.count,
               Set(options.map { $0.name.lowercased() }).count == options.count
