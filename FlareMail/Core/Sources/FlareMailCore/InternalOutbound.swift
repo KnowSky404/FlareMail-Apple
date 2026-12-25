@@ -25,10 +25,43 @@ public struct InternalOutboundReply: Equatable, Sendable {
     let fromFallback: String
 }
 
+/// Use explicit ASCII lists. Web deduplicates in To/Cc/Bcc order, but
+/// silently dropping a duplicate could expose a proposed blind recipient.
+struct InternalRecipients: Equatable, Sendable {
+    let to, cc, bcc: [String]
+
+    init?(to: String, cc: String, bcc: String) {
+        var used = Set<String>()
+        func group(_ raw: String) -> [String]? {
+            guard raw.utf8.count <= 4096, raw.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+            if raw.isEmpty { return [] }
+            var result: [String] = []
+            for part in raw.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "," || $0 == ";" }) {
+                guard let address = InternalOutboundRules.mailbox(part.trimmingCharacters(in: .whitespaces)),
+                      used.insert(address).inserted, used.count <= 50 else { return nil }
+                result.append(address)
+            }
+            return result.joined(separator: ", ").utf8.count <= 4096 ? result : nil
+        }
+        guard let primary = group(to), !primary.isEmpty, let copies = group(cc), let blind = group(bcc)
+        else { return nil }
+        self.to = primary
+        self.cc = copies
+        self.bcc = blind
+    }
+}
+
 public struct InternalOutboundReview: Equatable, Sendable {
+    public static func validRecipients(to: String, cc: String, bcc: String) -> Bool {
+        InternalRecipients(to: to, cc: cc, bcc: bcc) != nil
+    }
+
     public let origin: URL
     public let from: String
-    public let to: String
+    let recipients: InternalRecipients
+    public var to: String { recipients.to.joined(separator: ", ") }
+    public var cc: String { recipients.cc.joined(separator: ", ") }
+    public var bcc: String { recipients.bcc.joined(separator: ", ") }
     public let subject: String
     public let body: String
     let token: UUID

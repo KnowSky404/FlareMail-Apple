@@ -1689,6 +1689,19 @@ struct SelfHostedInboxView: View {
 }
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 #if FLAREMAIL_INTERNAL_OUTBOUND
+#if FLAREMAIL_OUTBOUND_EDITOR_UI_TEST && DEBUG && targetEnvironment(simulator)
+struct SyntheticOutboundEditor: View {
+    @State private var model: SelfHostedInbox?
+    var body: some View {
+        if let model {
+            InternalOutboundEditorView(model: model, reply: nil)
+        } else {
+            ProgressView().task { model = try? await SelfHostedInbox.editorFixture() }
+        }
+    }
+}
+#endif
+
 private struct InternalOutboundEditorView: View {
     let model: SelfHostedInbox
     let reply: InternalOutboundReply?
@@ -1696,6 +1709,8 @@ private struct InternalOutboundEditorView: View {
     @State private var choices: [InternalOutboundSender] = []
     @State private var selected = ""
     @State private var to = ""
+    @State private var cc = ""
+    @State private var bcc = ""
     @State private var subject = ""
     @State private var text = ""
     @State private var review: InternalOutboundReview?
@@ -1705,7 +1720,10 @@ private struct InternalOutboundEditorView: View {
     @State private var loadingSenders = false
     @FocusState private var focusedField: Field?
 
-    private enum Field: Hashable { case to, subject, body }
+    private enum Field: Hashable { case to, cc, bcc, subject, body }
+    private var recipientsValid: Bool {
+        InternalOutboundReview.validRecipients(to: to, cc: cc, bcc: bcc)
+    }
     private var busy: Bool { state == .reviewing || state == .submitting }
     private var canEdit: Bool { state == .editing }
     private var sender: InternalOutboundSender? { choices.first { $0.id == selected } }
@@ -1718,7 +1736,7 @@ private struct InternalOutboundEditorView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(FlareMailDesign.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("One recipient, plain text only. No CC, BCC or attachments.")
+                    Text("Plain text only. No attachments.")
                         .font(FlareMailDesign.Typography.metadata)
                         .foregroundStyle(FlareMailDesign.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1759,8 +1777,24 @@ private struct InternalOutboundEditorView: View {
                     focusedField = nil
                     state = .retired
                     review = nil
+                    clearRecipients()
                 }
             }
+        }
+    }
+
+    private func recipientField(_ title: LocalizedStringKey, _ binding: Binding<String>, _ field: Field,
+                                id: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(FlareMailDesign.secondaryText)
+                .accessibilityHidden(true)
+            TextField("", text: binding)
+                .accessibilityLabel(Text(title))
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .keyboardType(.asciiCapable)
+                .disabled(!canEdit || reply != nil)
+                .focused($focusedField, equals: field)
+                .accessibilityIdentifier(id)
         }
     }
 
@@ -1772,15 +1806,24 @@ private struct InternalOutboundEditorView: View {
                     ForEach(choices) { choice in Text(verbatim: choice.email).tag(choice.id) }
                 }
                 .disabled(!canEdit || reply != nil)
-                TextField("To (one email address)", text: $to)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .keyboardType(.emailAddress).disabled(!canEdit || reply != nil)
-                    .focused($focusedField, equals: .to)
+                .accessibilityIdentifier("outbound-sender")
+                recipientField("To", $to, .to, id: "outbound-to")
+                if reply == nil {
+                    recipientField("Cc", $cc, .cc, id: "outbound-cc")
+                    recipientField("Bcc", $bcc, .bcc, id: "outbound-bcc")
+                    if !recipientsValid && !(to.isEmpty && cc.isEmpty && bcc.isEmpty) {
+                        Text("Check for missing, invalid or repeated addresses across To, Cc and Bcc.")
+                            .font(FlareMailDesign.Typography.metadata)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(FlareMailDesign.danger)
+                            .accessibilityIdentifier("outbound-recipient-error")
+                    }
+                }
             } header: {
                 Text("Addresses")
             } footer: {
                 if reply == nil {
-                    Text("Choose an authorized sender and one recipient.")
+                    Text("Choose a managed sender. Separate up to 50 unique email addresses with commas or semicolons. To is required.")
                         .foregroundStyle(FlareMailDesign.secondaryText)
                 } else {
                     Text("The sender and recipient of this reply are fixed by the verified message.")
@@ -1807,7 +1850,7 @@ private struct InternalOutboundEditorView: View {
                     FlareMailPrimaryActionLabel("Review message before sending")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canEdit || sender == nil || to.isEmpty || subject.isEmpty || text.isEmpty)
+                .disabled(!canEdit || sender == nil || !recipientsValid || subject.isEmpty || text.isEmpty)
             }
             .listRowBackground(FlareMailDesign.surface)
         }
@@ -1829,7 +1872,16 @@ private struct InternalOutboundEditorView: View {
         Group {
             Section("Final message") {
                 reviewedValue("From", value: review.from, identifier: "reviewed-outbound-from")
-                reviewedValue("To", value: review.to, identifier: "reviewed-outbound-to")
+                reviewedValue("To", value: review.to.replacingOccurrences(of: ", ", with: "\n"),
+                              identifier: "reviewed-outbound-to")
+                if !review.cc.isEmpty {
+                    reviewedValue("Cc", value: review.cc.replacingOccurrences(of: ", ", with: "\n"),
+                                  identifier: "reviewed-outbound-cc")
+                }
+                if !review.bcc.isEmpty {
+                    reviewedValue("Bcc", value: review.bcc.replacingOccurrences(of: ", ", with: "\n"),
+                                  identifier: "reviewed-outbound-bcc")
+                }
                 reviewedValue("Subject", value: review.subject, identifier: "reviewed-outbound-subject")
                 Text(verbatim: review.body)
                     .foregroundStyle(FlareMailDesign.primaryText)
@@ -1926,13 +1978,13 @@ private struct InternalOutboundEditorView: View {
     private func prepare() {
         guard let sender, canEdit else { return }
         focusedField = nil
-        let snapshot = (to, subject, text)
+        let snapshot = (to: to, cc: cc, bcc: bcc, subject: subject, body: text)
         state = .reviewing
         preflightFailed = false
         Task {
             do {
-                let prepared = try await model.prepareOutboundReview(sender: sender, to: snapshot.0,
-                    subject: snapshot.1, body: snapshot.2, reply: reply)
+                let prepared = try await model.prepareOutboundReview(sender: sender, to: snapshot.to,
+                    cc: snapshot.cc, bcc: snapshot.bcc, subject: snapshot.subject, body: snapshot.body, reply: reply)
                 guard model.reader != nil else { state = .retired; return }
                 review = prepared
             } catch InternalOutboundReviewFailure.pendingReconciliation {
@@ -1950,6 +2002,7 @@ private struct InternalOutboundEditorView: View {
         Task {
             let result = await model.submitOutboundReview(confirmation)
             review = nil
+            if result != .rejected { clearRecipients() }
             switch result {
             case .accepted: state = .accepted
             case .acceptedWithCleanupWarning: state = .acceptedWithCleanupWarning
@@ -1966,7 +2019,14 @@ private struct InternalOutboundEditorView: View {
         state = .editing
     }
 
+    private func clearRecipients() {
+        to = ""
+        cc = ""
+        bcc = ""
+    }
+
     private func clear() {
+        clearRecipients()
         if let review { Task { await model.abandonOutboundReview(review) } }
         review = nil
         subject = ""

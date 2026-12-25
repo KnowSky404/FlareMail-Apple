@@ -467,3 +467,34 @@ extension SelfHostedInbox {
     }
 }
 #endif
+
+#if FLAREMAIL_OUTBOUND_EDITOR_UI_TEST && DEBUG && targetEnvironment(simulator) && FLAREMAIL_INTERNAL_OUTBOUND
+extension SelfHostedInbox {
+    /// No user configuration and no network fallback. Review only.
+    public static func editorFixture() async throws -> SelfHostedInbox {
+        let origin = try SelfHostedOrigin("https://outbound.synthetic.example")
+        let fixture = FixtureService(origin: origin)
+        let session = try PREPasswordSession(origin: origin.url) { request in
+            guard let url = request.url, origin.contains(url) else { throw CancellationError() }
+            if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            guard request.httpMethod == "GET" else { throw CancellationError() }
+            if url.path == "/api/workspace/mail-identities" {
+                return .init(status: 200, body: Data("""
+                {"ok":true,"data":{"domains":[{"id":"demo","domain_name":"example.invalid","enabled":1,
+                "resend_status":"verified","resend_sending_status":"enabled"}],"addresses":[{"id":"one",
+                "email":"sender@example.invalid","local_part":"sender","domain_id":"demo","send_enabled":1,
+                "lifecycle_status":"active","signature":""}]}}
+                """.utf8))
+            }
+            let response = try await fixture.get(url)
+            return .init(status: response.status, body: response.data)
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        await session.useOutboundLedgerForTests(InternalOutboundLedger(directory: folder))
+        let model = SelfHostedInbox(origin: origin, session: session)
+        await model.signIn(username: "fixture", password: "synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        return model
+    }
+}
+#endif

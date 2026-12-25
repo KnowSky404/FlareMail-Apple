@@ -2,6 +2,75 @@ import XCTest
 import UIKit
 
 final class SelfHostedInboxUITests: XCTestCase {
+    #if FLAREMAIL_OUTBOUND_EDITOR_UI_TEST && DEBUG && targetEnvironment(simulator)
+    @MainActor private func launchEditorProbe() -> XCUIApplication {
+        let app = XCUIApplication(bundleIdentifier: "com.knowsky404.flaremail.editorprobe")
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        return app
+    }
+
+    @MainActor func testNewMessageReviewsAllRecipientsSeparately() {
+        let app = launchEditorProbe()
+        let picker = app.buttons["outbound-sender"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 12))
+        picker.tap()
+        app.buttons["sender@example.invalid"].tap()
+        for (id, value) in [("outbound-to", "a@example.invalid,b@example.invalid"),
+                            ("outbound-cc", "copy@example.invalid"),
+                            ("outbound-bcc", "private@example.invalid"),
+                            ("Subject", "Test subject")] {
+            let field = app.textFields[id]
+            guard revealFormElement(app, field) else { return }
+            field.tap()
+            field.typeText(value)
+        }
+        let body = app.textViews["Message body"]
+        guard revealFormElement(app, body) else { return }
+        body.tap()
+        body.typeText("Review only")
+        if app.buttons["Done"].isHittable { app.buttons["Done"].tap() }
+        let review = app.buttons["Review message before sending"]
+        guard revealFormElement(app, review) else { return }
+        XCTAssertTrue(review.isEnabled)
+        XCTAssertFalse(app.buttons["Send confirmed message"].exists)
+        review.tap()
+        let ready = app.staticTexts["reviewed-outbound-from"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 8))
+        XCTAssertEqual(ready.label, "sender@example.invalid")
+        XCTAssertEqual(app.staticTexts["reviewed-outbound-to"].label, "a@example.invalid\nb@example.invalid")
+        XCTAssertEqual(app.staticTexts["reviewed-outbound-cc"].label, "copy@example.invalid")
+        XCTAssertEqual(app.staticTexts["reviewed-outbound-bcc"].label, "private@example.invalid")
+        XCTAssertEqual(app.staticTexts["reviewed-outbound-subject"].label, "Test subject")
+        XCTAssertEqual(app.staticTexts["reviewed-outbound-body"].label, "Review only")
+        XCTAssertTrue(app.buttons["Send confirmed message"].exists)
+        app.buttons["Back to editing"].tap()
+        let blind = app.textFields["outbound-bcc"]
+        XCTAssertTrue(blind.waitForExistence(timeout: 8))
+        XCTAssertEqual(blind.value as? String, "private@example.invalid")
+        XCTAssertFalse(app.buttons["Send confirmed message"].exists)
+    }
+
+    @MainActor func testBlindRecipientCannotAlsoBeVisible() {
+        let app = launchEditorProbe()
+        let to = app.textFields["outbound-to"]
+        XCTAssertTrue(to.waitForExistence(timeout: 12))
+        to.tap()
+        to.typeText("a@example.invalid")
+        let error = app.staticTexts["outbound-recipient-error"]
+        XCTAssertFalse(error.exists)
+        let blind = app.textFields["outbound-bcc"]
+        blind.tap()
+        blind.typeText("A@example.invalid")
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertEqual(error.label, "Check for missing, invalid or repeated addresses across To, Cc and Bcc.")
+        XCTAssertEqual(to.value as? String, "a@example.invalid")
+        XCTAssertEqual(blind.value as? String, "A@example.invalid")
+        XCTAssertFalse(app.buttons["Send confirmed message"].exists)
+        XCTAssertFalse(app.staticTexts["reviewed-outbound-bcc"].exists)
+    }
+    #endif
+
     @MainActor func testOutboundStorageSurvivesColdAppRelaunch() {
         let app = XCUIApplication(bundleIdentifier: "com.knowsky404.flaremail.outboundstorageprobe")
         let probeID = UUID().uuidString

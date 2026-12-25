@@ -56,10 +56,10 @@ Three stable destinations: **Mail, Drafts, Settings**. Mail contains Inbox/Archi
 | Mail | Folder and identity scope, search/filter, sender or recipient/time, subject, preview, unread/star, attachment metadata where supported. Native refresh; stable row identity and no jump after paging. Menu/swipe expose equivalent permitted actions; bind existing mutations to visible scope/selection. |
 | Reader | Subject, verified From/To/delivered envelope and time, expandable metadata, selectable plain text, supported attachment metadata. In the internal feature reader, offer native formatted text only on demand for eligible incoming mail. Show a return to plain text and explain that images and links are disabled. Back restores exact prior row and scroll anchor. Sent summary-only/read-only; no invented body, inferred subject threads or automatic remote content/download. |
 | Search | Native field, explicit supported scope and clear/cancel, authoritative count only when available. Latest request wins; clear restores normal context. The Advanced search form combines literal fields, attachment status and UTC date bounds. Keep pending edits separate from the applied query, collapse on submission and support editing or clearing. No fake search history/operators. |
-| Drafts/compose | Draft state and safe recovery; authorized From (never silently swapped), one recipient/subject/body, primary action only when capability permits. Preserve editor focus/unsent edits/sender as keyboard/window change; existing retention and limits fixed. Draft-only state cannot imply send. Existing explicit confirmation, freeze and no ambiguous replay remain. |
+| Drafts/compose | Draft state and safe recovery; authorized From (never silently swapped), reviewed recipients, subject and body, primary action only when capability permits. Preserve editor focus/unsent edits/sender as keyboard/window change; existing retention and limits fixed. Draft-only state cannot imply send. Existing explicit confirmation, freeze and no ambiguous replay remain. |
 | Setup/settings | Exact HTTPS origin and existing credential flow, appearance, privacy, About, grouped diagnostics. No secret/raw token/real mail in diagnostics. Sign-out, expiry and instance changes retain existing cleanup. |
 
-Gestures must have visible menu/button equivalents; no new destructive full-swipe or invented Undo/automatic replay. No capability expansion (CC/BCC, Reply All, active HTML, downloadable attachments, admin, AI, other providers, macOS).
+Gestures must have visible menu/button equivalents; no new destructive full-swipe or invented Undo/automatic replay. The original UI redesign alone grants no new capabilities. P3-M below covers new-message recipients only. Reply All, active HTML, downloadable attachments, admin, AI, other providers and macOS remain separate.
 
 ## 5. States, privacy and quality
 
@@ -94,3 +94,12 @@ changing a draft filter does not submit it. Search applies the draft,
 Cancel discards it and Clear search resets only the current collection.
 The underlying mailbox and selected message remain independent. Preserve
 the verified results when returning from the collection text reader.
+
+## P3-M · New-message recipient review
+
+Only the separate internal outbound profile supports explicit new-message
+To, Cc and Bcc. Keep these groups separate in editing and final review.
+Show every normalized address on its own line without truncation. Reject
+duplicate and invalid entries before review. Preserve the draft on Back.
+The final Send action remains separate. No Bcc in the recovery copy, reader,
+search, automatic reply or local ledger. Keep the verified reply target fixed.
