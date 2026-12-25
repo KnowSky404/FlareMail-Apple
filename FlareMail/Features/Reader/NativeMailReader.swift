@@ -3,8 +3,7 @@ import FlareMailCore
 import SwiftUI
 
 /// A read-only projection of the scope-validated summary and accepted detail.
-/// The owning workspace decides when a body is current; the reader never
-/// starts a request or grants a capability.
+/// The workspace supplies a scope-bound formatting action only for an accepted body.
 struct NativeMailReader: View {
     enum Phase {
         case loading
@@ -23,6 +22,11 @@ struct NativeMailReader: View {
     let phase: Phase
     let replyUnavailable: Bool
     let close: (() -> Void)?
+    struct Formatting {
+        let token: UUID
+        let load: @MainActor () async -> AttributedString?
+    }
+    let formatting: Formatting?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -58,13 +62,12 @@ struct NativeMailReader: View {
                         metadata("Delivered to", value: InboundRecipientMetadata.reviewedAddress(envelope)
                                  ?? String(localized: "Recipient unavailable"), identifier: "envelope-recipient")
                     }
-                    Text(verbatim: body)
-                        .font(FlareMailDesign.Typography.body)
-                        .foregroundStyle(FlareMailDesign.primaryText)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("mail-reader-body")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let formatting {
+                        FormattedMessageBody(plain: body, request: formatting)
+                            .id(formatting.token)
+                    } else {
+                        PlainMessageBody(plain: body)
+                    }
                     if !attachments.isEmpty || omitted {
                         Divider()
                         attachmentSection(attachments, omitted: omitted)
@@ -187,6 +190,18 @@ struct NativeMailReader: View {
                     VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
                         Text(verbatim: item.filename)
                             .foregroundStyle(FlareMailDesign.primaryText)
+                        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                        if let type = item.mediaType {
+                            Text(verbatim: type)
+                                .font(.footnote)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                                .accessibilityIdentifier("attachment-media-type")
+                        }
+                        if item.inline == true {
+                            Text("Inline attachment").font(.footnote)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                        }
+                        #endif
                         Text(verbatim: ByteCountFormatter.string(fromByteCount: item.byteCount, countStyle: .file))
                             .font(.footnote)
                             .foregroundStyle(FlareMailDesign.secondaryText)
@@ -205,6 +220,74 @@ struct NativeMailReader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+private struct PlainMessageBody: View {
+    let plain: String
+
+    var body: some View {
+        Text(verbatim: plain)
+            .font(FlareMailDesign.Typography.body)
+            .foregroundStyle(FlareMailDesign.primaryText)
+            .lineSpacing(4)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("mail-reader-body")
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct FormattedMessageBody: View {
+    let plain: String
+    let request: NativeMailReader.Formatting
+    @State private var pending: Task<Void, Never>?
+    @State private var formatted: AttributedString?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
+            if formatted != nil || pending != nil {
+                Button("Show plain text", action: reset)
+                    .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            } else {
+                Button("Show formatted text") {
+                    guard pending == nil else { return }
+                    failed = false
+                    pending = Task {
+                        let result = await request.load()
+                        guard !Task.isCancelled else { return }
+                        formatted = result
+                        failed = result == nil
+                        pending = nil
+                    }
+                }
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            }
+            if let formatted {
+                Text("Images and links are disabled.").font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                Text(formatted)
+                    .font(FlareMailDesign.Typography.body)
+                    .foregroundStyle(FlareMailDesign.primaryText)
+                    .lineSpacing(4)
+                    .textSelection(.disabled)
+                    .accessibilityIdentifier("mail-formatted-body")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                if pending != nil { ProgressView("Loading message…") }
+                if failed {
+                    Text("Formatting unavailable. Showing plain text.").font(.footnote)
+                }
+                PlainMessageBody(plain: plain)
+            }
+        }
+        .onDisappear(perform: reset)
+    }
+
+    private func reset() {
+        pending?.cancel()
+        pending = nil
+        formatted = nil
+        failed = false
+    }
+}
+
 /// An explicit close in the contextual detail header. Unlike a toolbar
 /// item, its measured hit target cannot be compressed by system chrome.
 struct NativeReaderCloseButton: View {

@@ -18,7 +18,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, dwell/explicit read, star and archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
 | P3 writing | Limited plain-text compose and reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, To/Cc/Bcc, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
-| P4 content | Metadata only, no external loads | messages/:id/html sandbox with no script/network/navigation, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
+| P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
@@ -224,3 +224,30 @@ One writer, independent review required for scope and lifetime.
   to drafts. No generic body request, editing, HTML, links or attachment I/O.
 - Verify with synthetic transport and drawer navigation including pagination,
   retained identity, draft sender changes, stale selection and a Sent collision.
+
+## P4-H v1 · Formatted inbound text · C3 / R2
+
+One author for the internal profile. Independent review required for origin,
+scope, parser and lifetime. At Web c655e89, workspace/messages/[id]/detail
+returns hasHtml and attachment metadata. The separate html GET requires a
+workspace session and an owned inbound ID. workspace/html.ts returns a
+sanitized UTF-8 document. Even safe mode may include links and temporary
+CID capabilities. No source document, attributes or URLs enter a browser.
+
+- H1. Start in plain text. Allow one explicit request only from a ready,
+  selected inbound Inbox or Archive row advertising HTML. Use the exact
+  encoded ID and safe mode, same session and origin, never a supplied URL,
+  redirect, generic read or unsafe mode. Expire on 401 even after dismissal.
+- H2. Bound bytes, nesting, tags and text runs. Convert the known server
+  wrapper and a narrow structural subset to native attributed text only.
+  Discard CSS, attributes, image URLs and link destinations. No browser,
+  script, web storage, navigation, image, CID or attachment retrieval.
+  Unsupported documents leave plain text available. No background retry.
+- H3. Return to plain text without refetching. Discard on Back, superseding
+  detail, cancellation, scope change or logout. Preserve the existing dwell
+  and edit gates. Display bounded declared MIME and inline metadata only
+  when well formed. No assertion about the actual file or its integrity.
+- H4. Synthetic transport and native tests cover explicit switching,
+  invalid documents, resource and script attempts, late replies, expiry,
+  metadata and existing reader behavior. Full visual fidelity, images,
+  attachment export and Sent remain separate work.

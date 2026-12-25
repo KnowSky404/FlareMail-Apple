@@ -35,7 +35,7 @@ Upstream's browser Cookie/Cloudflare Access/CSRF model is not automatically comp
 
 Server is authoritative. Scope IDs by instance, Owner and provider, use cursor pagination, and distinguish stale cache from live data. Start with memory/limited metadata cache; no persistent message bodies or attachments until a separate Data Protection and retention design is approved. Draft conflict and send idempotency must follow upstream contracts. Do not automatically retry uncertain send/delete operations.
 
-Render untrusted HTML through a restricted WKWebView and verified upstream sanitization; disable script execution and external navigation inside the reader, block remote resources by default, validate attachment/CID ownership and sizes, and open external links only through deliberate user action. Use native plain text where appropriate. Test malicious HTML, tracking images, redirects and account switching.
+The internal P4-H reader projects an explicitly requested server-sanitized document to inert SwiftUI text. It creates no browser, imports no styles or attributes and cannot fetch resources. Any future full HTML renderer would require a restricted WKWebView and verified upstream sanitization; disable script execution and external navigation inside the reader, block remote resources by default, validate attachment/CID ownership and sizes, and open external links only through deliberate user action. Use native plain text where appropriate. Test malicious HTML, tracking images, redirects and account switching.
 
 ## Notifications and distribution
 

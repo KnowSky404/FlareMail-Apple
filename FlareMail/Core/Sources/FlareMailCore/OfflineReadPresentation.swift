@@ -26,6 +26,7 @@ public final class OfflineReadPresentation {
     public private(set) var page: ReadOnlyClient.Page?
     public private(set) var selection: Int?
     public private(set) var body: String?
+    private var hasHTML = false
     public private(set) var envelopeRecipient: String?
     public private(set) var attachments: [ReadOnlyClient.InboundAttachment] = []
     public private(set) var hasOmittedAttachments = false
@@ -105,6 +106,17 @@ public final class OfflineReadPresentation {
     public var fixtureTriagePageToken: UUID { request }
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    public var offersFormatting: Bool { hasHTML && !closed && body != nil }
+
+    func formattedText(rowID: String, pageToken: UUID) async throws -> AttributedString? {
+        guard offersFormatting, request == pageToken, case .ready = state, let selection,
+              let page, page.messages.indices.contains(selection), page.messages[selection].id == rowID
+        else { return nil }
+        let result = try await client.formattedInbound(page.messages[selection])
+        guard offersFormatting, request == pageToken, !Task.isCancelled else { return nil }
+        return result
+    }
+
     /// Apply only the exact positively acknowledged row delta. Retain the
     /// reader, stable selection index and all pagination metadata.
     func applyConfirmedRead(rowID: String, pageToken: UUID) {
@@ -139,6 +151,7 @@ public final class OfflineReadPresentation {
         do {
             let row = page.messages[index]
             let text: String
+            var advertisedHTML = false
             let recipient: String?
             let metadata: [ReadOnlyClient.InboundAttachment]
             let omittedAttachments: Bool
@@ -147,6 +160,7 @@ public final class OfflineReadPresentation {
             case .inbound:
                 let detail = try await client.inboundDetail(for: row)
                 text = detail.body
+                advertisedHTML = detail.hasHTML
                 recipient = detail.envelopeRecipient
                 metadata = detail.attachments
                 omittedAttachments = detail.hasOmittedAttachments
@@ -161,6 +175,7 @@ public final class OfflineReadPresentation {
             if let beforeApply { await beforeApply() }
             guard accept(token) else { return }
             body = text
+            hasHTML = advertisedHTML
             envelopeRecipient = recipient
             attachments = metadata
             hasOmittedAttachments = omittedAttachments
@@ -182,6 +197,7 @@ public final class OfflineReadPresentation {
         page = nil
         selection = nil
         body = nil
+        hasHTML = false
         envelopeRecipient = nil
         attachments = []
         hasOmittedAttachments = false
@@ -194,6 +210,7 @@ public final class OfflineReadPresentation {
         request = UUID()
         state = .loading
         body = nil
+        hasHTML = false
         envelopeRecipient = nil
         attachments = []
         hasOmittedAttachments = false

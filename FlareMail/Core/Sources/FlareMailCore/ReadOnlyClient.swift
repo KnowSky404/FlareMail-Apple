@@ -81,7 +81,9 @@ public actor ReadOnlyClient {
         public let filename: String
         public let byteCount: Int64
 
-        private enum CodingKeys: String, CodingKey { case filename, size }
+        public let mediaType: String?
+        public let inline: Bool?
+        private enum CodingKeys: String, CodingKey { case filename, size, contentType, inline }
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -96,6 +98,12 @@ public actor ReadOnlyClient {
             guard !name.isEmpty, size >= 0 else { throw Failure.invalidResponse }
             filename = name
             byteCount = size
+            if let type = try? fields.decode(String.self, forKey: .contentType),
+               type.utf8.count <= 127,
+               type.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9.+_-]{0,62}\/[A-Za-z0-9][A-Za-z0-9.+_-]{0,62}/#) != nil {
+                mediaType = type.lowercased()
+            } else { mediaType = nil }
+            inline = try? fields.decode(Bool.self, forKey: .inline)
         }
     }
 
@@ -106,13 +114,15 @@ public actor ReadOnlyClient {
         public let hasOmittedAttachments: Bool
         public let recipientMetadata: InboundRecipientMetadata
 
-        private enum CodingKeys: String, CodingKey { case body, envelopeRecipient, recipientAddressId, attachments }
+        private enum CodingKeys: String, CodingKey { case body, envelopeRecipient, recipientAddressId, attachments, hasHtml }
+        let hasHTML: Bool
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             body = try fields.decode(String.self, forKey: .body)
             envelopeRecipient = try fields.decode(String.self, forKey: .envelopeRecipient)
             recipientAddressId = try fields.decodeIfPresent(String.self, forKey: .recipientAddressId)
+            hasHTML = (try? fields.decode(Bool.self, forKey: .hasHtml)) == true
             recipientMetadata = InboundRecipientMetadata.decode(from: decoder)
             var results: [InboundAttachment] = []
             var omitted = false
@@ -319,6 +329,18 @@ public actor ReadOnlyClient {
         let reply = try await session.ownedReplyPlan(selection: .init(origin: origin, id: row.id, from: row.fromEmail, subject: row.subject))
         try require(.inboundDetail)
         return reply
+    }
+    #endif
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    func formattedInbound(_ row: Summary) async throws -> AttributedString {
+        try require(.inboundDetail)
+        guard row.clientID == clientID, row.source == .inbound, row.folder == .inbox,
+              row.pageFolder == .inbox || row.pageFolder == .archive, let session = triageSession
+        else { throw Failure.authorizationDenied }
+        let text = try await session.safeInboundText(id: row.id)
+        try require(.inboundDetail)
+        return text
     }
     #endif
 
