@@ -261,11 +261,22 @@ public final class SelfHostedInbox {
         await settleMailboxMetrics(reader: reader, stamp: metricsStamp)
     }
 
-    /// Only an explicit confirmation of a currently selected archived inbound
-    /// row may move that row back to Inbox. Other archive mutations stay absent.
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    public func changeArchiveFlag(_ action: ReadOnlyClient.TriageAction, rowID: String, query: String,
+                                  filter: ReadOnlyClient.MailboxFilter, pageToken: UUID) async {
+        guard action != .unarchive, action != .archive else { return }
+        await performArchiveChange(action, rowID: rowID, query: query, filter: filter, pageToken: pageToken)
+    }
+    #endif
+
     public func restoreArchivedMessage(rowID: String, query: String,
                                        filter expectedFilter: ReadOnlyClient.MailboxFilter,
                                        pageToken: UUID) async {
+        await performArchiveChange(.unarchive, rowID: rowID, query: query, filter: expectedFilter, pageToken: pageToken)
+    }
+
+    private func performArchiveChange(_ action: ReadOnlyClient.TriageAction, rowID: String, query: String,
+                                      filter expectedFilter: ReadOnlyClient.MailboxFilter, pageToken: UUID) async {
         guard !Task.isCancelled, showsArchiveRestore, fixtureTriageStatus != .pending,
               !archiveRestoreNeedsRefresh(rowID: rowID), let reader,
               activeSearch == query, filter == expectedFilter,
@@ -273,17 +284,21 @@ public final class SelfHostedInbox {
               let page = reader.page, page.folder == .archive,
               let row = page.messages.first(where: { $0.id == rowID && $0.source == .inbound && $0.folder == .inbox && $0.starred != nil })
         else { return }
+        let target = row.archiveFlagTarget(action)
+        guard action == .unarchive || target != nil else { return }
         let scope = fixtureTriageScope
         fixtureTriageStatus = .pending
         invalidateNavigationMetrics()
         do {
-            try await reader.triageFixture(.unarchive, row: row)
+            try await reader.triageFixture(action, row: row)
             guard !retired, self.reader === reader, fixtureTriageScope == scope,
                   showsArchiveRestore, activeSearch == query, filter == expectedFilter,
                   reader.fixtureTriagePageToken == pageToken else {
+                if !retired, target != nil { archiveRestoreRefreshRequired[rowID] = reader.latestMailboxLoadID }
                 if !retired { fixtureTriageStatus = .idle; await refreshNavigationMetrics() }
                 return
             }
+            let previousLoad = reader.latestMailboxLoadID
             await reader.load(.archive, query: query, filter: expectedFilter)
             guard !retired, self.reader === reader, fixtureTriageScope == scope,
                   folder == .archive, activeSearch == query, filter == expectedFilter else {
@@ -291,7 +306,16 @@ public final class SelfHostedInbox {
                 return
             }
             if case .signedOut = reader.state { await signOut(); return }
-            if case .ready = reader.state {
+            // The flag receipt can be derived from a pre-write snapshot. Only a
+            // fresh matching row confirms it, even if the filter hides that row.
+            let verified = target.map { flags in
+                reader.latestMailboxLoadID != previousLoad && reader.page?.folder == .archive &&
+                reader.page?.messages.contains(where: { fresh in
+                    fresh.id == rowID && fresh.canEditArchiveFlags && fresh.archivedAt == row.archivedAt &&
+                    fresh.read == flags.read && fresh.starred == flags.starred
+                }) == true
+            } ?? (action == .unarchive)
+            if case .ready = reader.state, verified {
                 fixtureTriageStatus = .confirmed
                 await refreshNavigationMetrics()
             } else {

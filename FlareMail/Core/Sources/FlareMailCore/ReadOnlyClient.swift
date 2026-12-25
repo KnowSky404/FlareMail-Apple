@@ -43,6 +43,7 @@ public actor ReadOnlyClient {
         public let id, fromName, fromEmail, toEmail, subject, preview, sentAt: String
         public fileprivate(set) var read: Bool
         public let starred: Bool?
+        let archivedAt: String?
 
         // A row can only be opened by the client that returned it.
         fileprivate var clientID: UUID?
@@ -50,8 +51,30 @@ public actor ReadOnlyClient {
         fileprivate var pageFolder: Mailbox?
         #endif
         private enum CodingKeys: CodingKey {
-            case source, folder, id, fromName, fromEmail, toEmail, subject, preview, sentAt, read, starred
+            case source, folder, id, fromName, fromEmail, toEmail, subject, preview, sentAt, read, starred, archivedAt
         }
+
+        #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+        public var canEditArchiveFlags: Bool {
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            guard pageFolder == .archive, source == .inbound, folder == .inbox, starred != nil,
+                  id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  let archivedAt, MailSummaryTimestamp.parse(archivedAt) != nil else { return false }
+            return true
+            #else
+            return false
+            #endif
+        }
+
+        func archiveFlagTarget(_ action: TriageAction) -> (read: Bool, starred: Bool)? {
+            guard canEditArchiveFlags, let starred else { return nil }
+            switch action {
+            case .read where !read, .unread where read: return (!read, starred)
+            case .star where !starred, .unstar where starred: return (read, !starred)
+            default: return nil
+            }
+        }
+        #endif
     }
 
     public struct Page: Decodable, Sendable {
@@ -258,8 +281,15 @@ public actor ReadOnlyClient {
         let folder: Mailbox
         let read: Bool
         let starred: Bool?
-        fileprivate init(id: String, folder: Mailbox, read: Bool, starred: Bool?) {
-            self.id = id; self.folder = folder; self.read = read; self.starred = starred
+        let archivedAt: String?
+        let archiveFlagTarget: (read: Bool, starred: Bool)?
+        fileprivate init(row: Summary, folder: Mailbox, action: TriageAction) {
+            id = row.id
+            self.folder = folder
+            read = row.read
+            starred = row.starred
+            archivedAt = row.archivedAt
+            archiveFlagTarget = row.archiveFlagTarget(action)
         }
     }
 
@@ -289,14 +319,14 @@ public actor ReadOnlyClient {
         #if !FLAREMAIL_INTERNAL_FEATURE || !FLAREMAIL_SELF_HOSTED
         guard origin.host == "127.0.0.1", origin.port != nil else { throw TriageFailure.unsupported }
         #endif
-        let expectedFolder: Mailbox = action == .unarchive ? .archive : .inbox
+        let expectedFolder: Mailbox = action == .unarchive || row.archiveFlagTarget(action) != nil ? .archive : .inbox
         guard row.clientID == clientID, row.pageFolder == expectedFolder,
               row.source == .inbound, row.folder == .inbox,
               action != .unarchive || row.starred != nil,
               row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
               let expectedOrigin = origin.url, let session = triageSession else { throw TriageFailure.unsupported }
         try await session.performSelectedTriage(
-            action, selection: .init(id: row.id, folder: expectedFolder, read: row.read, starred: row.starred),
+            action, selection: .init(row: row, folder: expectedFolder, action: action),
             expectedOrigin: expectedOrigin
         )
         try require(.mailbox)

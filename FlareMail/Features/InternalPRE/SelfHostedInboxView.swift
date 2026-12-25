@@ -111,6 +111,7 @@ struct SelfHostedInboxView: View {
         let folder: ReadOnlyClient.Mailbox
         let read: Bool
         let starred: Bool?
+        let canChangeArchiveFlags: Bool
         let subject: String
         let query: String
         let filter: ReadOnlyClient.MailboxFilter
@@ -274,6 +275,16 @@ struct SelfHostedInboxView: View {
                             query: target.query, filter: target.filter, pageToken: target.token) }
                     }
                 } else {
+                    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                    if target.canChangeArchiveFlags, let starred = target.starred {
+                        Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
+                            runFixtureChoice(target.read ? .unread : .read, target: target)
+                        }
+                        Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
+                            runFixtureChoice(starred ? .unstar : .star, target: target)
+                        }
+                    }
+                    #endif
                     Button("Move to Inbox") { runFixtureChoice(.unarchive, target: target) }
                 }
             } else {
@@ -317,7 +328,7 @@ struct SelfHostedInboxView: View {
             Text(verbatim: String(localized: "Server:") + " " + target.model.origin.url.absoluteString +
                  "\n" + String(localized: "Message:") + " " + reviewedSubject(target.subject) +
                  (target.folder == .archive && target.model.archiveRestoreNeedsRefresh(rowID: target.rowID)
-                  ? "\n" + String(localized: "Move was not confirmed. Refresh before trying again; an earlier request may still finish.")
+                  ? "\n" + String(localized: "Archive change was not confirmed. Refresh before trying again. An earlier request may still finish.")
                   : target.folder == .inbox && target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID)
                   ? "\n" + String(localized: "Read status was not confirmed. An earlier server request may still finish.") : ""))
             #else
@@ -1394,7 +1405,13 @@ struct SelfHostedInboxView: View {
     }
 
     private var triageDialogTitle: LocalizedStringKey {
-        if pendingFixtureChoice?.folder == .archive { return "Move this message to Inbox?" }
+        if pendingFixtureChoice?.folder == .archive {
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            return "Change this archived message?"
+            #else
+            return "Move this message to Inbox?"
+            #endif
+        }
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         return "Change this Inbox message?"
         #else
@@ -1416,6 +1433,7 @@ struct SelfHostedInboxView: View {
     ) -> some View {
         Button {
             pendingFixtureChoice = .init(model: model, rowID: row.id, folder: model.folder, read: row.read, starred: row.starred,
+                                         canChangeArchiveFlags: row.canEditArchiveFlags,
                                          subject: row.subject, query: query, filter: filter,
                                          token: reader.fixtureTriagePageToken)
             showFixtureChoices = true
@@ -1452,6 +1470,11 @@ struct SelfHostedInboxView: View {
             if action == .unarchive && target.folder == .archive {
                 await target.model.restoreArchivedMessage(rowID: target.rowID, query: target.query,
                     filter: target.filter, pageToken: target.token)
+            } else if target.folder == .archive {
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                await target.model.changeArchiveFlag(action, rowID: target.rowID, query: target.query,
+                    filter: target.filter, pageToken: target.token)
+                #endif
             } else if target.folder == .inbox {
                 await target.model.triageFixture(action, rowID: target.rowID, query: target.query,
                     filter: target.filter, pageToken: target.token)

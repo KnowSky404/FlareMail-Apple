@@ -75,6 +75,32 @@ private actor FixtureService {
     private var delayedReaderVisits = 0
     #endif
     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+    private var archiveRead = false
+    private var archiveStar = false
+    private var archiveRow: [String: Any] {
+        ["id": "email:demo-archive", "source": "inbound", "folder": "inbox", "read": archiveRead,
+         "starred": archiveStar, "archivedAt": "2026-10-10T00:00:00Z", "sentAt": "2026-10-01T00:00:00Z",
+         "subject": "Archived test message", "preview": "This test message is archived.",
+         "fromName": "Archive Test Sender", "fromEmail": "archive@demo.example", "toEmail": "reader@demo.example"]
+    }
+
+    func updateArchive(_ request: URLRequest) throws -> PREPasswordSession.Reply? {
+        guard let bytes = request.httpBody, let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              body["ids"] as? [String] == ["email:demo-archive"] else { return nil }
+        guard active, request.url?.query == nil, request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
+              body.count == 3, let scope = body["scope"] as? [String: Any], scope.count == 3,
+              scope["section"] as? String == "archive", scope["threadScope"] as? String == "selected",
+              scope["identityFilter"] is NSNull else { return .init(status: 403, body: Data()) }
+        switch body["action"] as? String {
+        case "read" where !archiveRead, "unread" where archiveRead: archiveRead.toggle()
+        case "star" where !archiveStar, "unstar" where archiveStar: archiveStar.toggle()
+        default: return .init(status: 409, body: Data())
+        }
+        let result: [String: Any] = ["scope": scope, "metricsScope": ["identityFilter": NSNull()],
+                                     "summaries": [archiveRow], "movement": []]
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["result": result]]))
+    }
+
     private var secondRead = false
     func setSecondRead(_ read: Bool) { secondRead = read }
     #endif
@@ -119,6 +145,10 @@ private actor FixtureService {
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
         if url.path == "/api/workspace/mailbox/metrics" {
             return BundledReadDemo.navigationMetrics(inbox: 2, unread: secondRead ? 0 : 1)
+        }
+        if url.path == "/api/workspace/mailbox", url.query == "folder=archive" {
+            let page: [String: Any] = ["folder": "archive", "messages": [archiveRow], "hasMore": false]
+            return .init(status: 200, data: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": page]]))
         }
         #endif
         #if FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED
@@ -388,6 +418,7 @@ extension SelfHostedInbox {
                 return .init(status: 401, body: Data())
             }
             if url.path == "/api/workspace/mailbox/mutate", request.httpMethod == "POST" {
+                if let response = try await fixture.updateArchive(request) { return response }
                 await FixtureReadAudit.shared.record()
                 guard request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
                       let bytes = request.httpBody,

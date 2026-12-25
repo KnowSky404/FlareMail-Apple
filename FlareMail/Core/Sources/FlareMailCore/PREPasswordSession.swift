@@ -356,7 +356,7 @@ actor PREPasswordSession {
         guard serviceOrigin.url.host == "127.0.0.1", serviceOrigin.url.port != nil
         else { throw ReadOnlyClient.TriageFailure.unsupported }
         #endif
-        let expectedFolder: ReadOnlyClient.Mailbox = action == .unarchive ? .archive : .inbox
+        let expectedFolder: ReadOnlyClient.Mailbox = action == .unarchive || selection.archiveFlagTarget != nil ? .archive : .inbox
         guard serviceOrigin.url == expectedOrigin, selection.folder == expectedFolder,
               action != .unarchive || selection.starred != nil else {
             throw ReadOnlyClient.TriageFailure.unsupported
@@ -374,7 +374,7 @@ actor PREPasswordSession {
         let reply: Reply
         do { reply = try await exchange(req) }
         catch { throw ReadOnlyClient.TriageFailure.unconfirmed }
-        guard generation == stamp, authenticated, !closed, !Task.isCancelled else {
+        guard generation == stamp, authenticated, !closed else {
             throw ReadOnlyClient.TriageFailure.unconfirmed
         }
         if reply.status == 401 {
@@ -384,6 +384,7 @@ actor PREPasswordSession {
             invalidateTransport()
             throw ReadOnlyClient.TriageFailure.denied
         }
+        guard !Task.isCancelled else { throw ReadOnlyClient.TriageFailure.unconfirmed }
         if reply.status == 403 { throw ReadOnlyClient.TriageFailure.denied }
         if [400, 404, 409].contains(reply.status) { throw ReadOnlyClient.TriageFailure.rejected }
         guard reply.status == 200, reply.body.count <= 64 * 1024,
@@ -391,6 +392,19 @@ actor PREPasswordSession {
               decoded.data.result.summaries.count == 1, let changed = decoded.data.result.summaries.first,
               changed.id == selection.id, changed.source == "inbound", changed.folder == "inbox"
         else { throw ReadOnlyClient.TriageFailure.unconfirmed }
+        if let target = selection.archiveFlagTarget {
+            // A selected Archive edit cannot be a filtered or thread-wide write.
+            guard changed.read == target.read, changed.starred == target.starred,
+                  changed.archivedAt == selection.archivedAt, changed.archivedAt != nil,
+                  let payload = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
+                  let data = payload["data"] as? [String: Any], let result = data["result"] as? [String: Any],
+                  result["skippedCount"] == nil,
+                  let scope = result["scope"] as? [String: Any], scope.count == 3,
+                  scope["threadScope"] as? String == "selected", scope["section"] as? String == "archive",
+                  scope["identityFilter"] is NSNull,
+                  let metricsScope = result["metricsScope"] as? [String: Any], metricsScope.count == 1,
+                  metricsScope["identityFilter"] is NSNull else { throw ReadOnlyClient.TriageFailure.unconfirmed }
+        }
         let consistent = switch action {
         case .read: changed.read && decoded.data.result.movement.isEmpty
         case .unread: !changed.read && decoded.data.result.movement.isEmpty

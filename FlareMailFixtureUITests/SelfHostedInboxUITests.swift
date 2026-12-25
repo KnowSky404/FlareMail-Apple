@@ -394,6 +394,44 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(probe.label, "2|\(first)")
     }
 
+    @MainActor func testExplicitArchiveFlagsPreserveFolder() throws {
+        let app = try launchEditableFixture()
+        selectWorkspaceTab(app, "Mail")
+        app.buttons["open-mailbox-drawer"].tap()
+        app.buttons["Archive"].tap()
+        let row = app.buttons["Archived test message"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
+        let dwell = expectation(description: "Archive stays unread beyond Inbox dwell")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { dwell.fulfill() }
+        wait(for: [dwell], timeout: 8)
+        let menuID = "triage-menu-email:demo-archive"
+        let readerMenu = app.navigationBars["Message"].buttons[menuID]
+        readerMenu.tap()
+        XCTAssertTrue(app.alerts.buttons["Mark as read"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.alerts.buttons["Move to Inbox"].exists)
+        XCTAssertTrue(app.alerts.buttons["Star message"].exists)
+        XCTAssertFalse(app.alerts.buttons["Archive message"].exists)
+        app.alerts.buttons["Cancel"].tap()
+        for (action, read, star) in [("Mark as read", true, false), ("Star message", true, true),
+                                     ("Mark as unread", false, true), ("Remove star", false, false)] {
+            let menu = action == "Mark as read" ? readerMenu : app.buttons[menuID]
+            XCTAssertTrue(menu.waitForExistence(timeout: 8))
+            menu.tap()
+            let choice = app.alerts.buttons[action]
+            XCTAssertTrue(choice.waitForExistence(timeout: 8))
+            choice.tap()
+            let expected = NSPredicate(format: star ? "value CONTAINS %@ AND value CONTAINS 'Starred'"
+                                                   : "value CONTAINS %@ AND NOT (value CONTAINS 'Starred')",
+                                       read ? "Read" : "Unread")
+            let changed = XCTNSPredicateExpectation(predicate: expected, object: row)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed)
+            XCTAssertTrue(app.staticTexts["Message updated."].waitForExistence(timeout: 8))
+            XCTAssertEqual(app.staticTexts["active-mailbox"].label, "Archive")
+        }
+    }
+
     @MainActor func testDelayedReadKeepsOpenedBodyAndManualUnreadWins() throws {
         let app = try launchEditableFixture()
         let automatic = app.switches["Automatically mark opened messages as read"]
