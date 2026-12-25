@@ -291,8 +291,31 @@ extension SelfHostedInbox {
     fileprivate func record() { attempts.append(ProcessInfo.processInfo.systemUptime) }
 }
 
+private actor IssueUIFixture {
+    var version = 5
+    var acknowledged = false
+
+    func change(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        let expected: NSDictionary = ["action": acknowledged ? "reopen" : "acknowledge",
+                                      "incident": ["id": 21, "version": version]]
+        guard request.httpMethod == "POST", request.url?.query == nil,
+              request.value(forHTTPHeaderField: "Origin") == "https://draft-expiry.synthetic.example",
+              request.value(forHTTPHeaderField: "Content-Type") == "application/json",
+              let bytes = request.httpBody,
+              try JSONSerialization.jsonObject(with: bytes) as? NSDictionary == expected
+        else { return .init(status: 409, body: Data()) }
+        if acknowledged { version = 10 }
+        acknowledged.toggle()
+        return .init(status: 200, body: Data("""
+        {"ok":true,"data":{"changed":1,"summary":{"pendingCount":\(acknowledged ? 1 : 2),
+        "snapshot":{"version":\(acknowledged ? 9 : 10),"asOf":"2026-01-04T00:00:00.000Z"}}}}
+        """.utf8))
+    }
+}
+
 extension SelfHostedInbox {
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
+        let issue = IssueUIFixture()
         guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
         else { throw SelfHostedOrigin.Failure.invalidServiceURL }
         let fixture = FixtureService(origin: origin, paginated: true)
@@ -423,27 +446,33 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 if url.path == "/api/workspace/attention" {
+                    let acknowledged = await issue.acknowledged
+                    let version = await issue.version
                     let subject: String
                     let state: String
                     let kind: String
                     let next: String
                     switch url.query {
                     case "view=pending&limit=20":
-                        (subject, state, kind, next) = ("Book delivery", "open", "failed", #""page_2""#)
+                        (subject, state, kind, next) = acknowledged
+                            ? ("Desk delivery", "open", "delayed", "null")
+                            : ("Book delivery", "open", "failed", #""page_2""#)
                     case "view=pending&limit=20&cursor=page_2":
                         (subject, state, kind, next) = ("Desk delivery", "open", "delayed", "null")
                     case "view=history&limit=20":
-                        (subject, state, kind, next) = ("Earlier delivery", "acknowledged", "delayed", "null")
+                        (subject, state, kind, next) = acknowledged
+                            ? ("Book delivery", "acknowledged", "failed", "null")
+                            : ("Earlier delivery", "acknowledged", "delayed", "null")
                     case "view=history&limit=20&kind=bounced":
                         (subject, state, kind, next) = ("Earlier bounce", "acknowledged", "bounced", "null")
                     default: return .init(status: 400, body: Data())
                     }
                     return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"notices":[{"id":\(kind == "failed" ? 21 : 20),"version":5,
+                    {"ok":true,"data":{"notices":[{"id":\(kind == "failed" ? 21 : 20),"version":\(kind == "failed" ? version : 9),
                     "messageId":"demo-sent","kind":"\(kind)","state":"\(state)","subject":"\(subject)",
                     "sender":"reader@demo.example","occurredAt":"2026-01-02T00:00:00.000Z",
                     "acknowledgedAt":"2026-01-03T00:00:00.000Z","closedAt":null,"payloadPreview":"Hidden provider text"}],
-                    "nextCursor":\(next),"summary":{"pendingCount":2,"snapshot":{"version":9,"asOf":"2026-01-04T00:00:00.000Z"}}}}
+                    "nextCursor":\(next),"summary":{"pendingCount":\(acknowledged ? 1 : 2),"snapshot":{"version":\(max(9, version)),"asOf":"2026-01-04T00:00:00.000Z"}}}}
                     """.utf8))
                 }
                 if url.path == "/api/workspace/trash", url.query == "limit=20" {
@@ -476,6 +505,7 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
             }
+            if url.path == "/api/workspace/attention" { return try await issue.change(request) }
             if url.path == "/api/workspace/drafts", request.httpMethod == "POST" {
                 return .init(status: 401, body: Data())
             }

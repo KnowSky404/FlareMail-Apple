@@ -1035,6 +1035,43 @@ extension PREPasswordSession {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
+    enum IssueReceipt { case accepted, changed }
+
+    func changeIssue(_ review: DeliveryNotices.Review) async throws -> IssueReceipt {
+        struct Request: Encodable {
+            struct Incident: Encodable { let id, version: Int }
+            let action: String
+            let incident: Incident
+        }
+        try Task.checkCancellation()
+        guard authenticated, !closed, review.row.state == .open || review.row.state == .acknowledged
+        else { throw Failure.denied }
+        let stamp = generation
+        let url = serviceOrigin.url.appending(path: "/api/workspace/attention")
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(Request(
+            action: review.reopening ? "reopen" : "acknowledge",
+            incident: .init(id: review.row.id, version: review.row.version)))
+        let reply = try await exchange(request)
+        guard stamp == generation, authenticated, !closed else { throw Failure.superseded }
+        if reply.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        if reply.status == 404 || reply.status == 409 { return .changed }
+        guard reply.status == 200, reply.body.count <= 16 * 1024 else { throw Failure.invalidResponse }
+        try DeliveryNotices.validateReceipt(reply.body, for: review)
+        return .accepted
+    }
+
     func deliveryNotices(view: DeliveryNotices.View, kind: DeliveryNotices.Kind?, cursor: String?) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }

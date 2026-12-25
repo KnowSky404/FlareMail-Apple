@@ -286,6 +286,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testDeliveryIssueChangesRequireConfirmation() throws {
+        let app = try launchEditableFixture()
+        selectWorkspaceTab(app, "Mail")
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-notices"].tap()
+        let acknowledge = app.buttons["Acknowledge"]
+        XCTAssertTrue(acknowledge.waitForExistence(timeout: 8))
+        acknowledge.tap()
+        let alert = app.alerts["Change this delivery issue?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Book delivery")).count > 0)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(acknowledge.isHittable)
+        XCTAssertFalse(app.buttons["Reopen"].exists)
+        acknowledge.tap()
+        alert.buttons["Confirm acknowledgement"].tap()
+        XCTAssertTrue(app.staticTexts["Confirmed in History as acknowledged."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Book delivery"].exists)
+        XCTAssertFalse(acknowledge.exists)
+        app.buttons["Reopen"].tap()
+        alert.buttons["Confirm reopening"].tap()
+        XCTAssertTrue(app.staticTexts["Confirmed in Pending as open."].waitForExistence(timeout: 8))
+        XCTAssertTrue(acknowledge.exists)
+        XCTAssertFalse(app.buttons["Reopen"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
     @MainActor func testDeliveryIssueViewsAreExplicitAndReadOnly() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
