@@ -91,10 +91,17 @@ the local pasteboard with a five-minute expiry; copy is never automatic.
 The Debug-only `InternalFeatureDraftUITest` profile reproduces an exact save
 401 with an injected in-memory transport and is excluded from the release.
 
-## Genuine single-recipient outbound profile
+## Internal outbound profile
+
+P3-M requires a matching receipt for every address group, including empty
+Cc and Bcc lists. A partial legacy receipt leaves the durable interlock in
+place. The Debug Simulator-only OutboundEditorUITest profile uses a fixed
+synthetic session with no network fallback. It stops at final review and
+has no submission handler. Earlier single-recipient Worker results below
+are historical and do not validate the new multi-recipient contract.
 
 The separate `Config/InternalOutbound.xcconfig` adds brand-new short
-plain-text messages and one-recipient Inbox Reply. The ordinary Release,
+plain-text messages with explicit To, Cc and Bcc and one-recipient Inbox Reply. The ordinary Release,
 read-only, and selected-Inbox-plus-drafts profiles cannot send. Specify the
 outbound profile explicitly and validate with
 `release_preflight.py --internal-outbound-app <bundle> --private-host-denylist <external-local-file>`. No profile is an
@@ -102,14 +109,14 @@ authorization to distribute.
 
 Each session begins read-only. To send, the tester must choose or accept a
 server-owned send-enabled identity with no configured signature, review the
-exact normalized server/From/To/Subject/body, and explicitly press Send on
+exact server, normalized From, ordered To/Cc/Bcc, subject and body, and explicitly press Send on
 the confirmation screen. The immutable serialized payload and operation
 key are created only for that review. The reviewed identity is fetched
 again before submission and the reply plan is revalidated from the same
 Owner-only inbound route using the same session. A 401 or ambiguous
 response retains the visible original text without retry; the session will
 not submit another payload after an ambiguous response. Confirmed
-acceptance is not presented as delivered. Reply All, CC/BCC, attachments,
+acceptance is not presented as delivered. Reply All, additional reply recipients, attachments,
 HTML, draft-to-send conversion, draft listing/restoring and confirmed
 delivery tracking are outside this candidate.
 

@@ -39,6 +39,8 @@ The authenticated Mail workspace opens Inbox, Archive and Sent from its leading 
 
 The internal feature reader starts with plain text. In Inbox and Archive, choose Show formatted text when available to request the server’s safe HTML and display basic native formatting. Images, links, styles and scripts are disabled. Unsupported or oversized messages keep the original text. Attachment type and inline status are reported metadata only. No file is downloaded.
 
+The separate internal outbound profile supports up to 50 unique bare email addresses across To, Cc and Bcc for a new plain-text message. Separate them with commas or semicolons and review each group before explicit confirmation. Inbox Reply stays locked to a single verified recipient. An incomplete acceptance receipt blocks automatic resend.
+
 [Native mail workflow acceptance and release scope](docs/MAIL_WORKFLOW_ACCEPTANCE.md).
 
 The self-hosted internal feature profile can mark an exact unread Inbox row read after two seconds of viewing its verified detail, only while session mailbox changes are explicitly enabled. Turn automatic read off under Settings; an uncertain request requires a manual mailbox refresh and is never automatically retried.

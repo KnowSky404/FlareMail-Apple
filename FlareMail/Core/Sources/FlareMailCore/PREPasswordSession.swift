@@ -576,6 +576,7 @@ actor PREPasswordSession {
     private struct InternalSendPayload: Encodable {
         let senderAddressId: String
         let to: String
+        let cc, bcc: String?
         let subject: String
         let body: String
         let inReplyTo: String?
@@ -585,10 +586,32 @@ actor PREPasswordSession {
     private struct InternalSendReceipt: Decodable {
         struct Data: Decodable { let message: Message }
         struct Message: Decodable {
+            struct Address: Decodable {
+                let email, name: String
+            }
             let id: String
             let senderAddressId: String
             let fromEmail: String
             let toEmail: String
+            let source, folder, cc, bcc: String
+            let toAddresses, ccAddresses, bccAddresses: [Address]
+            let deliveryResultKind, deliveryProviderMessageId, deliveryIdempotencyKey: String
+
+            func matches(_ review: InternalOutboundReview, providerID: String, key: String) -> Bool {
+                let prefix = "flaremail:send:"
+                let suffix = ":" + key
+                guard folder == "sent", source == "workspace", deliveryResultKind == "accepted",
+                      deliveryProviderMessageId == providerID,
+                      deliveryIdempotencyKey.hasPrefix(prefix), deliveryIdempotencyKey.hasSuffix(suffix),
+                      deliveryIdempotencyKey.utf8.count > prefix.utf8.count + suffix.utf8.count,
+                      toEmail == review.recipients.to.first, cc == review.cc, bcc == review.bcc,
+                      (toAddresses + ccAddresses + bccAddresses).allSatisfy({ $0.name.isEmpty })
+                else { return false }
+                return toAddresses.map(\.email) == review.recipients.to &&
+                    ccAddresses.map(\.email) == review.recipients.cc &&
+                    bccAddresses.map(\.email) == review.recipients.bcc
+            }
+
             let subject: String
             let body: String
             let inReplyTo: String?
@@ -688,15 +711,19 @@ actor PREPasswordSession {
     }
 
     func prepareInternalSend(
-        sender: InternalOutboundSender, to: String, subject: String, body: String,
+        sender: InternalOutboundSender, to: String, cc: String = "", bcc: String = "",
+        subject: String, body: String,
         reply: InternalOutboundReply?
     ) async throws -> InternalOutboundReview {
         guard authenticated, !closed, !internalOutboundInFlight, !internalOutboundUncertain,
-              let target = InternalOutboundRules.mailbox(to), let subject = InternalOutboundRules.subject(subject),
+              let recipients = InternalRecipients(to: to, cc: cc, bcc: bcc),
+              let subject = InternalOutboundRules.subject(subject),
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               body.utf8.count <= 2048,
               !body.unicodeScalars.contains(where: { $0.value == 0 }),
-              reply == nil || (reply?.senderID == sender.id && reply?.recipient == target && reply?.subject == subject)
+              reply == nil || (reply?.senderID == sender.id && reply?.subject == subject &&
+                               recipients.to.count == 1 && recipients.to.first == reply?.recipient &&
+                               recipients.cc.isEmpty && recipients.bcc.isEmpty)
         else { throw Failure.unsupported }
         let stamp = generation
         let previouslyPending: Bool
@@ -706,10 +733,12 @@ actor PREPasswordSession {
         guard try await internalSenders().contains(sender), generation == stamp, authenticated,
               !closed, !internalOutboundInFlight, !internalOutboundUncertain else { throw Failure.superseded }
         let exactText = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = InternalSendPayload(senderAddressId: sender.id, to: target, subject: subject, body: exactText,
-                                          inReplyTo: reply?.messageID, references: reply?.references)
-        let plan = InternalOutboundReview(origin: serviceOrigin.url, from: sender.email, to: target,
+        let plan = InternalOutboundReview(origin: serviceOrigin.url, from: sender.email, recipients: recipients,
                                           subject: subject, body: exactText, token: UUID())
+        let payload = InternalSendPayload(senderAddressId: sender.id, to: plan.to,
+                                          cc: plan.cc.isEmpty ? nil : plan.cc, bcc: plan.bcc.isEmpty ? nil : plan.bcc,
+                                          subject: subject, body: exactText,
+                                          inReplyTo: reply?.messageID, references: reply?.references)
         internalOutboundReview = .init(value: plan, sender: sender, reply: reply, bytes: try JSONEncoder().encode(payload),
                                        key: UUID().uuidString.lowercased(), stamp: stamp)
         return plan
@@ -761,7 +790,7 @@ actor PREPasswordSession {
         let result: Reply
         do { result = try await exchange(req) }
         catch { return authenticated ? .uncertain : .retired }
-        guard authenticated, !closed, generation == frozen.stamp, !Task.isCancelled else { return .retired }
+        guard authenticated, !closed, generation == frozen.stamp else { return .retired }
         if result.status == 401 {
             generation = UUID()
             closed = true
@@ -769,12 +798,15 @@ actor PREPasswordSession {
             invalidateTransport()
             return .retired
         }
-        guard result.status == 200, result.body.count <= 256 * 1024,
+        guard !Task.isCancelled, result.status == 200, result.body.count <= 256 * 1024,
               let receipt = try? JSONDecoder().decode(InternalSendReceipt.self, from: result.body),
-              receipt.ok, receipt.success, !receipt.id.isEmpty, !receipt.messageId.isEmpty,
+              receipt.ok, receipt.success, !receipt.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !receipt.messageId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              receipt.data.message.matches(review, providerID: receipt.id, key: frozen.key),
               receipt.messageId == receipt.data.message.id, receipt.data.message.senderAddressId == frozen.sender.id,
-              receipt.data.message.fromEmail == review.from, receipt.data.message.toEmail == review.to,
-              receipt.data.message.subject == review.subject, receipt.data.message.body == review.body,
+              receipt.data.message.fromEmail == review.from,
+              receipt.data.message.subject.utf8.elementsEqual(review.subject.utf8),
+              receipt.data.message.body.utf8.elementsEqual(review.body.utf8),
               receipt.data.message.inReplyTo == frozen.reply?.messageID,
               receipt.data.message.references == frozen.reply?.references else { return .uncertain }
         do { try ledger.confirmAccepted(ticket) }

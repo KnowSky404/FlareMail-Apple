@@ -402,6 +402,7 @@ public final class SelfHostedInbox {
         guard !retired, status == .ready, fixtureTriageStatus != .pending else { return }
         #if FLAREMAIL_INTERNAL_OUTBOUND
         guard !outboundOperationPending else { return }
+        outboundReviewToken = nil
         #endif
         mailboxEditsEnabled = enabled
         fixtureTriageScope = UUID()
@@ -772,6 +773,7 @@ public final class SelfHostedInbox {
 
 #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
     private var outboundOperationPending = false
+    private var outboundReviewToken: UUID?
 
     public func senderChoices() async throws -> [InternalOutboundSender] {
         guard mailboxEditsEnabled, status == .ready, !retired else { throw CancellationError() }
@@ -799,27 +801,35 @@ public final class SelfHostedInbox {
         return plan
     }
 
-    public func prepareOutboundReview(sender: InternalOutboundSender, to: String, subject: String, body: String,
+    public func prepareOutboundReview(sender: InternalOutboundSender, to: String, cc: String = "", bcc: String = "",
+                                      subject: String, body: String,
                                       reply: InternalOutboundReply?) async throws -> InternalOutboundReview {
         guard mailboxEditsEnabled, status == .ready, !retired else { throw CancellationError() }
         let stamp = generation
+        let scope = fixtureTriageScope
         let prepared: InternalOutboundReview
-        do { prepared = try await session.prepareInternalSend(sender: sender, to: to, subject: subject, body: body, reply: reply) }
+        do {
+            prepared = try await session.prepareInternalSend(sender: sender, to: to, cc: cc, bcc: bcc,
+                                                             subject: subject, body: body, reply: reply)
+        }
         catch { if await !session.authenticated { await signOut() }; throw error }
-        guard stamp == generation, mailboxEditsEnabled, !retired else {
+        guard stamp == generation, scope == fixtureTriageScope, mailboxEditsEnabled, !retired, !Task.isCancelled else {
             await session.abandonInternalSend(prepared)
             throw CancellationError()
         }
+        outboundReviewToken = prepared.token
         return prepared
     }
 
     public func abandonOutboundReview(_ review: InternalOutboundReview) async {
+        if outboundReviewToken == review.token { outboundReviewToken = nil }
         await session.abandonInternalSend(review)
     }
 
     public func submitOutboundReview(_ review: InternalOutboundReview) async -> InternalOutboundOutcome {
         guard mailboxEditsEnabled, status == .ready, !retired else { return .retired }
-        guard !outboundOperationPending else { return .rejected }
+        guard !outboundOperationPending, outboundReviewToken == review.token else { return .rejected }
+        outboundReviewToken = nil
         outboundOperationPending = true
         defer { outboundOperationPending = false }
         let stamp = generation

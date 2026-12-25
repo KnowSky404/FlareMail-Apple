@@ -28,6 +28,10 @@ import SwiftUI
 #error("The outbound storage probe is Debug-only and simulator-only.")
 #endif
 
+#if FLAREMAIL_OUTBOUND_EDITOR_UI_TEST && (!DEBUG || !FLAREMAIL_INTERNAL_OUTBOUND || !targetEnvironment(simulator) || FLAREMAIL_OUTBOUND_STORAGE_UI_TEST)
+#error("The synthetic compose editor requires a dedicated Debug Simulator build.")
+#endif
+
 @main
 struct FlareMailApp: App {
     var body: some Scene {
@@ -46,7 +50,9 @@ private struct FlareMailRoot: View {
     var body: some View {
         Group {
 #if FLAREMAIL_SELF_HOSTED || FLAREMAIL_SELF_HOSTED_UI_TEST
-            #if FLAREMAIL_OUTBOUND_STORAGE_UI_TEST
+            #if FLAREMAIL_OUTBOUND_EDITOR_UI_TEST
+            SyntheticOutboundEditor()
+            #elseif FLAREMAIL_OUTBOUND_STORAGE_UI_TEST
             let args = ProcessInfo.processInfo.arguments
             let probeID = args.first(where: { UUID(uuidString: $0) != nil }) ?? ""
             Text(verbatim: OutboundStorageProbe.run(identifier: probeID, verify: args.contains("--verify-storage-probe")))

@@ -17,7 +17,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
-| P3 writing | Limited plain-text compose and reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, To/Cc/Bcc, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
+| P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
@@ -295,11 +295,15 @@ workspace/mailbox-query.ts, workspace/mailbox.ts and db/mailbox.ts.
 At Web c655e89, server/workspace/mailbox.ts passes the original query and
 filter to encodeMailboxCursor on paginated results (lines 442–450 and 517ff).
 server/workspace/mailbox-query.ts:103–104 calls btoa on the JSON string
-directly. Non-Latin-1 text such as Chinese can therefore throw when another
-page exists. This is a static finding, not a live reproduction. A compatible
-upstream cursor codec needs UTF-8 encoding and decoding with version handling.
-Keep native Chinese queries intact. Never transliterate, strip the filter,
-or retry as a wider search. Verify page query/filter echoes in follow-up.
+directly. A non-Latin-1 query can break the first response that needs
+a next cursor, before any Load more action. An offline Node 26.15.1
+comparison ran the pinned cursor function and cross-folder page projection
+with synthetic rows, limit 20. For both label and Starred, 旅行 with 3 rows
+returned a null cursor, 旅行 with 21 threw InvalidCharacterError and Travel
+with 21 returned a cursor. No live Worker, database or mail was involved.
+A compatible upstream fix needs versioned UTF-8 encoding and decoding.
+Keep native Chinese queries intact. Never transliterate, strip the filter
+or retry as a wider search. P1-S2 verifies collection query/filter echoes.
 
 ## P2-F v1 · Manual Archive flags · C2 / R2
 
@@ -376,3 +380,37 @@ selected label. Never silently replace its stable ID with a name search.
   browser leaves the underlying mailbox, badge and edit permissions alone.
 - S4. Synthetic GET fixtures only. No wider retry on malformed or failed
   responses. Test reader return, clearing, paging and delayed completions.
+
+## P3-M v1 · Explicit new-message recipients · C3 / R3
+
+Pinned Web c655e89. routes/api/send/+server.ts validates a compose input.
+domain/mail/validation.ts requires To, limits the total to 50 and each text
+field to 4096 UTF-16 units, and deduplicates across To, Cc and Bcc. Native
+rejects duplicates instead of silently changing visibility. Use a bounded
+subset of bare ASCII addresses with explicit separators, no display names.
+workspace/outbound.ts sends separate provider groups. Its existing-key path
+can return a prior submission. workspace/shared.ts maps the first toEmail
+and full toAddresses, ccAddresses and bccAddresses plus delivery fields.
+
+- M1. Internal outbound profile and session edits only. New messages only.
+  No address suggestions or hidden copies. Show normalized groups separately,
+  including Bcc only in the user's own composition and confirmation. Preserve
+  managed From, no signatures or attachments, and the current body bound.
+- M2. Review freezes the exact payload and random key. Editing abandons
+  the review. Explicit confirmation alone can submit, after revalidating
+  sender authority and reserving the durable marker. Never replay a failure.
+- M3. Require matching workspace Sent identity, provider acceptance,
+  idempotency suffix, every ordered address in the correct group, subject,
+  plain text and threading before clearing the marker. Missing, extra,
+  altered or reordered addresses are uncertain, even for a single recipient.
+  Server acceptance does not prove delivery.
+- M4. Reply retains its single verified target. Web domain/mail/compose.ts
+  builds Reply All from Reply-To or From and original To/Cc after excluding
+  self. The native sender picker returns only eligible senders. It cannot
+  establish the complete self/alias set, and the existing reply snapshot
+  does not bind the complete original To/Cc. Require those proofs before
+  adding a separate Reply All review. Never derive it from Bcc.
+- M5. Test invalid input, sender loss, full receipts and uncertainty with
+  isolated in-memory transports and disposable ledgers. Exercise the editor
+  with a separate simulator-only fixture with no network or send handler.
+  Independent source and privacy review required before integration.
