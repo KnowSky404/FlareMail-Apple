@@ -110,6 +110,61 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testCrossFolderCollectionsPreserveSplitReader() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
+        let previous = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = previous }
+        let app = try launchEditableFixture(audit: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        selectWorkspaceTab(app, "Mail")
+        app.buttons["Load more messages"].tap()
+        let row = app.buttons["Second test message"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        row.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-starred"].tap()
+        XCTAssertTrue(app.staticTexts["Museum tickets"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Archive"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+        app.buttons["Load more messages"].tap()
+        XCTAssertTrue(app.staticTexts["Ferry receipt"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Sent"].exists)
+        app.buttons["Refresh collection"].tap()
+        XCTAssertTrue(app.staticTexts["Ferry receipt"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Museum tickets"].waitForExistence(timeout: 8))
+        let done = app.buttons["Done"]
+        XCTAssertEqual(done.value as? String, "0")
+        done.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
+    }
+
+    @MainActor func testExplicitLabelCatalogAndReturn() throws {
+        let app = try launchEditableFixture()
+        selectWorkspaceTab(app, "Mail")
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-labels"].tap()
+        let label = app.buttons["Travel"]
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Arrival time"].exists)
+        label.tap()
+        XCTAssertTrue(app.staticTexts["Arrival time"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Drafts"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+        app.buttons["Back to labels"].tap()
+        XCTAssertTrue(label.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Arrival time"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Load more messages"].exists)
+    }
+
     @MainActor func testTrashSuspendsSplitReaderDwell() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
         let previous = XCUIDevice.shared.orientation
