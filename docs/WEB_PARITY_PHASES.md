@@ -12,10 +12,10 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent detail, delivery counts, Owner-wide category. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body, delivery counts, Owner-wide category. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters | Delivery status, category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
-| P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
+| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
@@ -414,3 +414,30 @@ and full toAddresses, ccAddresses and bccAddresses plus delivery fields.
   isolated in-memory transports and disposable ledgers. Exercise the editor
   with a separate simulator-only fixture with no network or send handler.
   Independent source and privacy review required before integration.
+
+## P1-Sent · Active Sent recipients and recorded status · C2 / R2
+
+Pinned Web c655e89. GET /api/workspace/messages/:id requires a mailbox
+session. workspace/reader.ts:17–43 selects owner, active inbox/sent rows,
+projects an empty body, and joins owner-scoped delivery status. Require
+source workspace and folder sent in both the current page and returned
+metadata. No additional capability in the ordinary self-hosted profile.
+
+- S1. Only a user-selected row on the current Sent page can request headers.
+  Require exact ID, time, subject, From and first To. Reject malformed or
+  duplicate recipient groups, wrong projections and unexpected bodies.
+- S2. Show literal addresses, with Bcc initially concealed on every opening.
+  Show recorded status separately from submission acceptance. Never display
+  free-form provider errors, receipt previews, keys or event payloads.
+- S3. Preserve the underlying folder, page and search. Drop cancelled or late
+  responses and retire on 401. No body, retry, reply, flag or automatic read.
+- S4. Test live page binding, collisions, hostile payloads and retirement with
+  synthetic sessions. Check Bcc reveal, dismissal and reopening in the app.
+
+The body endpoint still falls back to an owner draft on a miss and lacks
+an active Sent predicate. An earlier metadata read cannot make a later body
+lookup atomic. Require a typed active Sent body response before enabling it.
+Likewise, workspace/draft.ts:39–50 and db/drafts.ts:35–46 check the owner
+and timestamp but do not require deleted_at IS NULL on update. Require
+active-only write protection and preservation of attachment/body revisions,
+threading, sender and every recipient before editing an existing draft.

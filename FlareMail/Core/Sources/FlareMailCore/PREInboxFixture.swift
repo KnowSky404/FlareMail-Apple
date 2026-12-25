@@ -300,6 +300,16 @@ extension SelfHostedInbox {
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if request.httpMethod == "GET" {
+                if url.path == "/api/workspace/messages/demo-sent", url.query == nil {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"message":{"id":"demo-sent","source":"workspace","folder":"sent","body":"",
+                    "subject":"Thanks for holding the book","sentAt":"2026-01-01T10:00:00Z",
+                    "fromEmail":"reader@demo.example","toEmail":"desk@juniper.example",
+                    "toAddresses":[{"email":"desk@juniper.example"},{"email":"second@example.invalid"}],
+                    "ccAddresses":[{"email":"copy@example.invalid"}],"bccAddresses":[{"email":"blind@example.invalid"}],
+                    "deliveryStatus":"submitted","deliveryAttempts":1,"deliveryError":"Hidden provider text"}}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/messages/email:demo-inbound/html", url.query == "mode=safe" {
                     return .init(status: 200, body: Data("""
                     <!doctype html>

@@ -136,6 +136,14 @@ struct SelfHostedInboxView: View {
         case trash, starred, labels, counts
         var id: String { rawValue }
     }
+    private struct SentTarget: Identifiable {
+        let id = UUID()
+        let model: SelfHostedInbox
+        let pageToken: UUID
+        let rowID: String
+        let subject: String
+    }
+    @State private var sentTarget: SentTarget?
     @State private var editingLabels: FixtureTriageChoice?
     @State private var drawerBrowser: DrawerBrowser?
     // The sheet binding may clear before the dismissal animation finishes.
@@ -257,6 +265,16 @@ struct SelfHostedInboxView: View {
                 case .labels: MailCollectionBrowser(model: model, section: .labels)
                 }
             }
+        }
+        .sheet(item: $sentTarget, onDismiss: { browserPresentationActive = false }) { target in
+            if model === target.model, target.model.reader?.fixtureTriagePageToken == target.pageToken {
+                SentMetadataSheet(model: target.model, pageToken: target.pageToken,
+                                  rowID: target.rowID, subject: target.subject)
+                    .id(target.id)
+            }
+        }
+        .onChange(of: model?.reader?.fixtureTriagePageToken) { _, token in
+            if let sentTarget, sentTarget.pageToken != token { self.sentTarget = nil }
         }
         .sheet(item: $editingLabels, onDismiss: { browserPresentationActive = false }) { target in
             if let review = target.review {
@@ -410,6 +428,7 @@ struct SelfHostedInboxView: View {
                 // explicit recovery/close decisions still belong to the owner.
                 drawerBrowser = nil
                 editingLabels = nil
+                sentTarget = nil
                 // Retirement can precede sheet mounting, with no onDismiss.
                 browserPresentationActive = false
                 draftStartUnavailable = false
@@ -965,7 +984,27 @@ struct SelfHostedInboxView: View {
                             }
                             .buttonStyle(.plain)
                         } else {
+                            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                            if row.canShowSentMetadata {
+                                let token = reader.fixtureTriagePageToken
+                                Button {
+                                    guard !editorPresentationBusy, self.model === model, model.reader === reader,
+                                          model.folder == .sent, reader.fixtureTriagePageToken == token else { return }
+                                    browserPresentationActive = true
+                                    sentTarget = SentTarget(model: model, pageToken: token,
+                                                            rowID: row.id, subject: reviewedSubject(row.subject))
+                                } label: {
+                                    NativeMailRow(row: row, isSelected: false)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(editorPresentationBusy)
+                                .accessibilityHint("View recipients and delivery status")
+                            } else {
+                                NativeMailRow(row: row, isSelected: false)
+                            }
+                            #else
                             NativeMailRow(row: row, isSelected: false)
+                            #endif
                         }
                         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                         if (model.showsFixtureTriage || (model.showsArchiveRestore && row.starred != nil)) && row.source == .inbound {
@@ -1525,7 +1564,7 @@ struct SelfHostedInboxView: View {
     // One root-owned editor route or asynchronous preparation at a time,
     // even after the user switches tabs while preparing a draft or reply.
     private var editorPresentationBusy: Bool {
-        if drawerBrowser != nil || editingLabels != nil || browserPresentationActive { return true }
+        if drawerBrowser != nil || editingLabels != nil || sentTarget != nil || browserPresentationActive { return true }
         let draftBusy = signingOut || openingDraft || draftEditor != nil
         #if FLAREMAIL_INTERNAL_OUTBOUND
         return draftBusy || preparingReply || outboundEditor != nil
@@ -2536,6 +2575,95 @@ private struct ServerDraftBrowser: View {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct SentMetadataSheet: View {
+    let model: SelfHostedInbox
+    let pageToken: UUID
+    let rowID: String
+    let subject: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var value: SentMetadata?
+    @State private var finished = false
+    @State private var showingBlind = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let value, model.reader?.fixtureTriagePageToken == pageToken {
+                    Section {
+                        Text(verbatim: subject).font(.headline)
+                        if let date = MailSummaryTimestamp.parse(value.sentAt) {
+                            Text(date, format: .dateTime.year().month().day().hour().minute())
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                        }
+                        LabeledContent("Delivery status") { Text(statusLabel(value.status)) }
+                        LabeledContent("Submission attempts") { Text(verbatim: String(value.attempts)) }
+                    } footer: {
+                        Text("Submission alone does not confirm delivery.")
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                    addresses("From", [value.from])
+                    addresses("To", value.to)
+                    if !value.cc.isEmpty { addresses("Cc", value.cc) }
+                    if !value.bcc.isEmpty {
+                        Section("Bcc") {
+                            Button { showingBlind.toggle() } label: {
+                                if showingBlind { Text("Hide Bcc") } else { Text("Show Bcc") }
+                            }
+                            .buttonStyle(.borderless)
+                            if showingBlind && scenePhase == .active {
+                                ForEach(value.bcc, id: \.self) { Text(verbatim: $0) }
+                            }
+                        }
+                        .listRowBackground(FlareMailDesign.surface)
+                    }
+                } else if finished {
+                    Text("Sent details unavailable. Refresh Sent and try again.")
+                } else {
+                    ProgressView()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle("Sent details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { showingBlind = false }
+            }
+            .task {
+                let result = await model.sentHeaders(rowID: rowID, pageToken: pageToken)
+                guard !Task.isCancelled else { return }
+                value = result
+                finished = true
+            }
+        }
+    }
+
+    private func addresses(_ title: LocalizedStringKey, _ values: [String]) -> some View {
+        Section {
+            ForEach(values, id: \.self) { Text(verbatim: $0) }
+        } header: { Text(title) }
+        .listRowBackground(FlareMailDesign.surface)
+    }
+
+    private func statusLabel(_ value: SentMetadata.Status?) -> LocalizedStringKey {
+        switch value {
+        case .queued: "Queued"
+        case .submitting: "Submitting"
+        case .submitted: "Submitted"
+        case .sent: "Sent"
+        case .delivered: "Delivered"
+        case .delayed: "Delayed"
+        case .bounced: "Bounced"
+        case .failed: "Failed"
+        case .complained: "Complaint reported"
+        case .suppressed: "Suppressed"
+        case nil: "No status recorded"
+        }
+    }
+}
+
 private struct IdentityCountBrowser: View {
     let model: SelfHostedInbox
     @Environment(\.dismiss) private var dismiss

@@ -1135,6 +1135,16 @@ extension PREPasswordSession {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
+    func sentMetadata(for row: ReadOnlyClient.Summary) async throws -> SentMetadata {
+        try Task.checkCancellation()
+        guard authenticated, !closed, SentMetadata.eligible(row) else { throw Failure.denied }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/messages/\(row.id)")
+        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        let result = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard result.status == 200 else { throw Failure.invalidResponse }
+        return try SentMetadata(result.data, row: row)
+    }
+
     func countIdentities() async throws -> [IdentityCounts.Option] {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }

@@ -102,6 +102,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testSentMetadataHidesBlindCopiesOnEachOpen() {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let row = app.buttons["Thanks for holding the book"]
+        let reveal = app.buttons["Show Bcc"]
+        let blind = app.staticTexts["blind@example.invalid"]
+        for _ in 0..<2 {
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+            let status = app.staticTexts["Delivery status, Submitted"]
+            XCTAssertTrue(status.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.staticTexts["Delivery status, Delivered"].exists)
+            XCTAssertTrue(app.staticTexts["Submission attempts, 1"].exists)
+            // The split view's mail list is still mounted behind this sheet.
+            let sheets = app.collectionViews.containing(.staticText, identifier: "second@example.invalid")
+            XCTAssertEqual(sheets.count, 1)
+            let sheet = sheets.element
+            XCTAssertTrue(sheet.staticTexts["copy@example.invalid"].exists)
+            if !reveal.isHittable { sheet.swipeUp() }
+            guard reveal.isHittable else { XCTFail("Bcc disclosure not reachable in Sent details"); return }
+            XCTAssertFalse(blind.exists)
+            XCTAssertFalse(app.staticTexts["Hidden provider text"].exists)
+            reveal.tap()
+            XCTAssertTrue(blind.waitForExistence(timeout: 5))
+            app.buttons["Done"].tap()
+            XCTAssertTrue(blind.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+    }
+
     @MainActor func testExplicitFormattedInboundAndAttachmentMetadata() {
         let app = launchReadOnlyFixture()
         let row = app.buttons["Your library hold is ready"]
