@@ -77,6 +77,9 @@ public struct MailCollection: Sendable {
         return detail.body
     }
 
+    public enum Filter: String, Sendable, Decodable { case all, unread, starred }
+    public internal(set) var query = ""
+    public internal(set) var filter: Filter = .all
     public internal(set) var labels: [Label] = []
     public internal(set) var selected: Label?
     public internal(set) var rows: [Row] = []
@@ -94,6 +97,7 @@ public struct MailCollection: Sendable {
     private struct Message: Decodable {
         let id, subject, source, folder, sentAt: String
         let starred: Bool
+        let read: Bool?
         let archivedAt, deliveryStatus: String?
         let messageId, envelopeRecipient, recipientAddressId: String?
 
@@ -140,6 +144,8 @@ public struct MailCollection: Sendable {
         let messages: [Message]
         let cursor: String?
         let labelID: String?
+        let query: String
+        let filter: Filter
         let folder: String
         enum Keys: CodingKey {
             case messages, nextCursor, labelId, folder, query, filter, identityFilter, deliveryStatus, limit, hasMore
@@ -147,12 +153,12 @@ public struct MailCollection: Sendable {
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
             folder = try fields.decode(String.self, forKey: .folder)
+            query = try fields.decode(String.self, forKey: .query)
+            filter = try fields.decode(Filter.self, forKey: .filter)
             labelID = try fields.decode(String?.self, forKey: .labelId)
             cursor = try fields.decode(String?.self, forKey: .nextCursor)
             messages = try fields.decode([Message].self, forKey: .messages)
             guard try fields.decodeNil(forKey: .identityFilter), try fields.decodeNil(forKey: .deliveryStatus),
-                  try fields.decode(String.self, forKey: .query).isEmpty,
-                  try fields.decode(String.self, forKey: .filter) == "all",
                   try fields.decode(Int.self, forKey: .limit) == 20, messages.count <= 20,
                   try fields.decode(Bool.self, forKey: .hasMore) == (cursor != nil),
                   cursor == nil || !messages.isEmpty,
@@ -174,6 +180,14 @@ public struct MailCollection: Sendable {
         let result = try JSONDecoder().decode(Envelope<Payload>.self, from: data)
         let page = result.data.page
         guard result.ok, page.folder == (section == .starred ? "starred" : "label"),
+              page.query.utf8.elementsEqual(query.utf8), page.filter == filter,
+              page.messages.allSatisfy({ row in
+                  switch filter {
+                  case .all: true
+                  case .starred: row.starred
+                  case .unread: row.read == false && row.folder != "drafts"
+                  }
+              }),
               page.labelID == selected?.id, page.cursor.map({ !cursors.contains($0) }) ?? true
         else { throw PREPasswordSession.Failure.invalidResponse }
         let combined = rows + (try page.messages.map { try $0.project(for: selected) })

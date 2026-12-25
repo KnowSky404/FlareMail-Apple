@@ -12,8 +12,8 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
-| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates | Delivery status, category filters, global hits and source preservation |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent detail, delivery counts, Owner-wide category. Reset cursors on scope changes |
+| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters | Delivery status, category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
@@ -114,8 +114,8 @@ silently change scope.
 - S3. Refresh and page in the same collection. Reject duplicate keys and cursor
   cycles. Back, dismissal and 401 retire pending reads. Preserve Mail state.
 - S4. Verify drawer, both collections and return using only synthetic fixtures.
-  See P2-R for explicit text retrieval. Search within collections, label
-  management and bulk edits remain separate.
+  See P2-R for explicit text retrieval. See P1-S2 for scoped search.
+  Label management and bulk edits remain separate.
 - S5. Reuse the read-only sheet gate through dismissal. Reject pending
   draft/reply competition, release on retirement even before mounting, and
   verify zero automatic read attempts during an obscured split reader.
@@ -355,3 +355,24 @@ precondition. Never claim a historical compare-and-swap guarantee.
 Trash restore remains separate. The session POST /api/workspace/trash/:id
 does not expose expectedInboundDeletion and restores by ID. An old deletion
 snapshot cannot be treated as a conditional authorization for a newer one.
+
+## P1-S2 v1 · Search and filter a single collection · C2 / R1
+
+Web c655e89, workspace/mailbox-query.ts and loadCrossFolderMailboxPage
+in workspace/mailbox.ts. GET /api/workspace/mailbox supports folder=starred
+or folder=label plus the exact label ID, q, filter, limit and cursor.
+This is a cross-folder search. The route has no Inbox-only switch for a
+selected label. Never silently replace its stable ID with a name search.
+
+- S1. Explicit submission only. Keep the draft query separate from applied
+  criteria. Use the Web 200 UTF-16 unit bound. Preserve plus signs and
+  non-Latin text even when the upstream cursor codec fails.
+- S2. Offer all and unread in Starred, plus starred in a selected label.
+  Require exact query, filter, folder and label echoes on every page,
+  null identity and delivery scopes, and row-level membership and flags.
+- S3. Restart paging on apply or clear. Keep the applied scope on refresh
+  and continuation. Ignore superseded controls and late results. Preserve
+  entering/leaving plain text. Back resets the label query. Dismissing the
+  browser leaves the underlying mailbox, badge and edit permissions alone.
+- S4. Synthetic GET fixtures only. No wider retry on malformed or failed
+  responses. Test reader return, clearing, paging and delayed completions.

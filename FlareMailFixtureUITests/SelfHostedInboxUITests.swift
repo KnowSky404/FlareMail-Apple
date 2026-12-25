@@ -311,6 +311,57 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
     }
 
+    @MainActor func testCollectionSearchPreservesLabelAndStarredScope() throws {
+        let app = try launchEditableFixture(audit: true)
+        selectWorkspaceTab(app, "Mail")
+        let drawer = app.buttons["open-mailbox-drawer"]
+        let editor = app.buttons["collection-search"]
+        let entry = app.textFields["collection-query"]
+        let applied = app.staticTexts["collection-applied-query"]
+        for labeled in [true, false] {
+            drawer.tap()
+            app.buttons[labeled ? "drawer-labels" : "drawer-starred"].tap()
+            if labeled {
+                XCTAssertTrue(app.buttons["Travel"].waitForExistence(timeout: 8))
+                XCTAssertFalse(editor.exists)
+                app.buttons["Travel"].tap()
+            }
+            let original = app.staticTexts[labeled ? "Arrival time" : "Museum tickets"]
+            XCTAssertTrue(original.waitForExistence(timeout: 8))
+            editor.tap()
+            let query = labeled ? "Arrival" : "Museum"
+            entry.tap()
+            entry.typeText(query)
+            let filters = app.segmentedControls["collection-filter"]
+            XCTAssertEqual(filters.buttons["Starred"].exists, labeled)
+            filters.buttons["Unread"].tap()
+            XCTAssertTrue(original.exists && !applied.exists)
+            app.buttons["collection-apply"].tap()
+            XCTAssertTrue(applied.waitForExistence(timeout: 8))
+            XCTAssertEqual(applied.label, query)
+            if labeled {
+                XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
+                XCTAssertFalse(original.exists)
+                XCTAssertTrue(app.staticTexts["Travel"].exists)
+            } else {
+                app.buttons["collection-read-text"].tap()
+                XCTAssertTrue(app.staticTexts["collection-plain-text"].waitForExistence(timeout: 8))
+                app.buttons["Back to messages"].tap()
+                XCTAssertEqual(applied.label, query)
+            }
+            app.buttons["collection-clear"].tap()
+            XCTAssertTrue(applied.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(original.waitForExistence(timeout: 8))
+            if labeled {
+                app.buttons["Back to labels"].tap()
+                XCTAssertTrue(app.buttons["Travel"].waitForExistence(timeout: 8))
+            }
+            XCTAssertEqual(app.buttons["Done"].value as? String, "0")
+            app.buttons["Done"].tap()
+            XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        }
+    }
+
     @MainActor func testExplicitLabelCatalogAndReturn() throws {
         let app = try launchEditableFixture()
         selectWorkspaceTab(app, "Mail")

@@ -54,6 +54,8 @@
     "Refresh collection" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新列表" } } } },
     "Could not load this list. Refresh to try again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法加载列表，请刷新重试。" } } } },
     "No labels yet." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无标签。" } } } },
+    "Search and filter" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索与筛选" } } } },
+    "Filter messages" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "筛选邮件" } } } },
     "The mailbox will reload to verify the change." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮箱将重新加载，以核实标签更改。" } } } },
     "Labels unavailable. Refresh the mailbox before trying again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "标签暂不可用，请刷新邮箱后再试。" } } } },
     "Remove label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除此标签" } } } },

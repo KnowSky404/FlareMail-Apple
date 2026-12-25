@@ -569,12 +569,30 @@ public final class SelfHostedInbox {
         collection.labels = catalog
     }
 
+    public func searchCollection(_ draft: String, filter: MailCollection.Filter, in snapshot: MailCollection) async {
+        guard !retired, status == .ready, !Task.isCancelled, !collection.loading, collection.reading == nil,
+              let section = collection.section, snapshot.stamp == collection.stamp,
+              snapshot.selected == collection.selected, snapshot.reading == nil,
+              section == .labels ? collection.selected != nil : filter != .starred,
+              let query = Self.reviewSearch(draft) else { return }
+        // A new generation discards both the cursor and any old reader tokens.
+        var page = MailCollection()
+        page.section = section
+        page.labels = collection.labels
+        page.selected = collection.selected
+        page.query = query
+        page.filter = filter
+        collection = page
+        await fetchCollection()
+    }
+
     public func refreshCollection() async {
         guard let section = collection.section, !collection.loading, !Task.isCancelled else { return }
-        if let label = collection.selected {
-            backToLabels()
-            await chooseLabel(label.id)
-        } else { await browseCollection(section) }
+        if section == .labels && collection.selected == nil {
+            await browseCollection(section)
+        } else {
+            await searchCollection(collection.query, filter: collection.filter, in: collection)
+        }
     }
 
     public func moreInCollection() async {
@@ -590,7 +608,8 @@ public final class SelfHostedInbox {
         collection.failed = false
         defer { if collection.stamp == stamp { collection.loading = false } }
         do {
-            let data = try await session.readCollection(section, label: collection.selected, cursor: collection.cursor)
+            let data = try await session.readCollection(section, label: collection.selected, cursor: collection.cursor,
+                                                        query: collection.query, filter: collection.filter)
             guard !retired, stamp == collection.stamp, !Task.isCancelled else { return }
             try collection.receive(data)
         } catch {
