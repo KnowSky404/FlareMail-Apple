@@ -46,6 +46,11 @@ public actor ReadOnlyClient {
         let archivedAt: String?
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         let userLabels: [MailCollection.Label]?
+        let senderAddressId: String?
+
+        public var canShowSentMetadata: Bool {
+            pageFolder == .sent && SentMetadata.eligible(self)
+        }
 
         var editableLabels: [MailCollection.Label]? {
             guard source == .inbound, folder == .inbox,
@@ -64,7 +69,7 @@ public actor ReadOnlyClient {
         private enum CodingKeys: CodingKey {
             case source, folder, id, fromName, fromEmail, toEmail, subject, preview, sentAt, read, starred, archivedAt
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            case userLabels
+            case userLabels, senderAddressId
             #endif
         }
 

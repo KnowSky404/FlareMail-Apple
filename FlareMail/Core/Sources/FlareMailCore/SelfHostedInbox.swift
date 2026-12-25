@@ -425,6 +425,20 @@ public final class SelfHostedInbox {
 
     public private(set) var identityCounts = IdentityCounts()
 
+    public func sentHeaders(rowID: String, pageToken: UUID) async -> SentMetadata? {
+        guard !retired, !Task.isCancelled, status == .ready, folder == .sent,
+              let reader, reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,
+              let page = reader.page, page.folder == .sent,
+              let row = page.messages.first(where: { $0.id == rowID }), row.canShowSentMetadata
+        else { return nil }
+        let result = try? await session.sentMetadata(for: row)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard !retired, !Task.isCancelled, status == .ready, folder == .sent,
+              self.reader === reader, reader.fixtureTriagePageToken == pageToken, case .ready = reader.state
+        else { return nil }
+        return result
+    }
+
     public func clearIdentityCounts() { identityCounts = IdentityCounts() }
 
     public func backToCountIdentities() {
