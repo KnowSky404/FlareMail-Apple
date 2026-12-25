@@ -155,6 +155,7 @@ public actor ReadOnlyClient {
         public let attachments: [InboundAttachment]
         public let hasOmittedAttachments: Bool
         public let recipientMetadata: InboundRecipientMetadata
+        public let technicalDetails: InboundTechnicalDetails?
 
         private enum CodingKeys: String, CodingKey { case body, envelopeRecipient, recipientAddressId, attachments, hasHtml }
         let hasHTML: Bool
@@ -166,6 +167,7 @@ public actor ReadOnlyClient {
             recipientAddressId = try fields.decodeIfPresent(String.self, forKey: .recipientAddressId)
             hasHTML = (try? fields.decode(Bool.self, forKey: .hasHtml)) == true
             recipientMetadata = InboundRecipientMetadata.decode(from: decoder)
+            technicalDetails = InboundTechnicalDetails.decode(from: decoder)
             var results: [InboundAttachment] = []
             var omitted = false
             if var items = try? fields.nestedUnkeyedContainer(forKey: .attachments) {

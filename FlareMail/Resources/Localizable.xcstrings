@@ -1,6 +1,14 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Technical details" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "技术详情" } } } },
+    "Reported authentication results" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件头报告的认证结果" } } } },
+    "These results come from message headers and can be forged. FlareMail did not verify them." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这些结果来自邮件头，可能被伪造。FlareMail 未独立验证。" } } } },
+    "Original size in bytes" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "原始邮件大小（字节）" } } } },
+    "Reply-To header" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回复地址（Reply-To）" } } } },
+    "Message ID" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件标识（Message-ID）" } } } },
+    "In-Reply-To" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "所回复的邮件（In-Reply-To）" } } } },
+    "Some technical details were omitted." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "部分技术详情已省略。" } } } },
     "Mail protection" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件防护" } } } },
     "Blocked senders" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "黑名单" } } } },
     "Quarantined mail" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "隔离邮件" } } } },
