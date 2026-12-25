@@ -14,7 +14,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
+    @MainActor private func launchReadOnlyFixture() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -30,6 +30,52 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.secureTextFields["Password"].tap()
         app.secureTextFields["Password"].typeText("synthetic-only")
         app.buttons["Connect"].tap()
+        return app
+    }
+
+    @MainActor func testIdentityCountsPreserveGlobalUnread() {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let inbox = app.buttons["Inbox"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 8))
+        XCTAssertEqual(inbox.value as? String, "1 unread")
+        let counts = app.buttons["drawer-counts"]
+        XCTAssertTrue(counts.waitForExistence(timeout: 8))
+        if !counts.isHittable { app.swipeUp() }
+        counts.tap()
+        let domain = app.buttons["books.invalid"]
+        XCTAssertTrue(domain.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+        let unread = app.descendants(matching: .any)["identity-unread"]
+        XCTAssertFalse(unread.exists)
+        domain.tap()
+        XCTAssertTrue(unread.waitForExistence(timeout: 8))
+        XCTAssertEqual(unread.label, "Unread")
+        XCTAssertEqual(unread.value as? String, "7")
+        XCTAssertEqual(app.descendants(matching: .any)["identity-inbox"].value as? String, "16")
+        app.buttons["Back to identities"].tap()
+        let address = app.buttons["desk@books.invalid"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertFalse(unread.exists)
+        address.tap()
+        XCTAssertTrue(unread.waitForExistence(timeout: 8))
+        XCTAssertEqual(unread.value as? String, "0")
+        app.buttons["Refresh counts"].tap()
+        XCTAssertTrue(unread.waitForExistence(timeout: 8))
+        XCTAssertEqual(unread.value as? String, "0")
+        XCTAssertTrue(app.staticTexts["desk@books.invalid"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Load more messages"].exists)
+        drawer.tap()
+        XCTAssertTrue(inbox.waitForExistence(timeout: 8))
+        XCTAssertEqual(inbox.value as? String, "1 unread")
+    }
+
+    @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
+        let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
         XCTAssertTrue(drawer.waitForExistence(timeout: 8))
         drawer.tap()

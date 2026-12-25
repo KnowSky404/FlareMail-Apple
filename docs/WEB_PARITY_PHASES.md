@@ -12,7 +12,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries | mailbox and mailbox/metrics identity domain/address scope, all counts, category and search within collections. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries, P1-I per-domain and per-address folder counts | identity-filtered message lists, delivery counts, category and search within collections. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
@@ -118,3 +118,23 @@ silently change scope.
 - S5. Reuse the read-only sheet gate through dismissal. Reject pending
   draft/reply competition, release on retirement even before mounting, and
   verify zero automatic read attempts during an obscured split reader.
+
+## P1-I v1 · C2 / R2 · mailbox counts by identity
+
+Web c655e89, docs/API.md mailbox counts, mail-identities GET, mailbox/metrics
+GET, parseIdentityFilter, mailboxIdentityFilterExists and getMailboxMetrics.
+One native writer. Independent scope, privacy and lifecycle review required.
+
+- I1. Internal feature profile only. Opening the drawer issues no request.
+  Counts by identity explicitly requests the current Owner's domains and
+  addresses. Keep only typed IDs and validated names in memory. Do not read
+  configuration into the model or derive sender eligibility from this list.
+- I2. Only a catalog selection issues a scoped metrics GET. Require the
+  server's exact kind and ID, safe integer totals and unread <= Inbox.
+  Reject absent, null or changed scope. Do not infer zeros or fall back.
+- I3. Refresh just the visible scope. Clear old totals before requesting.
+  Back, dismissal, session retirement and newer requests invalidate late
+  results. Keep the Owner badge, Mail folder, search, cursor, automatic read
+  and editor boundaries independent. Verify with synthetic fixtures.
+- I4. No identity management, sender changes or identity-filtered message
+  actions. Scoped message browsing and scoped writes require separate work.

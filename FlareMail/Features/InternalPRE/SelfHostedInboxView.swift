@@ -50,7 +50,7 @@ struct SelfHostedInboxView: View {
     }
     @State private var draftEditor: DraftEditorRoute?
     private enum DrawerBrowser: String, Identifiable {
-        case trash, starred, labels
+        case trash, starred, labels, counts
         var id: String { rawValue }
     }
     @State private var drawerBrowser: DrawerBrowser?
@@ -167,6 +167,7 @@ struct SelfHostedInboxView: View {
         .sheet(item: $drawerBrowser, onDismiss: { browserPresentationActive = false }) { browser in
             if let model, model.status == .ready {
                 switch browser {
+                case .counts: IdentityCountBrowser(model: model)
                 case .trash: OwnerTrashBrowser(model: model)
                 case .starred: MailCollectionBrowser(model: model, section: .starred)
                 case .labels: MailCollectionBrowser(model: model, section: .labels)
@@ -1000,6 +1001,7 @@ struct SelfHostedInboxView: View {
                         drawerBrowserButton(.trash, title: "View Trash", icon: "trash")
                         drawerBrowserButton(.starred, title: "All starred", icon: "star")
                         drawerBrowserButton(.labels, title: "Labels", icon: "tag")
+                        drawerBrowserButton(.counts, title: "Counts by identity", icon: "number")
                         #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -2299,6 +2301,111 @@ private struct ServerDraftBrowser: View {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct IdentityCountBrowser: View {
+    let model: SelfHostedInbox
+    @Environment(\.dismiss) private var dismiss
+    @State private var request: Task<Void, Never>?
+    @State private var started = false
+
+    var body: some View {
+        let state = model.identityCounts
+        NavigationStack {
+            List {
+                if let selected = state.selected {
+                    Button("Back to identities") {
+                        request?.cancel()
+                        model.backToCountIdentities()
+                    }
+                    Text(verbatim: selected.name)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    if let totals = state.totals {
+                        Section {
+                            count("Unread", totals.unreadCount, id: "unread")
+                            count("Total", totals.inboxCount, id: "inbox")
+                        } header: { Text("Inbox") }
+                        Section {
+                            count("Archive", totals.archiveCount, id: "archive")
+                            count("Sent", totals.sentCount, id: "sent")
+                            count("Drafts", totals.draftsCount, id: "drafts")
+                            count("Starred", totals.starredCount, id: "starred")
+                            count("Trash", totals.trashCount, id: "trash")
+                        }
+                    }
+                } else {
+                    options("Domains", state.options.filter { $0.kind == .domain })
+                    options("Addresses", state.options.filter { $0.kind == .address })
+                }
+                if state.loading {
+                    ProgressView()
+                } else if state.failed {
+                    Text("Counts unavailable. Refresh or choose another identity.")
+                } else if started && state.options.isEmpty {
+                    Text("No mailbox identities.")
+                }
+            }
+            .navigationTitle("Counts by identity")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        request = Task {
+                            if let selected = state.selected {
+                                await model.showCounts(for: selected)
+                            } else {
+                                await model.showCountIdentities()
+                            }
+                        }
+                    } label: {
+                        Label("Refresh counts", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(state.loading)
+                }
+            }
+        }
+        .task {
+            guard !started else { return }
+            started = true
+            await model.showCountIdentities()
+        }
+        .onDisappear {
+            request?.cancel()
+            model.clearIdentityCounts()
+        }
+    }
+
+    @ViewBuilder private func options(_ title: LocalizedStringKey, _ values: [IdentityCounts.Option]) -> some View {
+        if !values.isEmpty {
+            Section {
+                ForEach(values) { option in
+                    Button {
+                        request = Task { await model.showCounts(for: option) }
+                    } label: {
+                        HStack {
+                            Text(verbatim: option.name)
+                            Spacer()
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                }
+            } header: { Text(title) }
+        }
+    }
+
+    private func count(_ title: LocalizedStringKey, _ value: Int, id: String) -> some View {
+        LabeledContent(title) { Text(value, format: .number).monospacedDigit() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(value, format: .number))
+            .accessibilityIdentifier("identity-\(id)")
+    }
+}
+
 private struct MailCollectionBrowser: View {
     let model: SelfHostedInbox
     let section: MailCollection.Section

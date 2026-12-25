@@ -52,3 +52,22 @@ session. No server, schema, send authority, or draft listing is added.
 
 The integration is validated with synthetic injected responses; no real
 accounts or mailbox requests were used.
+
+## Explicit identity counts in internal feature builds
+
+The separate drawer sheet uses GET /api/workspace/mail-identities (workspace
+session, Owner-scoped database lists) only after explicit entry. This API
+also returns routing, provider and address configuration. Decode only domain
+IDs/names and address IDs/domain references/emails. The 512 KiB catalog limit
+and ASCII DNS/mailbox validation fail closed. Historical identities can have
+counts even when sending is disabled.
+
+The only additional metrics request is GET /api/workspace/mailbox/metrics
+with a single identity query value domain:<id> or address:<id> from that
+catalog. The mailbox session route checks ownership. Require the matching
+metricsScope.identityFilter object, including kind and id. Show Inbox,
+unread Inbox, Archive, Sent, Drafts, Starred and Trash totals as independent
+server facts. Starred overlaps other folders. Totals have no relation to the
+currently displayed search page. Never use them for the Owner-wide badge.
+Errors clear the scoped result. A 401 retires the session. No retry or
+prefetch, no persistent storage, and no new mutation or generic URL access.

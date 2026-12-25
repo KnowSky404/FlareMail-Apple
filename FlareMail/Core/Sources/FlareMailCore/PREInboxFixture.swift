@@ -256,6 +256,23 @@ extension SelfHostedInbox {
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if request.httpMethod == "GET" {
+                if url.path == "/api/workspace/mail-identities", url.query == nil {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"domains":[{"id":"same","domain_name":"books.invalid"}],
+                    "addresses":[{"id":"same","domain_id":"same","email":"desk@books.invalid",
+                    "send_enabled":0,"signature":"Hidden synthetic content"}]}}
+                    """.utf8))
+                }
+                if url.path == "/api/workspace/mailbox/metrics", let query = url.query {
+                    guard ["identity=domain:same", "identity=address:same"].contains(query)
+                    else { return .init(status: 400, body: Data()) }
+                    let domain = query == "identity=domain:same"
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"\(domain ? "domain" : "address")","id":"same"}},
+                    "metrics":{"inboxCount":\(domain ? 16 : 3),"unreadCount":\(domain ? 7 : 0),
+                    "draftsCount":2,"archiveCount":4,"sentCount":8,"starredCount":1,"trashCount":5}}}
+                    """.utf8))
+                }
                 let label = #"{"id":"label-1","name":"Travel"}"#
                 if url.path == "/api/workspace/labels", url.query == nil {
                     return .init(status: 200, body: Data("""

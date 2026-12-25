@@ -383,6 +383,52 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
     }
 
+    public private(set) var identityCounts = IdentityCounts()
+
+    public func clearIdentityCounts() { identityCounts = IdentityCounts() }
+
+    public func backToCountIdentities() {
+        let catalog = identityCounts.options
+        clearIdentityCounts()
+        identityCounts.options = catalog
+    }
+
+    public func showCountIdentities() async {
+        guard !retired, status == .ready, !Task.isCancelled, !identityCounts.loading else { return }
+        clearIdentityCounts()
+        await fetchIdentityCounts()
+    }
+
+    public func showCounts(for option: IdentityCounts.Option) async {
+        guard !retired, status == .ready, !Task.isCancelled, !identityCounts.loading,
+              identityCounts.options.contains(option),
+              identityCounts.selected == nil || identityCounts.selected == option else { return }
+        backToCountIdentities()
+        identityCounts.selected = option
+        await fetchIdentityCounts()
+    }
+
+    private func fetchIdentityCounts() async {
+        let stamp = identityCounts.stamp
+        identityCounts.loading = true
+        defer { if identityCounts.stamp == stamp { identityCounts.loading = false } }
+        do {
+            if let option = identityCounts.selected {
+                let totals = try await session.scopedMetrics(for: option)
+                guard !retired, identityCounts.stamp == stamp, !Task.isCancelled else { return }
+                identityCounts.totals = totals
+            } else {
+                let catalog = try await session.countIdentities()
+                guard !retired, identityCounts.stamp == stamp, !Task.isCancelled else { return }
+                identityCounts.options = catalog
+            }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, identityCounts.stamp == stamp, !Task.isCancelled else { return }
+            identityCounts.failed = true
+        }
+    }
+
     public private(set) var collection = MailCollection()
 
     public func clearCollection() { collection = MailCollection() }
@@ -703,6 +749,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearIdentityCounts()
         clearCollection()
         clearTrash()
         clearServerDrafts()
