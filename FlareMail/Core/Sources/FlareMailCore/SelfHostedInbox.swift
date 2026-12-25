@@ -467,6 +467,26 @@ public final class SelfHostedInbox {
 
     public func clearCollection() { collection = MailCollection() }
 
+    public func closeCollectionText() { collection.reading = nil }
+
+    public func openCollectionText(_ row: MailCollection.Row) async {
+        guard !retired, status == .ready, !Task.isCancelled, !collection.loading,
+              collection.reading == nil,
+              let current = collection.rows.first(where: { $0.token == row.token }),
+              let target = current.target else { return }
+        let selection = MailCollection.Reading(row: current)
+        collection.reading = selection
+        do {
+            let text = try await session.readCollectionText(target)
+            guard !retired, collection.reading?.stamp == selection.stamp, !Task.isCancelled else { return }
+            collection.reading?.text = text
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, collection.reading?.stamp == selection.stamp, !Task.isCancelled else { return }
+            collection.reading?.failed = true
+        }
+    }
+
     public func browseCollection(_ section: MailCollection.Section) async {
         guard !retired, status == .ready, !Task.isCancelled else { return }
         clearCollection()
@@ -499,7 +519,7 @@ public final class SelfHostedInbox {
     }
 
     public func moreInCollection() async {
-        guard collection.hasMore else { return }
+        guard collection.reading == nil, collection.hasMore else { return }
         await fetchCollection()
     }
 

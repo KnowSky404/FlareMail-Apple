@@ -2522,7 +2522,25 @@ private struct MailCollectionBrowser: View {
         let catalog = section == .labels && page.selected == nil
         NavigationStack {
             List {
-                if catalog {
+                if let reading = page.reading {
+                    if let label = page.selected {
+                        Text(verbatim: label.name).font(.subheadline)
+                    }
+                    VStack(alignment: .leading, spacing: 4) { summary(reading.row) }
+                    if let text = reading.text {
+                        if text.isEmpty {
+                            Text("No plain text available.")
+                        } else {
+                            Text(verbatim: text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("collection-plain-text")
+                        }
+                    } else if reading.failed {
+                        Text("Could not verify this message. Return to the list and refresh.")
+                    } else {
+                        ProgressView()
+                    }
+                } else if catalog {
                     ForEach(page.labels) { label in
                         Button {
                             request = Task { await model.chooseLabel(label.id) }
@@ -2547,29 +2565,24 @@ private struct MailCollectionBrowser: View {
                     }
                     ForEach(page.rows) { row in
                         VStack(alignment: .leading, spacing: 4) {
-                            if row.subject.isEmpty {
-                                Text("No subject").font(.headline)
-                            } else {
-                                Text(verbatim: row.subject).font(.headline)
+                            summary(row)
+                            if row.canReadText {
+                                Button {
+                                    request = Task { await model.openCollectionText(row) }
+                                } label: {
+                                    Label("Read plain text", systemImage: "doc.plaintext")
+                                        .frame(minHeight: 44)
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(page.loading)
+                                .accessibilityHint(Text(verbatim: row.subject))
+                                .accessibilityIdentifier("collection-read-text")
                             }
-                            Text(folderLabel(row.folder)).font(.subheadline)
-                            Text(row.date, format: .dateTime.year().month().day().hour().minute())
-                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
-                if page.loading {
-                    ProgressView()
-                } else if page.failed {
-                    Text("Could not load this list. Refresh to try again.")
-                } else if started && catalog && page.labels.isEmpty {
-                    Text("No labels yet.")
-                } else if started && !catalog && page.rows.isEmpty {
-                    Text("No messages")
-                } else if page.hasMore {
-                    Button("Load more messages") {
-                        request = Task { await model.moreInCollection() }
-                    }
+                if page.reading == nil {
+                    listStatus(page, catalog: catalog)
                 }
             }
             .navigationTitle(section == .starred ? Text("All starred") : Text("Labels"))
@@ -2582,12 +2595,19 @@ private struct MailCollectionBrowser: View {
                     #endif
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        request = Task { await model.refreshCollection() }
-                    } label: {
-                        Label("Refresh collection", systemImage: "arrow.clockwise")
+                    if page.reading != nil {
+                        Button("Back to messages") {
+                            request?.cancel()
+                            model.closeCollectionText()
+                        }
+                    } else {
+                        Button {
+                            request = Task { await model.refreshCollection() }
+                        } label: {
+                            Label("Refresh collection", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(page.loading)
                     }
-                    .disabled(page.loading)
                 }
             }
         }
@@ -2599,6 +2619,33 @@ private struct MailCollectionBrowser: View {
         .onDisappear {
             request?.cancel()
             model.clearCollection()
+        }
+    }
+
+    @ViewBuilder private func summary(_ row: MailCollection.Row) -> some View {
+        if row.subject.isEmpty {
+            Text("No subject").font(.headline)
+        } else {
+            Text(verbatim: row.subject).font(.headline)
+        }
+        Text(folderLabel(row.folder)).font(.subheadline)
+        Text(row.date, format: .dateTime.year().month().day().hour().minute())
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func listStatus(_ page: MailCollection, catalog: Bool) -> some View {
+        if page.loading {
+            ProgressView()
+        } else if page.failed {
+            Text("Could not load this list. Refresh to try again.")
+        } else if started && catalog && page.labels.isEmpty {
+            Text("No labels yet.")
+        } else if started && !catalog && page.rows.isEmpty {
+            Text("No messages")
+        } else if page.hasMore {
+            Button("Load more messages") {
+                request = Task { await model.moreInCollection() }
+            }
         }
     }
 

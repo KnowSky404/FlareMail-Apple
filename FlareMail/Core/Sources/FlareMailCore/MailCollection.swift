@@ -23,6 +23,42 @@ public struct MailCollection: Sendable {
         public let id, subject: String
         public let folder: Folder
         public let date: Date
+        let token = UUID()
+        let target: Target?
+        public var canReadText: Bool { target != nil }
+    }
+
+    public struct Reading: Sendable {
+        public let row: Row
+        public internal(set) var text: String?
+        public internal(set) var failed = false
+        let stamp = UUID()
+    }
+
+    public internal(set) var reading: Reading?
+
+    enum Target: Sendable {
+        case draft(ActiveDraft)
+        case inbound(id: String, sentAt: String, messageID: String, recipient: String, addressID: String?)
+    }
+
+    private struct InboundPayload: Decodable {
+        struct Detail: Decodable {
+            let date, messageId, envelopeRecipient, body: String
+            let recipientAddressId: String?
+        }
+        let detail: Detail
+    }
+
+    static func verifiedInboundText(_ data: Data, target: Target) throws -> String {
+        let result = try JSONDecoder().decode(Envelope<InboundPayload>.self, from: data)
+        let detail = result.data.detail
+        guard case let .inbound(_, sentAt, messageID, recipient, addressID) = target, result.ok,
+              detail.date == sentAt, detail.messageId.utf8.elementsEqual(messageID.utf8),
+              detail.envelopeRecipient.utf8.elementsEqual(recipient.utf8),
+              detail.recipientAddressId == addressID, detail.body.utf8.count <= 256 * 1024
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        return detail.body
     }
 
     public internal(set) var labels: [Label] = []
@@ -43,6 +79,25 @@ public struct MailCollection: Sendable {
         let id, subject, source, folder, sentAt: String
         let starred: Bool
         let archivedAt, deliveryStatus: String?
+        let messageId, envelopeRecipient, recipientAddressId: String?
+
+        private var target: Target? {
+            if let draft = ActiveDraft.collectionSnapshot(id: id, subject: subject, sentAt: sentAt,
+                                                          folder: folder, source: source, deliveryStatus: deliveryStatus) {
+                return .draft(draft)
+            }
+            guard source == "inbound", folder == "inbox",
+                  id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  let messageId, let envelopeRecipient,
+                  [messageId, envelopeRecipient].allSatisfy({
+                      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 1024 &&
+                      !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                  }),
+                  recipientAddressId.map({ $0.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil }) ?? true
+            else { return nil }
+            return .inbound(id: id, sentAt: sentAt, messageID: messageId,
+                            recipient: envelopeRecipient, addressID: recipientAddressId)
+        }
         let userLabels: [Label]?
 
         func project(for label: Label?) throws -> Row {
@@ -70,7 +125,7 @@ public struct MailCollection: Sendable {
             default: throw PREPasswordSession.Failure.invalidResponse
             }
             let kind = origin == .drafts ? "draft" : source
-            return Row(id: kind + ":" + id, subject: subject, folder: origin, date: date)
+            return Row(id: kind + ":" + id, subject: subject, folder: origin, date: date, target: target)
         }
     }
 

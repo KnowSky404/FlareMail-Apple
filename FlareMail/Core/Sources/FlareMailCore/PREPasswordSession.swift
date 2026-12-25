@@ -986,6 +986,26 @@ extension PREPasswordSession {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
+    func readCollectionText(_ target: MailCollection.Target) async throws -> String {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        switch target {
+        case .draft(let draft):
+            let data = try await readServerDrafts(.active(id: draft.id))
+            return try draft.text(data)
+        case .inbound(let id, _, _, _, _):
+            guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  var parts = URLComponents(url: serviceOrigin.url, resolvingAgainstBaseURL: false)
+            else { throw Failure.invalidResponse }
+            parts.percentEncodedPath = "/api/workspace/messages/email%3A\(id.dropFirst(6))/detail"
+            guard let url = parts.url, serviceOrigin.contains(url), Self.supportsRead(parts)
+            else { throw Failure.denied }
+            let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+            guard reply.status == 200, reply.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+            return try MailCollection.verifiedInboundText(reply.data, target: target)
+        }
+    }
+
     func readCollection(_ section: MailCollection.Section, label: MailCollection.Label?, cursor: String?) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }

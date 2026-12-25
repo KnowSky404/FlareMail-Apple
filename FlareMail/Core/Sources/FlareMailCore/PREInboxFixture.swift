@@ -292,6 +292,20 @@ extension SelfHostedInbox {
                     "draftsCount":2,"archiveCount":4,"sentCount":8,"starredCount":1,"trashCount":5}}}
                     """.utf8))
                 }
+                if url.path == "/api/workspace/messages/email:1/detail", url.query == nil {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"detail":{"messageId":"<tickets@museum.invalid>",
+                    "envelopeRecipient":"desk@books.invalid","recipientAddressId":"same",
+                    "date":"2026-03-03T00:00:00.000Z","body":"<b>Admit two</b>","html":"Hidden synthetic content"}}}
+                    """.utf8))
+                }
+                if url.path == "/api/workspace/drafts/draft-1", url.query == "active=1" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"message":{"id":"draft-1","folder":"drafts","source":"workspace",
+                    "deliveryStatus":"draft","sentAt":"2026-03-01T00:00:00.000Z","subject":"Arrival time",
+                    "body":"<i>Arriving at noon</i>","bcc":"Hidden synthetic content"}}}
+                    """.utf8))
+                }
                 let label = #"{"id":"label-1","name":"Travel"}"#
                 if url.path == "/api/workspace/labels", url.query == nil {
                     return .init(status: 200, body: Data("""
@@ -313,6 +327,7 @@ extension SelfHostedInbox {
                     } else if more {
                         message = """
                         {"id":"email:1","folder":"inbox","source":"inbound","starred":true,
+                        "messageId":"<tickets@museum.invalid>","envelopeRecipient":"desk@books.invalid","recipientAddressId":"same",
                         "subject":"Museum tickets","archivedAt":"2026-03-04T00:00:00.000Z",
                         "body":"Hidden synthetic content","sentAt":"2026-03-03T00:00:00.000Z"}
                         """
