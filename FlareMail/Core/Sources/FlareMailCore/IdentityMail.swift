@@ -3,6 +3,10 @@ import Foundation
 
 /// Read-only projection, separate from the actionable Owner-wide reader.
 public struct IdentityMail: Sendable {
+    public enum Category: String, CaseIterable, Sendable {
+        case all, primary, transactions, security, updates, subscriptions, promotions
+    }
+
     public enum Scope: String, CaseIterable, Sendable {
         case inbox, unread, archive, sent, drafts
         var folder: String { self == .unread ? "inbox" : rawValue }
@@ -16,6 +20,7 @@ public struct IdentityMail: Sendable {
     }
 
     public let scope: Scope
+    public let category: Category
     public private(set) var rows: [Row] = []
     public internal(set) var loading = false
     public internal(set) var failed = false
@@ -24,7 +29,10 @@ public struct IdentityMail: Sendable {
     private(set) var cursor: String?
     private var cursors: Set<String> = []
 
-    init(scope: Scope) { self.scope = scope }
+    init(scope: Scope, category: Category) {
+        self.scope = scope
+        self.category = category
+    }
 
     private struct Envelope: Decodable {
         struct Payload: Decodable { let page: Page }
@@ -49,6 +57,7 @@ public struct IdentityMail: Sendable {
     }
 
     private struct Message: Decodable {
+        let inboxCategory: String?
         let source, folder, subject, id, sentAt: String
         let recipientAddressId, senderAddressId, archivedAt, deliveryStatus, deletedAt, quarantinedAt: String?
         let read: Bool
@@ -79,7 +88,8 @@ public struct IdentityMail: Sendable {
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
         let page = envelope.data.page
         guard envelope.ok, page.identityFilter.kind == option.kind, page.identityFilter.id == option.key,
-              page.folder == scope.folder, page.filter == scope.filter, page.category == "all", page.query.isEmpty,
+              page.folder == scope.folder, page.filter == scope.filter, page.category == category.rawValue, page.query.isEmpty,
+              category == .all || page.messages.allSatisfy({ $0.inboxCategory == category.rawValue }),
               page.limit == 20, page.messages.count <= 20, page.hasMore == (page.nextCursor != nil),
               !page.hasMore || !page.messages.isEmpty,
               page.nextCursor.map({ !cursors.contains($0) && $0.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil }) ?? true

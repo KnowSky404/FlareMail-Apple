@@ -2347,7 +2347,7 @@ private struct IdentityCountBrowser: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if state.mail != nil, let selected = state.selected {
+                if let page = state.mail, let selected = state.selected {
                     VStack(alignment: .leading, spacing: 4) {
                         Button("Back to counts") {
                             request?.cancel()
@@ -2355,6 +2355,20 @@ private struct IdentityCountBrowser: View {
                         }
                         .frame(minHeight: 44)
                         Text(verbatim: selected.name).font(.headline).accessibilityAddTraits(.isHeader)
+                        if page.scope == .inbox || page.scope == .unread {
+                            Menu {
+                                ForEach(IdentityMail.Category.allCases, id: \.self) { category in
+                                    Button(categoryTitle(category)) {
+                                        request?.cancel()
+                                        request = Task { await model.showIdentityMail(page.scope, category: category) }
+                                    }
+                                }
+                            } label: {
+                                Label(categoryTitle(page.category), systemImage: "line.3.horizontal.decrease.circle")
+                                    .frame(minHeight: 44)
+                            }
+                            .accessibilityIdentifier("identity-category")
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
@@ -2372,7 +2386,7 @@ private struct IdentityCountBrowser: View {
                     Button {
                         request = Task {
                             if let page = state.mail {
-                                await model.showIdentityMail(page.scope)
+                                await model.showIdentityMail(page.scope, category: page.category)
                             } else if let selected = state.selected {
                                 await model.showCounts(for: selected)
                             } else {
@@ -2418,6 +2432,18 @@ private struct IdentityCountBrowser: View {
                     }
                 }
             } header: { Text(title) }
+        }
+    }
+
+    private func categoryTitle(_ category: IdentityMail.Category) -> LocalizedStringKey {
+        switch category {
+        case .all: "All categories"
+        case .primary: "Primary"
+        case .transactions: "Transactions"
+        case .security: "Security"
+        case .updates: "Updates"
+        case .subscriptions: "Subscriptions"
+        case .promotions: "Promotions"
         }
     }
 

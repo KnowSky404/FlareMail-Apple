@@ -267,15 +267,17 @@ extension SelfHostedInbox {
                     let sent = query == "folder=sent&identity=address:same&limit=20"
                     let next = query == "folder=inbox&identity=domain:same&limit=20&cursor=second"
                     let first = query == "folder=inbox&identity=domain:same&limit=20"
-                    guard first || next || sent else { return .init(status: 400, body: Data()) }
+                    let updates = query == "folder=inbox&identity=domain:same&limit=20&category=updates"
+                    guard first || next || sent || updates else { return .init(status: 400, body: Data()) }
                     let folder = sent ? "sent" : "inbox"
-                    let subject = sent ? "Sent itinerary" : first ? "Rail tickets" : "Museum hours"
+                    let subject = updates ? "Schedule change" : sent ? "Sent itinerary" : first ? "Rail tickets" : "Museum hours"
                     let link = sent ? "senderAddressId" : "recipientAddressId"
                     return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"page":{"folder":"\(folder)","category":"all","query":"","filter":"all","limit":20,
+                    {"ok":true,"data":{"page":{"folder":"\(folder)","category":"\(updates ? "updates" : "all")","query":"","filter":"all","limit":20,
                     "identityFilter":{"kind":"\(sent ? "address" : "domain")","id":"same"},"deliveryStatus":null,
                     "messages":[{"id":"\(next ? "email:2" : sent ? "sent-3" : "email:1")","folder":"\(folder)",
                     "source":"\(sent ? "workspace" : "inbound")","\(link)":"same","read":\(sent),
+                    "inboxCategory":"\(updates ? "updates" : "primary")",
                     "subject":"\(subject)","body":"Hidden synthetic content","sentAt":"2026-02-03T00:00:00.000Z"}],
                     "hasMore":\(first),"nextCursor":\(first ? #""second""# : "null")}}}
                     """.utf8))

@@ -410,10 +410,11 @@ public final class SelfHostedInbox {
 
     public func backToCounts() { identityCounts.mail = nil }
 
-    public func showIdentityMail(_ scope: IdentityMail.Scope) async {
+    public func showIdentityMail(_ scope: IdentityMail.Scope, category: IdentityMail.Category = .all) async {
+        guard category == .all || scope.folder == "inbox" else { return }
         guard !retired, status == .ready, !Task.isCancelled, identityCounts.selected != nil,
               identityCounts.totals != nil, !identityCounts.loading else { return }
-        identityCounts.mail = IdentityMail(scope: scope)
+        identityCounts.mail = IdentityMail(scope: scope, category: category)
         await fetchIdentityPage()
     }
 
@@ -430,7 +431,7 @@ public final class SelfHostedInbox {
             if identityCounts.mail?.stamp == page.stamp { identityCounts.mail?.loading = false }
         }
         do {
-            let data = try await session.identityMail(for: option, scope: page.scope, cursor: page.cursor)
+            let data = try await session.identityMail(for: option, scope: page.scope, category: page.category, cursor: page.cursor)
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
             let addresses = identityCounts.addressKeys(for: option)
             try identityCounts.mail?.receive(data, option: option, addresses: addresses)

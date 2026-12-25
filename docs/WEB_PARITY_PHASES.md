@@ -12,7 +12,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries, P1-I per-domain and per-address folder counts, P1-B scoped summaries | scoped detail, delivery counts, category and search within collections. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories | scoped detail, delivery counts, Owner-wide category and search within collections. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets | Advanced grammar controls, delivery status, attachment/date/category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
@@ -161,3 +161,17 @@ Independent review of identity attribution and request lifetime required.
 - B4. Retain only key, subject, date and read flag. No body, send, edit or
   automatic read, and no change to global badge, reader, search or cursor.
   Test synthetic pages, malicious mismatches and a real drawer round trip.
+
+## P1-C · Read-only categories inside Mail by identity
+
+At Web c655e89, workspace/mailbox-query.ts permits a category only for
+Inbox and binds it to the cursor. workspace/shared.ts returns inboxCategory
+on both inbound and workspace rows. Use the six canonical categories from
+domain/mail/categories.ts as organizational hints only.
+
+- Keep the selected identity and unread filter. Never infer categories from
+  mail text, grant trust, change server classification or request AI.
+- Changing category starts a fresh page. Check exact category on the page
+  and every filtered row. Bind refresh and continuation to the selection.
+- Back to counts clears category. Never send category on other folders.
+  Check pagination, stale results, mixed pages and the synthetic UI reset.
