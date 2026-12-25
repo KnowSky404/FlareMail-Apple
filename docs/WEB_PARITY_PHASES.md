@@ -19,7 +19,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
-| P5 operations | Selected-row state, send acceptance, P5-A delivery issue list and owner-wide pending count | delivery timeline, acknowledgement, reopening, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
+| P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
@@ -485,3 +485,28 @@ their previous acknowledgement timestamp.
   IDs, URLs or untrusted HTML. Never retry a rejected scope more broadly.
 - A4. Drop dismissed requests, including late pages. Retire even after a
   cancelled 401. Use synthetic sessions and test the drawer flow and return.
+
+## P5-B · One delivery issue · C2 / R3
+
+One native writer, sequential implementation and independent review. Web
+c655e89 workspace/attention/+server.ts:26–45 and db/delivery-attention.ts:
+118–134 require a mailbox session and an active incident joined to the
+Owner's non-deleted Sent message. hooks.server.ts checks the request Origin.
+Migration 0033 changes the version on reopening or a visibility change.
+The receipt contains only changed and summary, without the incident ID.
+
+- B1. Only in the internal profile with session changes enabled. Bind a
+  second confirmation to one displayed open or acknowledged row, current
+  list stamp and edit scope. Never send a message, retry, reconcile, or
+  acknowledge in bulk. No write on viewing, cancelling or stale confirmation.
+- B2. One same-origin JSON POST with action and incident id/version. Serialize
+  with other mailbox edits. Acknowledgement accepts a count of zero when
+  already acknowledged. Reopening requires one. Never infer the new state
+  from the summary count. Reject malformed, stale or ambiguous receipts.
+- B3. Disclose the follow-up GET. Only check the first destination page in
+  the selected type scope. Verify identity and version before reporting the
+  observed state. A missing row does not prove success. Other mailbox lists
+  retain their own snapshots until refreshed. No automatic resubmission.
+- B4. Block reuse of an uncertain action in this session. Retire on 401 even
+  if cancelled, clear dismissed results, and discard stale responses. Exercise
+  synthetic conflicts, wrong receipts, repeated taps, revocation and UI flow.

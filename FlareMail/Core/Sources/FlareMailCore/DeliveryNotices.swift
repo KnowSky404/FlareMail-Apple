@@ -11,10 +11,30 @@ public struct DeliveryNotices: Sendable {
     public enum State: String, Decodable, Sendable { case open, acknowledged, resolved, superseded }
     public struct Row: Identifiable, Sendable {
         public let id: Int
+        let version: Int
+        let messageID: String
         public let subject, sender: String
         public let kind: Kind
         public let state: State
         public let occurredAt: Date
+    }
+
+    public enum Result: Sendable { case acknowledged, reopened, changed, uncertain, unverified }
+    public internal(set) var result: Result?
+
+    public struct Review: Sendable {
+        public let row: Row
+        let stamp, scope: UUID
+        var reopening: Bool { row.state == .acknowledged }
+        var destination: View { reopening ? .pending : .history }
+
+        func matches(_ candidate: Row) -> Bool {
+            candidate.id == row.id && candidate.messageID == row.messageID &&
+            candidate.kind == row.kind && candidate.occurredAt == row.occurredAt &&
+            candidate.sender == row.sender && candidate.subject == row.subject &&
+            (reopening ? candidate.state == .open && candidate.version > row.version
+                       : candidate.state == .acknowledged && candidate.version == row.version)
+        }
     }
 
     public let view: View
@@ -44,6 +64,12 @@ public struct DeliveryNotices: Sendable {
             struct Snapshot: Decodable { let version: Int; let asOf: String }
             let pendingCount: Int
             let snapshot: Snapshot
+            var valid: Bool {
+                let safe = 1...9_007_199_254_740_991
+                return ((pendingCount == 0 && snapshot.version == 0) ||
+                        (safe.contains(pendingCount) && safe.contains(snapshot.version))) &&
+                    MailSummaryTimestamp.parse(snapshot.asOf) != nil
+            }
         }
         struct Item: Decodable {
             let id, version: Int
@@ -64,6 +90,23 @@ public struct DeliveryNotices: Sendable {
         }
     }
 
+    static func validateReceipt(_ data: Data, for review: Review) throws {
+        struct Receipt: Decodable {
+            struct Payload: Decodable {
+                let changed: Int
+                let summary: Page.Summary
+            }
+            let ok: Bool
+            let data: Payload
+        }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        let payload = receipt.data
+        guard receipt.ok, payload.summary.valid,
+              payload.changed == 1 || (!review.reopening && payload.changed == 0),
+              !review.reopening || payload.summary.snapshot.version > review.row.version
+        else { throw PREPasswordSession.Failure.invalidResponse }
+    }
+
     mutating func append(_ data: Data) throws {
         let failure = PREPasswordSession.Failure.invalidResponse
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
@@ -72,7 +115,7 @@ public struct DeliveryNotices: Sendable {
         let count = page.summary.pendingCount
         let safe = 1...9_007_199_254_740_991
         guard envelope.ok, page.notices.count <= 20, let asOf = MailSummaryTimestamp.parse(snapshot.asOf),
-              (count == 0 && snapshot.version == 0) || (safe.contains(count) && safe.contains(snapshot.version)),
+              page.summary.valid,
               view == .history || count >= page.notices.count else { throw failure }
         if let next = page.nextCursor {
             guard !page.notices.isEmpty, !seenCursors.contains(next),
@@ -105,7 +148,8 @@ public struct DeliveryNotices: Sendable {
                 default: return scalar
                 }
             })).trimmingCharacters(in: .whitespacesAndNewlines)
-            additions.append(Row(id: item.id, subject: subject, sender: item.sender,
+            additions.append(Row(id: item.id, version: item.version, messageID: item.messageId,
+                                 subject: subject, sender: item.sender,
                                  kind: item.kind, state: item.state, occurredAt: occurredAt))
         }
         rows += additions

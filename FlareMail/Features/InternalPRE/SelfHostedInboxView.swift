@@ -3215,6 +3215,7 @@ private struct DeliveryNoticeBrowser: View {
     let model: SelfHostedInbox
     @Environment(\.dismiss) private var dismiss
     @State private var started = false
+    @State private var review: DeliveryNotices.Review?
     @State private var request: Task<Void, Never>?
 
     var body: some View {
@@ -3251,6 +3252,16 @@ private struct DeliveryNoticeBrowser: View {
                 .disabled(page.loading)
                 .listRowBackground(FlareMailDesign.surface)
 
+                if let result = page.result {
+                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                        Text(feedback(result))
+                        if model.folder == .sent && model.filter == .attention {
+                            Text("Refresh Needs attention in Sent for updated results.")
+                                .font(.caption)
+                        }
+                    }
+                }
+
                 ForEach(page.rows) { row in
                     VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
                         if row.subject.isEmpty { Text("No subject").font(.headline) }
@@ -3264,6 +3275,14 @@ private struct DeliveryNoticeBrowser: View {
                         Text(row.occurredAt, format: .dateTime.year().month().day().hour().minute())
                             .font(FlareMailDesign.Typography.metadata)
                             .foregroundStyle(FlareMailDesign.secondaryText)
+                        if !page.loading && model.mailboxEditsEnabled && model.isIssueBlocked(row) {
+                            Text("This issue version is locked for this session after an unconfirmed change.")
+                                .font(.caption)
+                        } else if let choice = model.reviewIssue(id: row.id) {
+                            Button(row.state == .open ? LocalizedStringKey("Acknowledge") : "Reopen") { review = choice }
+                                .buttonStyle(.borderless)
+                                .frame(minHeight: 44)
+                        }
                     }
                     .foregroundStyle(FlareMailDesign.primaryText)
                     .listRowBackground(FlareMailDesign.surface)
@@ -3272,7 +3291,7 @@ private struct DeliveryNoticeBrowser: View {
                     ProgressView()
                 } else if page.failed {
                     Text("Could not load delivery issues. Refresh to try again.")
-                } else if started && page.rows.isEmpty {
+                } else if started && page.rows.isEmpty && page.result == nil {
                     Text("No issues in this view.")
                 } else if page.hasMore {
                     Button("Load more issues") { request = Task { await model.moreNotices() } }
@@ -3283,12 +3302,24 @@ private struct DeliveryNoticeBrowser: View {
             .navigationTitle("Delivery issues")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(model.changingIssue) }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Refresh issues") { request = Task { await model.refreshNotices() } }
                         .disabled(page.loading)
                 }
             }
+        }
+        .interactiveDismissDisabled(model.changingIssue)
+        .alert("Change this delivery issue?", isPresented: Binding(
+            get: { review != nil }, set: { if !$0 { review = nil } }
+        ), presenting: review) { choice in
+            Button("Cancel", role: .cancel) {}
+            Button(choice.row.state == .open ? LocalizedStringKey("Confirm acknowledgement") : "Confirm reopening") {
+                request = Task { await model.confirmIssue(choice) }
+            }
+        } message: { choice in
+            let row = choice.row
+            Text("\(Text(title(row.kind))) · \(row.occurredAt.formatted())\n\(row.sender)\n\(row.subject)\n\nOnly this issue changes. The app will check the first page of the destination list. No mail will be sent.")
         }
         .task {
             guard !started else { return }
@@ -3298,6 +3329,16 @@ private struct DeliveryNoticeBrowser: View {
         .onDisappear {
             request?.cancel()
             model.clearNotices()
+        }
+    }
+
+    private func feedback(_ result: DeliveryNotices.Result) -> LocalizedStringKey {
+        switch result {
+        case .acknowledged: "Confirmed in History as acknowledged."
+        case .reopened: "Confirmed in Pending as open."
+        case .changed: "This issue changed or is unavailable. Refresh the list."
+        case .uncertain: "Change not confirmed. Refresh to check. No automatic retry."
+        case .unverified: "Request accepted. The updated issue could not be verified on this page."
         }
     }
 

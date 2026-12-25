@@ -636,10 +636,77 @@ public final class SelfHostedInbox {
 
     public private(set) var notices = DeliveryNotices()
 
+    private struct IssueKey: Hashable {
+        let id, version: Int
+        init(_ row: DeliveryNotices.Row) { id = row.id; version = row.version }
+    }
+    private var unresolvedIssues: Set<IssueKey> = []
+    public private(set) var changingIssue = false
+
+    public func isIssueBlocked(_ row: DeliveryNotices.Row) -> Bool {
+        unresolvedIssues.contains(IssueKey(row))
+    }
+
+    public func reviewIssue(id: Int) -> DeliveryNotices.Review? {
+        guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              !changingIssue, !notices.loading, !notices.failed,
+              let row = notices.rows.first(where: { $0.id == id }),
+              row.state == .open || row.state == .acknowledged,
+              !isIssueBlocked(row) else { return nil }
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        guard !outboundOperationPending else { return nil }
+        #endif
+        return .init(row: row, stamp: notices.stamp, scope: fixtureTriageScope)
+    }
+
+    public func confirmIssue(_ review: DeliveryNotices.Review) async {
+        guard !Task.isCancelled, let current = reviewIssue(id: review.row.id),
+              current.scope == review.scope, current.stamp == review.stamp else { return }
+        let key = IssueKey(current.row)
+        unresolvedIssues.insert(key)
+        changingIssue = true
+        let previousStatus = fixtureTriageStatus
+        fixtureTriageStatus = .pending
+        notices.loading = true
+        notices.result = nil
+        defer {
+            changingIssue = false
+            if !retired { fixtureTriageStatus = fixtureTriageScope == current.scope ? previousStatus : .idle }
+        }
+        var replacement = DeliveryNotices(view: notices.view, kind: notices.kind)
+        var accepted = false
+        do {
+            let outcome = try await session.changeIssue(current)
+            guard !retired, notices.stamp == current.stamp else { return }
+            if outcome == .changed {
+                replacement.result = .changed
+            } else {
+                accepted = true
+                guard fixtureTriageScope == current.scope, !Task.isCancelled else { throw CancellationError() }
+                replacement = DeliveryNotices(view: current.destination, kind: notices.kind)
+                let data = try await session.deliveryNotices(view: replacement.view, kind: replacement.kind, cursor: nil)
+                guard !retired, notices.stamp == current.stamp else { return }
+                guard fixtureTriageScope == current.scope, !Task.isCancelled else { throw CancellationError() }
+                try replacement.append(data)
+                if replacement.rows.contains(where: current.matches) {
+                    unresolvedIssues.remove(key)
+                    replacement.result = current.reopening ? .reopened : .acknowledged
+                } else {
+                    replacement.result = .unverified
+                }
+            }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard !retired, notices.stamp == current.stamp else { return }
+            replacement.result = accepted ? .unverified : .uncertain
+        }
+        notices = replacement
+    }
+
     public func clearNotices() { notices = DeliveryNotices() }
 
     public func loadNotices(view: DeliveryNotices.View = .pending, kind: DeliveryNotices.Kind? = nil) async {
-        guard !retired, status == .ready, !Task.isCancelled, !notices.loading else { return }
+        guard !retired, status == .ready, !Task.isCancelled, !changingIssue, !notices.loading else { return }
         notices = DeliveryNotices(view: view, kind: kind)
         await fetchNotices()
     }
@@ -649,7 +716,7 @@ public final class SelfHostedInbox {
     }
 
     public func moreNotices() async {
-        guard !retired, status == .ready, !Task.isCancelled, !notices.loading, notices.hasMore else { return }
+        guard !retired, status == .ready, !Task.isCancelled, !changingIssue, !notices.loading, notices.hasMore else { return }
         await fetchNotices()
     }
 
@@ -967,6 +1034,7 @@ public final class SelfHostedInbox {
         clearIdentityCounts()
         clearCollection()
         clearNotices()
+        unresolvedIssues.removeAll()
         clearTrash()
         clearServerDrafts()
         mailboxEditsEnabled = false
