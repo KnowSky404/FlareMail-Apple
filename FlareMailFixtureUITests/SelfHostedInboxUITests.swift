@@ -135,6 +135,40 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
     }
 
+    @MainActor func testTechnicalDetailsAreExplicitUntrustedAndScoped() {
+        let app = launchReadOnlyFixture()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        let result = app.staticTexts["mail-reported-results"]
+        let toggle = app.buttons["Technical details"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(revealFormElement(app, toggle))
+        XCTAssertFalse(result.exists || app.staticTexts["mail-technical-reply"].exists)
+        toggle.tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        XCTAssertEqual(result.label, "SPF=pass\nDKIM=fail\nDMARC=none")
+        XCTAssertTrue(app.staticTexts["These results come from message headers and can be forged. FlareMail did not verify them."].exists)
+        XCTAssertEqual(app.staticTexts["mail-technical-id"].label, "<hold.42@demo.example>")
+        XCTAssertEqual(app.staticTexts["mail-technical-parent"].label, "<request@demo.example>")
+        XCTAssertEqual(app.staticTexts["mail-technical-reply"].label, "desk@demo.example")
+        XCTAssertEqual(app.staticTexts["mail-technical-size"].label, "8,321")
+        XCTAssertTrue(app.staticTexts["mail-technical-date"].exists)
+        XCTAssertFalse(app.staticTexts["never@hidden.invalid"].exists || app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+        XCTAssertEqual(app.staticTexts["mail-reader-recipient"].label, "Primary Reader <primary@demo.example>\nObserver <observer@demo.example>")
+        toggle.tap()
+        XCTAssertTrue(result.waitForNonExistence(timeout: 8))
+        toggle.tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        returnToMail(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertFalse(result.exists || app.staticTexts["mail-technical-id"].exists)
+    }
+
     @MainActor func testExplicitFormattedInboundAndAttachmentMetadata() {
         let app = launchReadOnlyFixture()
         let row = app.buttons["Your library hold is ready"]

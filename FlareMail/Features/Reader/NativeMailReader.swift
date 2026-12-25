@@ -8,7 +8,7 @@ struct NativeMailReader: View {
     enum Phase {
         case loading
         case ready(body: String, envelope: String?, attachments: [ReadOnlyClient.InboundAttachment], omitted: Bool,
-                   recipients: InboundRecipientMetadata)
+                   recipients: InboundRecipientMetadata, technical: InboundTechnicalDetails?)
         case unavailable
 
         var isReady: Bool {
@@ -57,7 +57,7 @@ struct NativeMailReader: View {
                     ProgressView("Loading message…")
                         .accessibilityIdentifier("mail-reader-loading")
                         .frame(maxWidth: .infinity, minHeight: 100)
-                case .ready(let body, let envelope, let attachments, let omitted, _):
+                case .ready(let body, let envelope, let attachments, let omitted, _, let technical):
                     if let envelope, !envelope.isEmpty {
                         metadata("Delivered to", value: InboundRecipientMetadata.reviewedAddress(envelope)
                                  ?? String(localized: "Recipient unavailable"), identifier: "envelope-recipient")
@@ -71,6 +71,13 @@ struct NativeMailReader: View {
                     if !attachments.isEmpty || omitted {
                         Divider()
                         attachmentSection(attachments, omitted: omitted)
+                    }
+                    if let technical, summary.source == .inbound {
+                        Divider()
+                        DisclosureGroup("Technical details") {
+                            technicalSection(technical)
+                        }
+                        .id(summary.id)
                     }
                 case .unavailable:
                     ContentUnavailableView("Could not load mail or open this message.",
@@ -134,7 +141,7 @@ struct NativeMailReader: View {
                     .foregroundStyle(FlareMailDesign.secondaryText)
             }
             metadata("From", value: sender, identifier: "mail-reader-sender")
-            if case .ready(_, _, _, _, let recipients) = phase {
+            if case .ready(_, _, _, _, let recipients, _) = phase {
                 if let to = recipients.to {
                     metadata("To", value: to.isEmpty ? String(localized: "Recipient unavailable") : to.map(\.displayLabel).joined(separator: "\n"),
                              identifier: "mail-reader-recipient")
@@ -175,6 +182,44 @@ struct NativeMailReader: View {
                 .accessibilityIdentifier(identifier)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func technicalSection(_ details: InboundTechnicalDetails) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
+            if !details.reported.isEmpty {
+                Text("Reported authentication results").font(.subheadline.weight(.medium))
+                Text("These results come from message headers and can be forged. FlareMail did not verify them.")
+                    .font(.footnote)
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+                Text(verbatim: details.reported.map(\.label).joined(separator: "\n"))
+                    .font(.system(.subheadline, design: .monospaced))
+                    .accessibilityIdentifier("mail-reported-results")
+            }
+            if let date = details.date {
+                metadata("Message date", value: date.formatted(date: .abbreviated, time: .standard),
+                         identifier: "mail-technical-date")
+            }
+            if let size = details.rawSize {
+                metadata("Original size in bytes", value: size.formatted(), identifier: "mail-technical-size")
+            }
+            if !details.replyTo.isEmpty {
+                metadata("Reply-To header", value: details.replyTo.joined(separator: "\n"),
+                         identifier: "mail-technical-reply")
+            }
+            if let id = details.messageID {
+                metadata("Message ID", value: id, identifier: "mail-technical-id")
+            }
+            if let id = details.inReplyTo {
+                metadata("In-Reply-To", value: id, identifier: "mail-technical-parent")
+            }
+            if details.omitted {
+                Text("Some technical details were omitted.")
+                    .font(.footnote)
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, FlareMailDesign.Spacing.sm)
     }
 
     private func attachmentSection(_ attachments: [ReadOnlyClient.InboundAttachment], omitted: Bool) -> some View {
