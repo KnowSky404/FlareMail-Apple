@@ -75,11 +75,25 @@ private actor FixtureService {
     private var delayedReaderVisits = 0
     #endif
     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+    private var archiveLabels: [[String: String]] = []
+
+    func editArchiveLabel(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        guard active, request.url?.query == nil, request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
+              let data = request.httpBody,
+              try JSONDecoder().decode([String: String].self, from: data) == ["kind": "inbound", "id": "demo-archive"],
+              request.httpMethod == (archiveLabels.isEmpty ? "PUT" : "DELETE")
+        else { return .init(status: 403, body: Data()) }
+        archiveLabels = archiveLabels.isEmpty ? [["id": "label-1", "name": "Travel"]] : []
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: [
+            "ok": true, "data": ["labels": archiveLabels]
+        ]))
+    }
+
     private var archiveRead = false
     private var archiveStar = false
     private var archiveRow: [String: Any] {
         ["id": "email:demo-archive", "source": "inbound", "folder": "inbox", "read": archiveRead,
-         "starred": archiveStar, "archivedAt": "2026-10-10T00:00:00Z", "sentAt": "2026-10-01T00:00:00Z",
+         "userLabels": archiveLabels, "starred": archiveStar, "archivedAt": "2026-10-10T00:00:00Z", "sentAt": "2026-10-01T00:00:00Z",
          "subject": "Archived test message", "preview": "This test message is archived.",
          "fromName": "Archive Test Sender", "fromEmail": "archive@demo.example", "toEmail": "reader@demo.example"]
     }
@@ -416,6 +430,9 @@ extension SelfHostedInbox {
             }
             if url.path == "/api/workspace/drafts", request.httpMethod == "POST" {
                 return .init(status: 401, body: Data())
+            }
+            if url.path == "/api/workspace/labels/label-1/messages" {
+                return try await fixture.editArchiveLabel(request)
             }
             if url.path == "/api/workspace/mailbox/mutate", request.httpMethod == "POST" {
                 if let response = try await fixture.updateArchive(request) { return response }

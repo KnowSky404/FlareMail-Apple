@@ -184,3 +184,21 @@ public struct MailCollection: Sendable {
     }
 }
 #endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension MailCollection.Label {
+    static func validSet(_ labels: [Self]) -> Bool {
+        labels.count <= 100 &&
+        labels.allSatisfy { label in
+            label.valid && label.id.wholeMatch(of: #/[A-Za-z0-9-]{1,128}/#) != nil &&
+            !label.name.unicodeScalars.contains { [.lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
+        } &&
+        Set(labels.map(\.id)).count == labels.count &&
+        Set(labels.map { $0.name.lowercased() }).count == labels.count
+    }
+
+    static func matches(_ labels: [Self], expected: [Self]) -> Bool {
+        validSet(labels) && labels.count == expected.count && labels.allSatisfy(expected.contains)
+    }
+}
+#endif

@@ -335,6 +335,7 @@ public final class SelfHostedInbox {
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
     public private(set) var mailboxEditsEnabled = false
     public private(set) var automaticReadEnabled = true
+    private var labelRefreshRequired: [String: UUID] = [:]
     private var ambiguousAutomaticReads = Set<String>()
     private var automaticReadRefreshRequired: [String: UUID] = [:]
     public func automaticReadNeedsRefresh(rowID: String) -> Bool {
@@ -866,6 +867,7 @@ public final class SelfHostedInbox {
         clearTrash()
         clearServerDrafts()
         mailboxEditsEnabled = false
+        labelRefreshRequired.removeAll()
         #endif
         #endif
         generation = UUID()
@@ -879,3 +881,102 @@ public final class SelfHostedInbox {
         catch { status = .localLogoutRemoteUnconfirmed }
     }
 }
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension SelfHostedInbox {
+    public struct LabelReview: Identifiable, Sendable {
+        public let id = UUID()
+        fileprivate let scope, token: UUID
+        fileprivate let folder: ReadOnlyClient.Mailbox
+        fileprivate let query: String
+        fileprivate let filter: ReadOnlyClient.MailboxFilter
+        fileprivate let row: ReadOnlyClient.Summary
+        fileprivate let linked: [MailCollection.Label]
+    }
+
+    public struct LabelChoice: Identifiable, Sendable {
+        public var id: String { label.id }
+        public let label: MailCollection.Label
+        public let adding: Bool
+        fileprivate let reviewID: UUID
+        let expected: [MailCollection.Label]
+    }
+
+    public func labelNeedsRefresh(rowID: String) -> Bool {
+        guard let reader, let load = labelRefreshRequired[rowID] else { return false }
+        return reader.latestMailboxLoadID == load
+    }
+
+    public func prepareLabelReview(rowID: String, pageToken: UUID) -> LabelReview? {
+        guard showsFixtureTriage || showsArchiveRestore, status == .ready, fixtureTriageStatus != .pending,
+              !labelNeedsRefresh(rowID: rowID), !automaticReadNeedsRefresh(rowID: rowID),
+              !archiveRestoreNeedsRefresh(rowID: rowID), let reader, case .ready = reader.state,
+              reader.fixtureTriagePageToken == pageToken, reader.page?.folder == folder,
+              let row = reader.page?.messages.first(where: { $0.id == rowID }),
+              let linked = row.editableLabels else { return nil }
+        return LabelReview(scope: fixtureTriageScope, token: pageToken, folder: folder, query: activeSearch,
+                           filter: filter, row: row, linked: linked)
+    }
+
+    private func currentLabelScope(_ review: LabelReview) -> Bool {
+        !retired && status == .ready && mailboxEditsEnabled && fixtureTriageScope == review.scope &&
+        folder == review.folder && activeSearch == review.query && filter == review.filter
+    }
+
+    public func labelChoices(_ review: LabelReview) async -> [LabelChoice]? {
+        guard currentLabelScope(review), !Task.isCancelled,
+              prepareLabelReview(rowID: review.row.id, pageToken: review.token) != nil else { return nil }
+        do {
+            var catalog = MailCollection()
+            catalog.section = .labels
+            try catalog.receive(await session.readCollection(.labels, label: nil, cursor: nil))
+            guard !Task.isCancelled, currentLabelScope(review),
+                  prepareLabelReview(rowID: review.row.id, pageToken: review.token) != nil,
+                  MailCollection.Label.validSet(catalog.labels), review.linked.allSatisfy(catalog.labels.contains)
+            else { return nil }
+            return catalog.labels.map { label in
+                let adding = !review.linked.contains(label)
+                return LabelChoice(label: label, adding: adding, reviewID: review.id,
+                                   expected: adding ? review.linked + [label] : review.linked.filter { $0 != label })
+            }
+        } catch {
+            if await !session.authenticated { await signOut() }
+            return nil
+        }
+    }
+
+    public func changeLabel(_ choice: LabelChoice, in review: LabelReview) async {
+        let rowID = review.row.id
+        guard choice.reviewID == review.id, currentLabelScope(review), !Task.isCancelled, let reader,
+              prepareLabelReview(rowID: rowID, pageToken: review.token) != nil else { return }
+        fixtureTriageStatus = .pending
+        defer { if fixtureTriageStatus == .pending { fixtureTriageStatus = .idle } }
+        do {
+            try await session.changeInboundLabel(choice, rowID: rowID, origin: origin.url)
+            guard currentLabelScope(review), reader.fixtureTriagePageToken == review.token else {
+                if !retired { labelRefreshRequired[rowID] = reader.latestMailboxLoadID }
+                return
+            }
+            // The Web receipt contains no message ID. Require the independent
+            // mailbox observation before reporting a confirmed change.
+            let oldLoad = reader.latestMailboxLoadID
+            await reader.load(review.folder, query: review.query, filter: review.filter)
+            if case .signedOut = reader.state { await signOut(); return }
+            guard currentLabelScope(review) else { return }
+            guard !Task.isCancelled, case .ready = reader.state,
+                  reader.latestMailboxLoadID != oldLoad, reader.page?.folder == review.folder,
+                  let row = reader.page?.messages.first(where: { $0.id == rowID }),
+                  row.archivedAt == review.row.archivedAt, let labels = row.editableLabels,
+                  MailCollection.Label.matches(labels, expected: choice.expected)
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            labelRefreshRequired[rowID] = nil
+            fixtureTriageStatus = .confirmed
+        } catch {
+            if await !session.authenticated { await signOut(); return }
+            guard !retired, self.reader === reader else { return }
+            labelRefreshRequired[rowID] = reader.latestMailboxLoadID
+            if currentLabelScope(review) { fixtureTriageStatus = .unconfirmed }
+        }
+    }
+}
+#endif

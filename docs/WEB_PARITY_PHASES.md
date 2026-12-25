@@ -16,7 +16,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates | Delivery status, category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
-| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
+| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | Limited plain-text compose and reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, To/Cc/Bcc, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
@@ -326,3 +326,32 @@ a frozen envelope and durable idempotency. Neither contract changes here.
   Handle expired sessions and discard stale completions. Exercise hostile
   and delayed receipts, scope switches, cancellation and native interaction
   against synthetic in-memory fixtures only.
+
+## P2-L v1 · Single inbound label membership · C2 / R2
+
+Web c655e89, routes/api/workspace/labels/[id]/messages/+server.ts and
+server/db/labels.ts. The selected route checks the Owner and returns
+data.labels for the target. It echoes no message ID and exposes no version
+precondition. Never claim a historical compare-and-swap guarantee.
+
+- L1. Internal feature profile with session edits only. Bind one current
+  inbound Inbox or Archive row, its userLabels (including explicit empty),
+  origin, query, filter, edit scope and page token. Never infer membership
+  from display names or system labels. Collection rows stay read-only.
+- L2. Explicitly open the Owner catalog. Validate IDs and unique visible
+  names. Reject missing, renamed or conflicting membership. Show server,
+  sender, subject, label and direction before a separate confirmation.
+  Dismissal has no write. Suspend Inbox dwell while presenting the sheet.
+- L3. Submit one same-origin PUT (attach) or DELETE (detach this link only)
+  to /api/workspace/labels/{id}/messages with kind inbound and the bare
+  email ID. Never delete a label or message. No bulk edits or app replay.
+- L4. Require the exact updated label set, then verify it on the same row
+  after a fresh same-scope mailbox read. Fail closed on missing or moved
+  rows, filtered-out results, concurrent changes, cancellation or stale
+  scopes. Block retries on uncertain snapshots. Retire on late 401.
+- L5. Exercise catalog, cancellation, attachment and removal with synthetic
+  sessions. Independently review the write boundary and uncertainty logic.
+
+Trash restore remains separate. The session POST /api/workspace/trash/:id
+does not expose expectedInboundDeletion and restores by ID. An old deletion
+snapshot cannot be treated as a conditional authorization for a newer one.

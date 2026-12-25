@@ -75,3 +75,13 @@ the user chooses the opposite read or star state, Move to Inbox, or Cancel.
 Keep the current folder, filter and query. Never auto-read archived mail.
 An uncertain change leaves Refresh mailbox as the only action until a
 fresh page arrives. Do not apply speculative flag or badge changes.
+
+## Message labels
+
+Offer Change labels alongside existing actions for an eligible inbound row
+with session edits enabled. Use the same sheet on iPhone and iPad. Preserve
+the reader on cancellation and suspend automatic read while presenting it.
+Show the full label name and the available direction in words. Confirm one
+link change with server, sender and subject visible. After submission return
+to the scoped list and show the verified or uncertain outcome. Never expose
+label deletion, message deletion or bulk editing through this sheet.
