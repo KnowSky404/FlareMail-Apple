@@ -43,6 +43,7 @@ private actor SentHeaderFixture {
             "deliveryIdempotencyKey": "not for display", "deliveryResponsePreview": "not for display"
         ]
         switch mode {
+        case "changedStatus": data["deliveryStatus"] = "delivered"
         case "wrongID": data["id"] = "other"
         case "wrongSender": data["senderAddressId"] = "new"
         case "wrongFrom": data["fromEmail"] = "other@example.invalid"
@@ -89,6 +90,17 @@ private actor SentHeaderFixture {
     #expect(value?.status == .submitted && value?.attempts == 1)
     #expect(!model.canOpenCurrentFolder && reader.body == nil && reader.selection == nil)
     #expect(!model.mailboxEditsEnabled && reader.fixtureTriagePageToken == token)
+    #expect(await fixture.paths.count == 1)
+}
+
+@Test @MainActor func sentStatusDetailMustStillMatchSelection() async throws {
+    let fixture = SentHeaderFixture("changedStatus")
+    let model = try await sentHeaderSession(fixture)
+    await model.show(.sent)
+    await model.changeFilter(.submitted, in: .sent)
+    let reader = try #require(model.reader)
+    #expect(reader.page?.messages.first?.filteredStatus == .submitted)
+    #expect(await model.sentHeaders(rowID: "demo-sent", pageToken: reader.fixtureTriagePageToken) == nil)
     #expect(await fixture.paths.count == 1)
 }
 

@@ -877,8 +877,12 @@ actor PREPasswordSession {
             var names = Set<String>()
             var folder: String?
             var filter = "all"
+            var allowed = ["folder", "cursor", "q", "filter"]
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            allowed.append("status")
+            #endif
             for item in parts.queryItems ?? [] {
-                guard ["folder", "cursor", "q", "filter"].contains(item.name),
+                guard allowed.contains(item.name),
                       names.insert(item.name).inserted, let value = item.value
                 else { return false }
                 if item.name == "folder" { folder = value }
@@ -886,6 +890,16 @@ actor PREPasswordSession {
             }
             guard let folder, let mailbox = ReadOnlyClient.Mailbox(rawValue: folder),
                   let scope = ReadOnlyClient.MailboxFilter(rawValue: filter) else { return false }
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            guard scope.sentStatus == nil else { return false }
+            if names.contains("status") {
+                guard mailbox == .sent, !names.contains("filter"),
+                      let value = parts.queryItems?.first(where: { $0.name == "status" })?.value,
+                      SentMetadata.Status(rawValue: value) != nil else { return false }
+                let cursor = parts.queryItems?.first(where: { $0.name == "cursor" })?.value
+                return cursor.map(ReadOnlyClient.validStatusCursor) ?? true
+            }
+            #endif
             return scope.isSupported(in: mailbox)
         }
         guard parts.query == nil else { return false }

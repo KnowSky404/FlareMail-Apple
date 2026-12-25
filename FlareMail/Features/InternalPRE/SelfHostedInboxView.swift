@@ -1246,12 +1246,24 @@ struct SelfHostedInboxView: View {
             Text("All messages").tag(ReadOnlyClient.MailboxFilter.all)
             if model.folder == .sent {
                 Text("Needs attention").tag(ReadOnlyClient.MailboxFilter.attention)
+                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                ForEach(SentMetadata.Status.allCases, id: \.self) { status in
+                    if let filter = ReadOnlyClient.MailboxFilter(rawValue: status.rawValue) {
+                        Text(sentDeliveryStatusLabel(status)).tag(filter)
+                    }
+                }
+                #endif
             } else {
                 Text("Unread").tag(ReadOnlyClient.MailboxFilter.unread)
                 Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
             }
         }
-        if splitsMail || dynamicTypeSize.isAccessibilitySize {
+        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        let hasStatusChoices = model.folder == .sent
+        #else
+        let hasStatusChoices = false
+        #endif
+        if hasStatusChoices || splitsMail || dynamicTypeSize.isAccessibilitySize {
             picker.pickerStyle(.menu)
                 .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
         } else {
@@ -2681,7 +2693,7 @@ private struct SentMetadataSheet: View {
                             Text(date, format: .dateTime.year().month().day().hour().minute())
                                 .foregroundStyle(FlareMailDesign.secondaryText)
                         }
-                        LabeledContent("Delivery status") { Text(statusLabel(value.status)) }
+                        LabeledContent("Delivery status") { Text(sentDeliveryStatusLabel(value.status)) }
                         LabeledContent("Submission attempts") { Text(verbatim: String(value.attempts)) }
                     } footer: {
                         Text("Submission alone does not confirm delivery.")
@@ -2731,21 +2743,21 @@ private struct SentMetadataSheet: View {
         } header: { Text(title) }
         .listRowBackground(FlareMailDesign.surface)
     }
+}
 
-    private func statusLabel(_ value: SentMetadata.Status?) -> LocalizedStringKey {
-        switch value {
-        case .queued: "Queued"
-        case .submitting: "Submitting"
-        case .submitted: "Submitted"
-        case .sent: "Sent"
-        case .delivered: "Delivered"
-        case .delayed: "Delayed"
-        case .bounced: "Bounced"
-        case .failed: "Failed"
-        case .complained: "Complaint reported"
-        case .suppressed: "Suppressed"
-        case nil: "No status recorded"
-        }
+private func sentDeliveryStatusLabel(_ value: SentMetadata.Status?) -> LocalizedStringKey {
+    switch value {
+    case .queued: "Queued"
+    case .submitting: "Submitting"
+    case .submitted: "Submitted"
+    case .sent: "Sent"
+    case .delivered: "Delivered"
+    case .delayed: "Delayed"
+    case .bounced: "Bounced"
+    case .failed: "Failed"
+    case .complained: "Complaint reported"
+    case .suppressed: "Suppressed"
+    case nil: "No status recorded"
     }
 }
 

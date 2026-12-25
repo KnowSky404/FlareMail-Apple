@@ -3,7 +3,7 @@ import Foundation
 
 /// Display-only contact and delivery metadata. No raw provider, body or reply fields.
 public struct SentMetadata: Sendable {
-    public enum Status: String, Decodable, Sendable {
+    public enum Status: String, Decodable, Sendable, CaseIterable {
         case queued, submitting, submitted, sent, delivered, delayed, bounced, failed, complained, suppressed
     }
     public let from, sentAt: String
@@ -59,6 +59,7 @@ public struct SentMetadata: Sendable {
               item.fromEmail == row.fromEmail, item.toEmail == row.toEmail, primary.first == row.toEmail,
               Self.address(item.fromEmail), Self.address(item.toEmail), all.count <= 50,
               all.allSatisfy(Self.address), Set(all.map { $0.lowercased() }).count == all.count,
+              row.filteredStatus == nil || row.filteredStatus == item.deliveryStatus,
               item.deliveryAttempts >= 0
         else { throw PREPasswordSession.Failure.invalidResponse }
         from = item.fromEmail

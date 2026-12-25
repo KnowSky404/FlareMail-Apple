@@ -13,7 +13,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body, delivery counts, Owner-wide category. Reset cursors on scope changes |
-| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters | Delivery status, category filters, global hits and source preservation |
+| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-SF Sent delivery status | category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
@@ -563,3 +563,26 @@ Anyone may forge a header. These values provide no independent verification.
 - H4. Keep legacy body and recipients available when optional fields fail.
   Clear details on a new load, different row, failed read or retirement.
   Verify disclosure, collapse, reopen and the existing formatted reader.
+
+## P1-SF · Sent delivery status filters · C2 / R2
+
+One writer, serial local verification and separate review. Web c655e89
+workspace/mailbox-query.ts:21–24,232–259 accepts status only for Sent.
+db/mailbox.ts:85–108,142–145,172–223 binds the Owner and current delivery
+fact before paging. workspace/mailbox.ts:414–461 echoes deliveryStatus and
+the original query. The cursor also binds the status. This is distinct
+from the open-incident filter and from grouped raw delivery metrics.
+
+- SF1. The internal main Sent picker offers the ten non-draft status values.
+  All messages and Needs attention retain their existing semantics. Changing
+  folders clears an incompatible filter. No new write, retry or body request.
+- SF2. Use the exact status parameter with the applied query and same-scope
+  cursor. Require the server's Sent, all-filter, global identity, category,
+  query and status echoes. Reject mismatched rows, malformed pagination and
+  invalid status parameters. Do not broaden an unsupported request.
+- SF3. Keep explicit selection and the existing recipient protections.
+  If the opened message has changed status, require a refresh. Submission
+  alone does not establish delivery. The query remains the user's Web search
+  expression. The documented non-Latin cursor limitation also applies here.
+- SF4. Exercise a synthetic status picker, reset, search, pagination, changed
+  status, 401, older server responses and the existing Sent metadata flow.

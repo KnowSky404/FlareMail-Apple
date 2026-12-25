@@ -102,6 +102,33 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testSentStatusFilterKeepsSelectionScoped() {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let submitted = app.buttons["Thanks for holding the book"]
+        let issue = app.buttons["Delivery needs attention"]
+        XCTAssertTrue(submitted.waitForExistence(timeout: 8))
+        XCTAssertTrue(issue.waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "Message filter,", option: "Submitted")
+        XCTAssertTrue(issue.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(submitted.waitForExistence(timeout: 8))
+        submitted.tap()
+        XCTAssertTrue(app.staticTexts["Delivery status, Submitted"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["blind@example.invalid"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(submitted.waitForExistence(timeout: 8))
+        XCTAssertFalse(issue.exists)
+        chooseMailOption(app, prefix: "Message filter,", option: "Needs attention")
+        XCTAssertTrue(issue.waitForExistence(timeout: 8))
+        XCTAssertFalse(submitted.exists)
+        chooseMailOption(app, prefix: "Message filter,", option: "All messages")
+        XCTAssertTrue(submitted.waitForExistence(timeout: 8))
+        XCTAssertTrue(issue.exists)
+    }
+
     @MainActor func testSentMetadataHidesBlindCopiesOnEachOpen() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
