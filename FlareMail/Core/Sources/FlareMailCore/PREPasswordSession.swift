@@ -1062,12 +1062,15 @@ extension PREPasswordSession {
         }
     }
 
-    func readCollection(_ section: MailCollection.Section, label: MailCollection.Label?, cursor: String?) async throws -> Data {
+    func readCollection(_ section: MailCollection.Section, label: MailCollection.Label?, cursor: String?,
+                        query: String = "", filter: MailCollection.Filter = .all) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         let url: URL
+        guard MailboxFieldSearch.query.reviewedQuery(query) == query, section != .starred || filter != .starred
+        else { throw Failure.invalidResponse }
         if section == .labels && label == nil {
-            guard cursor == nil else { throw Failure.invalidResponse }
+            guard cursor == nil, query.isEmpty, filter == .all else { throw Failure.invalidResponse }
             url = serviceOrigin.url.appending(path: "/api/workspace/labels")
         } else {
             var items = [URLQueryItem(name: "folder", value: section == .starred ? "starred" : "label"),
@@ -1076,11 +1079,19 @@ extension PREPasswordSession {
                 guard section == .labels, label.valid else { throw Failure.invalidResponse }
                 items.append(.init(name: "label", value: label.id))
             }
+            if !query.isEmpty { items.append(.init(name: "q", value: query)) }
+            if filter != .all { items.append(.init(name: "filter", value: filter.rawValue)) }
             if let cursor {
                 guard cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil else { throw Failure.invalidResponse }
                 items.append(.init(name: "cursor", value: cursor))
             }
-            url = serviceOrigin.url.appending(path: "/api/workspace/mailbox").appending(queryItems: items)
+            var parts = URLComponents(url: serviceOrigin.url.appending(path: "/api/workspace/mailbox"),
+                                      resolvingAgainstBaseURL: false)
+            parts?.queryItems = items
+            let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            parts?.percentEncodedQuery = encoded
+            guard let scoped = parts?.url, encoded != nil else { throw Failure.invalidResponse }
+            url = scoped
         }
         guard serviceOrigin.contains(url) else { throw Failure.denied }
         let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)

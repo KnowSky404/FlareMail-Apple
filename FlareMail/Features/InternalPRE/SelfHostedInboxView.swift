@@ -2729,6 +2729,9 @@ private struct IdentityCountBrowser: View {
 }
 
 private struct MailCollectionBrowser: View {
+    @State private var editingSearch = false
+    @State private var draftQuery = ""
+    @State private var draftFilter: MailCollection.Filter = .all
     let model: SelfHostedInbox
     let section: MailCollection.Section
     @Environment(\.dismiss) private var dismiss
@@ -2777,10 +2780,12 @@ private struct MailCollectionBrowser: View {
                     if let label = page.selected {
                         Button("Back to labels") {
                             request?.cancel()
+                            resetSearchDraft()
                             model.backToLabels()
                         }
                         Text(verbatim: label.name).font(.headline).accessibilityAddTraits(.isHeader)
                     }
+                    if started { searchControls(page) }
                     ForEach(page.rows) { row in
                         VStack(alignment: .leading, spacing: 4) {
                             summary(row)
@@ -2837,6 +2842,79 @@ private struct MailCollectionBrowser: View {
         .onDisappear {
             request?.cancel()
             model.clearCollection()
+        }
+    }
+
+    private func resetSearchDraft() {
+        editingSearch = false
+        draftQuery = ""
+        draftFilter = .all
+    }
+
+    private func applySearch(_ page: MailCollection, clear: Bool = false) {
+        let query = clear ? "" : draftQuery
+        let filter: MailCollection.Filter = clear ? .all : draftFilter
+        guard !page.loading, SelfHostedInbox.reviewSearch(query) != nil else { return }
+        resetSearchDraft()
+        request = Task { await model.searchCollection(query, filter: filter, in: page) }
+    }
+
+    @ViewBuilder private func searchControls(_ page: MailCollection) -> some View {
+        let applied = !page.query.isEmpty || page.filter != .all
+        if applied {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Applied search").font(.caption).foregroundStyle(.secondary)
+                if !page.query.isEmpty { Text(verbatim: page.query).accessibilityIdentifier("collection-applied-query") }
+                if page.filter == .unread { Text("Unread") }
+                if page.filter == .starred { Text("Starred") }
+            }
+        }
+        if editingSearch {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
+                TextField("Search messages", text: $draftQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { applySearch(page) }
+                    .accessibilityIdentifier("collection-query")
+                Picker("Filter messages", selection: $draftFilter) {
+                    Text("All messages").tag(MailCollection.Filter.all)
+                    Text("Unread").tag(MailCollection.Filter.unread)
+                    if page.selected != nil { Text("Starred").tag(MailCollection.Filter.starred) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("collection-filter")
+                let invalid = SelfHostedInbox.reviewSearch(draftQuery) == nil
+                if invalid {
+                    Text("Search must fit within 200 UTF-16 code units.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Cancel") { resetSearchDraft() }
+                    Spacer()
+                    Button("Search") { applySearch(page) }
+                        .disabled(invalid)
+                        .accessibilityIdentifier("collection-apply")
+                }
+                .buttonStyle(.borderless)
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            }
+            .disabled(page.loading)
+        } else {
+            Button {
+                draftQuery = page.query
+                draftFilter = page.filter
+                editingSearch = true
+            } label: {
+                Label("Search and filter", systemImage: "magnifyingglass")
+            }
+            .disabled(page.loading)
+            .accessibilityIdentifier("collection-search")
+            if applied {
+                Button("Clear search") { applySearch(page, clear: true) }
+                    .disabled(page.loading)
+                    .accessibilityIdentifier("collection-clear")
+            }
         }
     }
 

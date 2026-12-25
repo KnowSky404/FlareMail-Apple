@@ -377,19 +377,24 @@ extension SelfHostedInbox {
                 }
                 if url.path == "/api/workspace/mailbox", let query = url.query,
                    ["folder=starred&limit=20", "folder=starred&limit=20&cursor=part_2",
-                    "folder=label&limit=20&label=label-1"].contains(query) {
+                    "folder=label&limit=20&label=label-1",
+                    "folder=label&limit=20&label=label-1&q=Arrival&filter=unread",
+                    "folder=starred&limit=20&q=Museum&filter=unread"].contains(query) {
                     let labeled = query.hasPrefix("folder=label")
                     let more = query == "folder=starred&limit=20"
                     let message: String
-                    if labeled {
+                    let searched = query.hasSuffix("&filter=unread")
+                    if searched && labeled {
+                        message = ""
+                    } else if labeled {
                         message = """
                         {"id":"draft-1","folder":"drafts","source":"workspace","deliveryStatus":"draft",
                         "starred":false,"userLabels":[\(label)],"subject":"Arrival time","body":"Hidden synthetic content",
                         "sentAt":"2026-03-01T00:00:00.000Z"}
                         """
-                    } else if more {
+                    } else if more || searched {
                         message = """
-                        {"id":"email:1","folder":"inbox","source":"inbound","starred":true,
+                        {"id":"email:1","folder":"inbox","source":"inbound","starred":true,"read":false,
                         "messageId":"<tickets@museum.invalid>","envelopeRecipient":"desk@books.invalid","recipientAddressId":"same",
                         "subject":"Museum tickets","archivedAt":"2026-03-04T00:00:00.000Z",
                         "body":"Hidden synthetic content","sentAt":"2026-03-03T00:00:00.000Z"}
@@ -401,7 +406,8 @@ extension SelfHostedInbox {
                         """
                     }
                     return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"page":{"folder":"\(labeled ? "label" : "starred")","query":"","filter":"all",
+                    {"ok":true,"data":{"page":{"folder":"\(labeled ? "label" : "starred")",
+                    "query":"\(searched ? (labeled ? "Arrival" : "Museum") : "")","filter":"\(searched ? "unread" : "all")",
                     "labelId":\(labeled ? #""label-1""# : "null"),"identityFilter":null,"deliveryStatus":null,
                     "limit":20,"messages":[\(message)],"hasMore":\(more),"nextCursor":\(more ? #""part_2""# : "null")}}}
                     """.utf8))

@@ -47,6 +47,30 @@ private actor CollectionFixture {
             """.replacingOccurrences(of: "Hotel", with: mode == "changedDraft" ? "Changed" : "Hotel")
         case "/api/workspace/labels":
             payload = mode == "badCatalog" ? "{\"labels\":[\(label),\(label)]}" : "{\"labels\":[\(label)]}"
+        case "/api/workspace/mailbox?folder=label&limit=20&label=label-1&q=A%2BB%20%26%20%E6%97%85%E8%A1%8C&filter=unread",
+             "/api/workspace/mailbox?folder=label&limit=20&label=label-1&q=A%2BB%20%26%20%E6%97%85%E8%A1%8C&filter=unread&cursor=part_2",
+             "/api/workspace/mailbox?folder=label&limit=20&label=label-1&filter=starred",
+             "/api/workspace/mailbox?folder=starred&limit=20&q=Train&filter=unread":
+            paths.append(route)
+            if mode == "lateSearch" { await withCheckedContinuation { release = $0 } }
+            if mode == "serverFailure" { return .init(status: 500, body: Data()) }
+            let byLabel = route.contains("label=label-1")
+            let onlyStars = route.contains("filter=starred")
+            let next = route.hasSuffix("part_2")
+            let more = byLabel && !next && !onlyStars
+            let query = mode == "broad" || (next && mode == "pageDrift") || onlyStars ? "" : byLabel ? "A+B & 旅行" : "Train"
+            let filter = mode == "filterDrift" ? "all" : onlyStars ? "starred" : "unread"
+            let selected = byLabel ? #""label-1""# : "null"
+            let flags = mode == "missingRead" ? "" : "\"read\":\(mode == "readRow"),"
+            payload = """
+            {"page":{"folder":"\(byLabel ? "label" : "starred")","limit":20,"filter":"\(filter)","query":"\(query)",
+             "identityFilter":null,"labelId":\(selected),"deliveryStatus":null,"messages":[{
+             "id":"email:\(next ? 2 : 1)","source":"inbound","folder":"inbox","subject":"Train",
+             "messageId":"<train@example.invalid>","sentAt":"2026-03-02T00:00:00.000Z",
+             "envelopeRecipient":"team@example.invalid","recipientAddressId":"address-1",
+             \(flags)"starred":\(mode != "notStarred"),"userLabels":[\(mode == "otherLabel" ? "" : label)]}],
+             "hasMore":\(more),"nextCursor":\(more ? #""part_2""# : "null")}}
+            """
         case "/api/workspace/mailbox?folder=starred&limit=20",
              "/api/workspace/mailbox?folder=starred&limit=20&cursor=part_2",
              "/api/workspace/mailbox?folder=label&limit=20&label=label-1",
@@ -235,5 +259,84 @@ private actor CollectionFixture {
     await fixture.resume()
     await task.value
     #expect(model.collection.reading == nil && model.collection.labels.count == 1)
+}
+
+@Test @MainActor func collectionSearchBindsEveryPageAndResetsOnlyItsScope() async throws {
+    let (model, fixture) = try await collections()
+    let reader = try #require(model.reader)
+    let original = reader.latestMailboxLoadID
+    await model.browseCollection(.labels)
+    let catalog = model.collection
+    await model.searchCollection("Train", filter: .unread, in: catalog)
+    #expect(await fixture.paths == ["/api/workspace/labels"])
+    await model.chooseLabel("label-1")
+    let start = model.collection
+    await model.searchCollection(String(repeating: "🙏", count: 101), filter: .unread, in: start)
+    #expect(await fixture.paths.count == 2)
+    await model.searchCollection(" A+B & 旅行 ", filter: .unread, in: start)
+    #expect(model.collection.query == "A+B & 旅行" && model.collection.filter == .unread)
+    #expect(model.collection.hasMore && model.collection.rows.count == 1)
+    await model.searchCollection("", filter: .all, in: start)
+    #expect(await fixture.paths.count == 3)
+    let first = try #require(model.collection.rows.first)
+    await model.openCollectionText(first)
+    #expect(model.collection.reading?.text == "<b>Train ticket</b>")
+    await model.searchCollection("", filter: .all, in: model.collection)
+    model.closeCollectionText()
+    await model.moreInCollection()
+    #expect(model.collection.rows.count == 2 && !model.collection.hasMore)
+    let path = "/api/workspace/mailbox?folder=label&limit=20&label=label-1&q=A%2BB%20%26%20%E6%97%85%E8%A1%8C&filter=unread"
+    #expect(await fixture.paths.last == path + "&cursor=part_2")
+    await model.refreshCollection()
+    #expect(await fixture.paths.last == path)
+    #expect(model.collection.rows.count == 1 && model.collection.hasMore)
+    await model.searchCollection("", filter: .starred, in: model.collection)
+    #expect(!model.collection.failed && !model.collection.hasMore && model.collection.rows.count == 1)
+    await model.searchCollection("", filter: .all, in: model.collection)
+    #expect(model.collection.rows.first?.subject == "Taxi")
+    await model.searchCollection("", filter: .starred, in: model.collection)
+    model.backToLabels()
+    #expect(model.collection.query.isEmpty && model.collection.filter == .all && model.collection.selected == nil)
+    await model.browseCollection(.starred)
+    await model.searchCollection("Train", filter: .unread, in: model.collection)
+    #expect(model.collection.rows.count == 1 && !model.collection.hasMore)
+    let count = await fixture.paths.count
+    await model.searchCollection("", filter: .starred, in: model.collection)
+    #expect(await fixture.paths.count == count)
+    model.clearCollection()
+    #expect(reader.latestMailboxLoadID == original && model.activeSearch.isEmpty && !model.mailboxEditsEnabled)
+}
+
+@Test @MainActor func collectionSearchRejectsWideningAndNeverReplays() async throws {
+    for mode in ["broad", "filterDrift", "missingRead", "readRow", "otherLabel", "notStarred", "serverFailure", "pageDrift"] {
+        let (model, fixture) = try await collections(mode)
+        await model.browseCollection(.labels)
+        await model.chooseLabel("label-1")
+        let stars = mode == "notStarred"
+        await model.searchCollection(stars ? "" : "A+B & 旅行", filter: stars ? .starred : .unread, in: model.collection)
+        if mode == "pageDrift" { await model.moreInCollection() }
+        #expect(model.collection.failed)
+        #expect(model.collection.rows.count == (mode == "pageDrift" ? 1 : 0))
+        #expect(await fixture.paths.count == (mode == "pageDrift" ? 4 : 3))
+        #expect(model.collection.selected?.id == "label-1")
+    }
+}
+
+@Test @MainActor func collectionSearchDropsLateLabelResponseAfterBack() async throws {
+    let (model, fixture) = try await collections("lateSearch")
+    await model.browseCollection(.labels)
+    await model.chooseLabel("label-1")
+    let page = model.collection
+    let task = Task { await model.searchCollection("A+B & 旅行", filter: .unread, in: page) }
+    for _ in 0..<1000 {
+        if await fixture.waiting { break }
+        await Task.yield()
+    }
+    try #require(await fixture.waiting)
+    model.backToLabels()
+    await fixture.resume()
+    await task.value
+    #expect(model.collection.selected == nil && model.collection.rows.isEmpty && !model.collection.failed)
+    #expect(model.collection.query.isEmpty && model.collection.filter == .all)
 }
 #endif

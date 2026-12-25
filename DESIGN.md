@@ -85,3 +85,12 @@ Show the full label name and the available direction in words. Confirm one
 link change with server, sender and subject visible. After submission return
 to the scoped list and show the verified or uncertain outcome. Never expose
 label deletion, message deletion or bulk editing through this sheet.
+
+## Collection search
+
+Show Search and filter inside All starred and a selected label. Keep
+the label title and active criteria visible above the results. Typing or
+changing a draft filter does not submit it. Search applies the draft,
+Cancel discards it and Clear search resets only the current collection.
+The underlying mailbox and selected message remain independent. Preserve
+the verified results when returning from the collection text reader.
