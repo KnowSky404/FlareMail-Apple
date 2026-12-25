@@ -102,6 +102,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testInboxCategoryCombinesWithSubsetAndClosesStaleDetail() {
+        let app = launchReadOnlyFixture()
+        let first = app.buttons["Your library hold is ready"]
+        let second = app.buttons["Second test message"]
+        let category = app.buttons["inbox-category"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        category.tap()
+        app.buttons["Updates"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertFalse(first.exists)
+        chooseMailOption(app, prefix: "Message filter,", option: "Unread")
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        second.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        if !category.isHittable { returnToMail(app) }
+        category.tap()
+        app.buttons["Primary"].tap()
+        XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 8))
+        XCTAssertFalse(body.exists || first.exists || second.exists)
+        chooseMailOption(app, prefix: "Message filter,", option: "Starred")
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        category.tap()
+        app.buttons["All categories"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "Message filter,", option: "Unread")
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertFalse(first.exists)
+        chooseMailOption(app, prefix: "Mailbox,", option: "Archive")
+        XCTAssertTrue(category.waitForNonExistence(timeout: 8))
+    }
+
     @MainActor func testSentStatusFilterKeepsSelectionScoped() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]

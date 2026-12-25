@@ -315,11 +315,13 @@ actor PREPasswordSession {
         struct Scope: Encodable {
             let section: String
             let threadScope = "selected"
-            enum CodingKeys: CodingKey { case section, threadScope, identityFilter }
+            let category: String?
+            enum CodingKeys: CodingKey { case section, threadScope, identityFilter, category }
             func encode(to encoder: Encoder) throws {
                 var values = encoder.container(keyedBy: CodingKeys.self)
                 try values.encode(section, forKey: .section)
                 try values.encode(threadScope, forKey: .threadScope)
+                try values.encodeIfPresent(category, forKey: .category)
                 try values.encodeNil(forKey: .identityFilter)
             }
         }
@@ -370,7 +372,7 @@ actor PREPasswordSession {
         req.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(Payload(action: action.rawValue, ids: [selection.id],
-                                                        scope: Scope(section: expectedFolder.rawValue)))
+                                                        scope: Scope(section: expectedFolder.rawValue, category: selection.category)))
         let reply: Reply
         do { reply = try await exchange(req) }
         catch { throw ReadOnlyClient.TriageFailure.unconfirmed }
@@ -392,6 +394,18 @@ actor PREPasswordSession {
               decoded.data.result.summaries.count == 1, let changed = decoded.data.result.summaries.first,
               changed.id == selection.id, changed.source == "inbound", changed.folder == "inbox"
         else { throw ReadOnlyClient.TriageFailure.unconfirmed }
+        if let category = selection.category {
+            // Scope echo narrows this selected action. It is not a versioned write receipt.
+            guard selection.folder == .inbox,
+                  let payload = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
+                  let data = payload["data"] as? [String: Any], let result = data["result"] as? [String: Any],
+                  result["skippedCount"] == nil,
+                  let scope = result["scope"] as? [String: Any], scope.count == 4,
+                  scope["threadScope"] as? String == "selected", scope["section"] as? String == "inbox",
+                  scope["identityFilter"] is NSNull, scope["category"] as? String == category,
+                  let metricsScope = result["metricsScope"] as? [String: Any], metricsScope.count == 1,
+                  metricsScope["identityFilter"] is NSNull else { throw ReadOnlyClient.TriageFailure.unconfirmed }
+        }
         if let target = selection.archiveFlagTarget {
             // A selected Archive edit cannot be a filtered or thread-wide write.
             guard changed.read == target.read, changed.starred == target.starred,
@@ -879,7 +893,7 @@ actor PREPasswordSession {
             var filter = "all"
             var allowed = ["folder", "cursor", "q", "filter"]
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            allowed.append("status")
+            allowed.append(contentsOf: ["status", "category"])
             #endif
             for item in parts.queryItems ?? [] {
                 guard allowed.contains(item.name),
@@ -892,12 +906,19 @@ actor PREPasswordSession {
                   let scope = ReadOnlyClient.MailboxFilter(rawValue: filter) else { return false }
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             guard scope.sentStatus == nil else { return false }
+            if names.contains("category") {
+                guard mailbox == .inbox, !names.contains("status"), scope.isSupported(in: mailbox),
+                      let value = parts.queryItems?.first(where: { $0.name == "category" })?.value,
+                      let category = IdentityMail.Category(rawValue: value), category != .all else { return false }
+                let cursor = parts.queryItems?.first(where: { $0.name == "cursor" })?.value
+                return cursor.map(ReadOnlyClient.validScopedCursor) ?? true
+            }
             if names.contains("status") {
                 guard mailbox == .sent, !names.contains("filter"),
                       let value = parts.queryItems?.first(where: { $0.name == "status" })?.value,
                       SentMetadata.Status(rawValue: value) != nil else { return false }
                 let cursor = parts.queryItems?.first(where: { $0.name == "cursor" })?.value
-                return cursor.map(ReadOnlyClient.validStatusCursor) ?? true
+                return cursor.map(ReadOnlyClient.validScopedCursor) ?? true
             }
             #endif
             return scope.isSupported(in: mailbox)

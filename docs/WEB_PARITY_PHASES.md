@@ -12,8 +12,8 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body, delivery counts, Owner-wide category. Reset cursors on scope changes |
-| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-SF Sent delivery status | category filters, global hits and source preservation |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body, delivery counts. Reset cursors on scope changes |
+| P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
@@ -586,3 +586,32 @@ from the open-incident filter and from grouped raw delivery metrics.
   expression. The documented non-Latin cursor limitation also applies here.
 - SF4. Exercise a synthetic status picker, reset, search, pagination, changed
   status, 401, older server responses and the existing Sent metadata flow.
+
+## P1-IC · Owner-wide Inbox categories · C2 / R2
+
+One native writer. Serial local checks and separate review. Pinned Web
+c655e89 GET /api/workspace/mailbox, domain/mail/categories.ts,
+server/workspace/mailbox-query.ts:103–153,182–192 and
+server/workspace/mailbox.ts:368–462,559–668. The same category predicate
+applies to both inbound and workspace rows before paging. Classification
+belongs to the server and gives no assurance about the sender.
+
+- IC1. In the internal main Inbox combine any of the six server categories
+  with All messages, Unread or Starred and the current search. All categories
+  restores the ordinary query. Preserve the existing compatible subset on
+  leaving Inbox, clearing only the category. Leave identity browsing isolated.
+- IC2. Require exact scope, status absence, category, filter and query echoes,
+  matching rows and valid pagination. Reject unsupported or stale pages.
+  Never reissue a broader query or classify a subject locally. The existing
+  non-Latin cursor limitation applies. Normal Inbox and Sent lists exclude
+  deleted rows. Explicit Web search expressions such as is:trash may include
+  owned deleted summaries. Sent recipient metadata still requires active Sent.
+- IC3. Bind category to search, page, reader and action scope. Reject stale
+  cursors and automatic read requests. Keep the global unread count separate.
+  Existing selected Inbox triage carries the validated category into
+  mailbox/mutate and checks the selected scope and global metrics scope.
+  Web db/messages.ts:92–113 narrows the SQL predicate. A matching summary
+  cannot guarantee a concurrent write, since the Web flag receipt derives
+  from the selected rows. No new write capability or category assignment.
+- IC4. Exercise combinations, invalid requests, missing echoes, 401, stale
+  detail and pagination, and synthetic on-screen category selection and reset.

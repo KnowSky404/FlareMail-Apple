@@ -157,7 +157,7 @@ public final class SelfHostedInbox {
         fixtureTriageScope = UUID()
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
-        if !filter.isSupported(in: selection) { filter = .all }
+        filter = filter.subset.isSupported(in: selection) ? filter.subset : .all
         let metricsStamp = invalidateNavigationMetrics()
         await reader.load(selection, query: activeSearch, filter: filter)
         await settleMailboxMetrics(reader: reader, stamp: metricsStamp)

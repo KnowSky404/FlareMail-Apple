@@ -24,19 +24,60 @@ public actor ReadOnlyClient {
         case inbox, sent, archive
     }
 
-    public enum MailboxFilter: String, Sendable {
-        case all, unread, starred, attention
+    /// A single value binds pagination, reader routes and action reviews to both criteria.
+    public struct MailboxFilter: Hashable, Sendable {
+        private enum Option: String, Sendable {
+            case all, unread, starred, attention
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            case queued, submitting, submitted, sent, delivered, delayed, bounced, failed, complained, suppressed
+            #endif
+        }
+
+        private let option: Option
+        private init(_ option: Option) { self.option = option }
+        public init?(rawValue: String) {
+            guard let option = Option(rawValue: rawValue) else { return nil }
+            self.init(option)
+        }
+
+        /// The wire option only. Category is a separate query parameter.
+        public var rawValue: String { option.rawValue }
+        public var subset: Self { Self(option) }
+
+        public static let all = Self(.all)
+        public static let unread = Self(.unread)
+        public static let starred = Self(.starred)
+        public static let attention = Self(.attention)
+
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        case queued, submitting, submitted, sent, delivered, delayed, bounced, failed, complained, suppressed
+        public static let queued = Self(.queued)
+        public static let submitting = Self(.submitting)
+        public static let submitted = Self(.submitted)
+        public static let sent = Self(.sent)
+        public static let delivered = Self(.delivered)
+        public static let delayed = Self(.delayed)
+        public static let bounced = Self(.bounced)
+        public static let failed = Self(.failed)
+        public static let complained = Self(.complained)
+        public static let suppressed = Self(.suppressed)
+
+        public private(set) var category: IdentityMail.Category = .all
+        public func withCategory(_ category: IdentityMail.Category) -> Self {
+            var copy = self
+            copy.category = category
+            return copy
+        }
 
         var sentStatus: SentMetadata.Status? { SentMetadata.Status(rawValue: rawValue) }
+        var requiresEcho: Bool { category != .all || sentStatus != nil }
         #endif
 
         func isSupported(in folder: Mailbox) -> Bool {
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if category != .all && folder != .inbox { return false }
             if sentStatus != nil { return folder == .sent }
             #endif
-            return switch (folder, self) {
+            return switch (folder, option) {
             case (.sent, .all), (.sent, .attention), (.inbox, .all), (.inbox, .starred),
                  (.inbox, .unread), (.archive, .all), (.archive, .starred), (.archive, .unread): true
             default: false
@@ -57,6 +98,7 @@ public actor ReadOnlyClient {
         let senderAddressId: String?
         // Bound locally after checking the entire filtered page. Never decoded from a row.
         fileprivate(set) var filteredStatus: SentMetadata.Status?
+        fileprivate var inboxCategory: IdentityMail.Category?
 
         public var canShowSentMetadata: Bool {
             pageFolder == .sent && SentMetadata.eligible(self)
@@ -275,11 +317,16 @@ public actor ReadOnlyClient {
         var items = [URLQueryItem(name: "folder", value: folder.rawValue)]
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         let parameter = filter.sentStatus == nil ? "filter" : "status"
-        if filter.sentStatus != nil, let cursor, !Self.validStatusCursor(cursor) { throw Failure.invalidResponse }
+        if filter.requiresEcho, let cursor, !Self.validScopedCursor(cursor) { throw Failure.invalidResponse }
         #else
         let parameter = "filter"
         #endif
-        if filter != .all { items.append(URLQueryItem(name: parameter, value: filter.rawValue)) }
+        if filter.subset != .all { items.append(URLQueryItem(name: parameter, value: filter.rawValue)) }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        if filter.category != .all {
+            items.append(URLQueryItem(name: "category", value: filter.category.rawValue))
+        }
+        #endif
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
         if let query = query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
             items.append(URLQueryItem(name: "q", value: query))
@@ -289,10 +336,12 @@ public actor ReadOnlyClient {
         request.percentEncodedQuery = request.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         var page: Page
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        if let status = filter.sentStatus {
-            let payload: SentStatusPayload = try await load(request, requiring: .mailbox)
+        if filter.requiresEcho {
+            let payload: ScopedMailboxPayload = try await load(request, requiring: .mailbox)
             let expected = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard payload.status == status, payload.query.utf8.elementsEqual(expected.utf8)
+            guard payload.status == filter.sentStatus, payload.category == filter.category.rawValue,
+                  payload.filter == (filter.sentStatus == nil ? filter.rawValue : "all"),
+                  payload.query.utf8.elementsEqual(expected.utf8)
             else { throw Failure.invalidResponse }
             page = payload.page
         } else {
@@ -312,6 +361,7 @@ public actor ReadOnlyClient {
             page.messages[index].clientID = clientID
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             page.messages[index].filteredStatus = filter.sentStatus
+            page.messages[index].inboxCategory = filter.category == .all ? nil : filter.category
             #endif
             #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
             page.messages[index].pageFolder = folder
@@ -334,6 +384,7 @@ public actor ReadOnlyClient {
         let starred: Bool?
         let archivedAt: String?
         let archiveFlagTarget: (read: Bool, starred: Bool)?
+        let category: String?
         fileprivate init(row: Summary, folder: Mailbox, action: TriageAction) {
             id = row.id
             self.folder = folder
@@ -341,6 +392,11 @@ public actor ReadOnlyClient {
             starred = row.starred
             archivedAt = row.archivedAt
             archiveFlagTarget = row.archiveFlagTarget(action)
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            category = row.inboxCategory?.rawValue
+            #else
+            category = nil
+            #endif
         }
     }
 
@@ -466,41 +522,55 @@ public actor ReadOnlyClient {
     }
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-    static func validStatusCursor(_ cursor: String) -> Bool {
+    static func validScopedCursor(_ cursor: String) -> Bool {
         cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil
     }
 
-    private struct SentStatusPayload: Decodable {
+    private struct ScopedMailboxPayload: Decodable {
         private enum Root: CodingKey { case page }
         private enum Keys: CodingKey {
             case deliveryStatus, query, filter, category, identityFilter, labelId, limit, nextCursor, messages
         }
-        private struct Row: Decodable {
+        private struct SentRow: Decodable {
             let deliveryStatus: SentMetadata.Status
             let body: String
         }
+        private struct InboxRow: Decodable {
+            let inboxCategory, body: String
+            let deliveryStatus: String?
+        }
         let page: Page
-        let status: SentMetadata.Status
-        let query: String
+        let status: SentMetadata.Status?
+        let query, category, filter: String
 
         init(from decoder: Decoder) throws {
             let root = try decoder.container(keyedBy: Root.self)
             let values = try root.nestedContainer(keyedBy: Keys.self, forKey: .page)
             page = try root.decode(Page.self, forKey: .page)
-            status = try values.decode(SentMetadata.Status.self, forKey: .deliveryStatus)
+            status = try values.decodeIfPresent(SentMetadata.Status.self, forKey: .deliveryStatus)
+            category = try values.decode(String.self, forKey: .category)
+            filter = try values.decode(String.self, forKey: .filter)
             query = try values.decode(String.self, forKey: .query)
             guard try values.decodeNil(forKey: .identityFilter),
                   try values.decodeIfPresent(String.self, forKey: .labelId) == nil,
-                  try values.decode(String.self, forKey: .filter) == "all",
-                  try values.decode(String.self, forKey: .category) == "all",
+                  values.contains(.deliveryStatus),
                   try values.decode(Int.self, forKey: .limit) == 40,
                   page.messages.count <= 40, values.contains(.nextCursor),
                   page.hasMore == (page.nextCursor != nil), !page.hasMore || !page.messages.isEmpty,
-                  page.nextCursor.map(ReadOnlyClient.validStatusCursor) ?? true
+                  page.nextCursor.map(ReadOnlyClient.validScopedCursor) ?? true
             else { throw Failure.invalidResponse }
-            let rows = try values.decode([Row].self, forKey: .messages)
-            guard rows.allSatisfy({ $0.deliveryStatus == status && $0.body.isEmpty })
-            else { throw Failure.invalidResponse }
+            if let status {
+                let rows = try values.decode([SentRow].self, forKey: .messages)
+                guard rows.allSatisfy({ $0.deliveryStatus == status && $0.body.isEmpty })
+                else { throw Failure.invalidResponse }
+            } else {
+                // The merged mailbox page clears both source bodies before returning rows.
+                let rows = try values.decode([InboxRow].self, forKey: .messages)
+                guard rows.allSatisfy({ $0.inboxCategory == category && $0.deliveryStatus == nil && $0.body.isEmpty }),
+                      page.messages.allSatisfy({ (filter != "starred" || $0.starred == true) &&
+                                                  (filter != "unread" || !$0.read) })
+                else { throw Failure.invalidResponse }
+            }
         }
     }
     #endif
