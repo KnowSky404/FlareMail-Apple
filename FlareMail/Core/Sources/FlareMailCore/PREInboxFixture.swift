@@ -445,6 +445,25 @@ extension SelfHostedInbox {
                     "limit":20,"messages":[\(message)],"hasMore":\(more),"nextCursor":\(more ? #""part_2""# : "null")}}}
                     """.utf8))
                 }
+                if url.path == "/api/workspace/blocked-senders", url.query == nil {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"senders":[{"email":"sample@updates.invalid","createdAt":"2026-01-04T00:00:00.000Z"}]}}
+                    """.utf8))
+                }
+                if url.path == "/api/workspace/quarantine" {
+                    let older: Bool
+                    switch url.query {
+                    case nil, "cursor=back_2&direction=previous": older = false
+                    case "cursor=more-1&direction=next": older = true
+                    default: return .init(status: 400, body: Data())
+                    }
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"items":[{"id":"\(older ? "a" : "z")","sender":"Desk <desk@example.invalid>",
+                    "subject":"\(older ? "Older notice" : "Recent notice")","timestamp":"2026-01-01T00:00:00.000Z",
+                    "quarantinedAt":"2026-01-03T00:00:00.000Z","body":"Hidden quarantine text"}],
+                    "previousCursor":\(older ? #""back_2""# : "null"),"nextCursor":\(older ? "null" : #""more-1""#)}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/attention" {
                     let acknowledged = await issue.acknowledged
                     let version = await issue.version

@@ -19,6 +19,7 @@ is not a physical-device/hosted acceptance test.
 |---|---|---|---|---|
 | Normal account/password; independently reviewed HTTPS origin | Same-origin ephemeral session, explicit reviewed origin, no redirects/Access bypass; verify session; retire after logout/401 | Sign-in/address change, expiry, stale result and logout tests | Stock local native TLS lifecycles, server revocation (zero active sessions) | Pending |
 | Gmail-like left mailbox drawer | iPhone/iPad temporary Inbox/Archive/Sent drawer, adaptive native reader, separate Drafts/Settings shortcuts; same-folder selection preserves scope | iPhone, iPad, mini crossover UI | Not applicable (view-only feature) | Pending |
+| Internal mail protection | Separate explicit rule and quarantine lists. Two-way pagination and refresh, no rule change, release or body read | Synthetic cursors, empty and invalid responses, cancellation, Settings return | Pending | Pending |
 | Internal delivery issue changes | Session edits, one versioned confirmation, destination check, no automatic replay or delivery retry | Synthetic receipt, race, conflict, cancellation and UI checks | Pending | Pending |
 | Internal delivery issues | Explicit owner-wide pending or history, type filter and pagination. Browsing does not change state | Synthetic issue pages, cancelled 401, preserved Inbox | Pending | Pending |
 | Internal active draft search | Only submitted structured fields and optional Starred, refresh and page within that scope. No edit or send | Query echoes, star changes, dismissal and reader return | Pending | Pending |
