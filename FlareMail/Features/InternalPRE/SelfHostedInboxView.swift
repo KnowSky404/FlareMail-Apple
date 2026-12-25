@@ -2490,10 +2490,61 @@ private struct ServerDraftBrowser: View {
     @State private var started = false
     @State private var request: Task<Void, Never>?
 
+    @State private var editingSearch = false
+    @State private var criteria = MailboxSearchForm()
+    @State private var starredOnly = false
+
+    private var searchForm: some View {
+        Form {
+            Toggle("Starred drafts only", isOn: $starredOnly)
+                .accessibilityIdentifier("draft-search-starred")
+            MailSearchCriteriaFields(form: $criteria)
+            if criteria.invalidDates {
+                Text("Choose a valid UTC day or an end date later than the start.")
+                    .foregroundStyle(FlareMailDesign.warning)
+            } else if !criteria.isEmpty && criteria.query == nil {
+                Text("Search must fit within 200 UTF-16 code units.")
+                    .foregroundStyle(FlareMailDesign.warning)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder private var searchControls: some View {
+        let applied = model.draftSearch
+        if applied.applied {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                Text("Applied search").font(.caption).foregroundStyle(FlareMailDesign.secondaryText)
+                if !applied.query.isEmpty {
+                    Text(verbatim: applied.query).accessibilityIdentifier("draft-applied-query")
+                }
+                if applied.starredOnly {
+                    Text("Starred drafts only").accessibilityIdentifier("draft-applied-star")
+                }
+            }
+        }
+        Button {
+            criteria = applied.criteria
+            starredOnly = applied.starredOnly
+            editingSearch = true
+        } label: {
+            Label("Search and filter", systemImage: "magnifyingglass")
+        }
+        .accessibilityIdentifier("draft-search")
+        if applied.applied {
+            Button("Clear search") {
+                request = Task { await model.resetServerDraftSearch() }
+            }
+            .accessibilityIdentifier("draft-search-clear")
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if let row = model.selectedServerDraft, let text = model.serverDraftText {
+                if editingSearch {
+                    searchForm
+                } else if let row = model.selectedServerDraft, let text = model.serverDraftText {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(verbatim: row.subject).font(.title2.bold())
@@ -2508,10 +2559,12 @@ private struct ServerDraftBrowser: View {
                     }
                 } else {
                     List {
+                        searchControls
                         if model.serverDraftFailure {
                             Text("Draft unavailable or changed. Refresh the list.")
                         } else if started && !model.serverDraftLoading && model.serverDrafts.isEmpty {
-                            Text("No active drafts.")
+                            if model.draftSearch.applied { Text("No matching drafts.") }
+                            else { Text("No active drafts.") }
                         }
                         ForEach(model.serverDrafts) { row in
                             Button {
@@ -2542,13 +2595,26 @@ private struct ServerDraftBrowser: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if model.selectedServerDraft != nil {
+                    if editingSearch {
+                        Button("Cancel") { editingSearch = false }
+                    } else if model.selectedServerDraft != nil {
                         Button("Back to drafts") { model.closeServerDraft() }
                     } else {
                         Button("Done") { dismiss() }
                     }
                 }
-                if model.selectedServerDraft == nil {
+                if editingSearch {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Search") {
+                            let form = criteria
+                            let starred = starredOnly
+                            editingSearch = false
+                            request = Task { await model.searchServerDrafts(form, starredOnly: starred) }
+                        }
+                        .disabled(ActiveDraft.Search(criteria, starredOnly: starredOnly) == nil)
+                        .accessibilityIdentifier("draft-search-apply")
+                    }
+                } else if model.selectedServerDraft == nil {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Refresh drafts") {
                             request = Task { await model.loadServerDrafts() }

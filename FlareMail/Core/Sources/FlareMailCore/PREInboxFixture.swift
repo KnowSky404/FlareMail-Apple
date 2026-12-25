@@ -431,6 +431,14 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 let draft = #"{"id":"draft-sample","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Library request"}"#
+                if url.path == "/api/workspace/mailbox",
+                   url.query == "folder=drafts&limit=20&q=subject:%22Library%22&filter=starred" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"page":{"folder":"drafts","query":"subject:\\"Library\\"","filter":"starred",
+                    "category":"all","identityFilter":null,"deliveryStatus":null,"limit":20,
+                    "messages":[\(draft.dropLast()),"starred":true}],"hasMore":false,"nextCursor":null}}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"page":{"folder":"drafts","query":"","filter":"all","category":"all",
@@ -439,7 +447,7 @@ extension SelfHostedInbox {
                 }
                 if url.path == "/api/workspace/drafts/draft-sample", url.query == "active=1" {
                     return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"message":\(draft.dropLast()),"body":"<b>Reserve the book</b>"},
+                    {"ok":true,"data":{"message":\(draft.dropLast()),"starred":true,"body":"<b>Reserve the book</b>"},
                     "html":"hidden HTML","bodyRevision":null,"attachmentRevision":0,"attachments":[]}}
                     """.utf8))
                 }

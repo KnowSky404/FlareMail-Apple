@@ -14,7 +14,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body, delivery counts, Owner-wide category. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters | Delivery status, category filters, global hits and source preservation |
-| P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
+| P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
@@ -441,3 +441,24 @@ Likewise, workspace/draft.ts:39–50 and db/drafts.ts:35–46 check the owner
 and timestamp but do not require deleted_at IS NULL on update. Require
 active-only write protection and preservation of attachment/body revisions,
 threading, sender and every recipient before editing an existing draft.
+
+## P1-D2 · Search and filter active server drafts · C2 / R2
+
+Pinned Web c655e89. workspace/mailbox-query.ts:190–206 parses the 200-unit
+query and filter. workspace/mailbox.ts:410–413 and 437–461 return a draft
+page with scope echoes. db/mailbox.ts:225–304 uses Owner, deletion state,
+star, FTS fields, labels, attachment presence and draft update date.
+
+- D1. Explicit Search submits a structured form and optional Starred filter.
+  Use the shared literal encoder and UTC date limits. No raw operators here.
+  In particular, is:trash can switch the server to deleted drafts. A phrase
+  containing it must stay inside its quoted field.
+- D2. Verify exact query bytes, filter, owner-wide scope, page bounds, cursor
+  and active draft shape. Starred requests require a true star on each row
+  and selected active detail. Never widen on error or transform non-Latin
+  text to work around the upstream cursor limit.
+- D3. Refresh, more and back retain the submitted criteria. Cancel changes
+  nothing. Explicit clear starts unfiltered from page one. Dismissal retires
+  outstanding work. A late 401 still retires the session.
+- D4. Use synthetic tests for scope mismatch, cursor chaining, stale pages
+  and interaction. No changes to editing, saving, sending or account scope.

@@ -676,6 +676,7 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var draftSearch = ActiveDraft.Search()
     public private(set) var serverDrafts: [ActiveDraft] = []
     public private(set) var selectedServerDraft: ActiveDraft?
     public private(set) var serverDraftText: String?
@@ -687,6 +688,11 @@ public final class SelfHostedInbox {
     private var draftReadStamp = UUID()
 
     public func clearServerDrafts() {
+        draftSearch = ActiveDraft.Search()
+        resetDraftPage()
+    }
+
+    private func resetDraftPage() {
         draftReadStamp = UUID()
         serverDraftLoading = false
         serverDraftFailure = false
@@ -701,9 +707,26 @@ public final class SelfHostedInbox {
         serverDraftText = nil
     }
 
+    public func searchServerDrafts(_ criteria: MailboxSearchForm, starredOnly: Bool) async {
+        guard let search = ActiveDraft.Search(criteria, starredOnly: starredOnly) else { return }
+        await applyDraftSearch(search)
+    }
+
+    public func resetServerDraftSearch() async {
+        await applyDraftSearch(ActiveDraft.Search())
+    }
+
+    private func applyDraftSearch(_ search: ActiveDraft.Search) async {
+        guard !Task.isCancelled, status == .ready, !retired, !serverDraftLoading,
+              selectedServerDraft == nil else { return }
+        draftSearch = search
+        await loadServerDrafts()
+    }
+
     public func loadServerDrafts(more: Bool = false) async {
-        guard status == .ready, !retired, !serverDraftLoading, !more || hasMoreDrafts else { return }
-        if !more { clearServerDrafts() }
+        guard !Task.isCancelled, status == .ready, !retired, !serverDraftLoading,
+              selectedServerDraft == nil, !more || hasMoreDrafts else { return }
+        if !more { resetDraftPage() }
         await readDraftSnapshot(nil)
     }
 
@@ -720,14 +743,15 @@ public final class SelfHostedInbox {
         draftReadStamp = stamp
         defer { if draftReadStamp == stamp { serverDraftLoading = false } }
         do {
-            let request = row.map { PREPasswordSession.DraftRead.active(id: $0.id) } ?? .list(cursor: draftCursor)
+            let request = row.map { PREPasswordSession.DraftRead.active(id: $0.id) }
+                ?? .list(cursor: draftCursor, search: draftSearch)
             let bytes = try await session.readServerDrafts(request)
             guard !retired, stamp == draftReadStamp, !Task.isCancelled else { return }
             if let row {
-                serverDraftText = try row.text(bytes)
+                serverDraftText = try row.text(bytes, requireStar: draftSearch.starredOnly)
                 selectedServerDraft = row
             } else {
-                let page = try ActiveDraft.page(bytes)
+                let page = try ActiveDraft.page(bytes, search: draftSearch)
                 let combined = serverDrafts + page.messages
                 guard Set(combined.map(\.id)).count == combined.count,
                       page.nextCursor.map({ !draftCursors.contains($0) }) ?? true

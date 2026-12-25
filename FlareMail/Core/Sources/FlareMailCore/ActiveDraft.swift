@@ -20,6 +20,34 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
             && MailSummaryTimestamp.parse(sentAt) != nil && subject.utf8.count <= 4096
     }
 
+    /// Only typed fields can reach the draft query. Raw operators can change
+    /// the Web repository's deletion predicate.
+    public struct Search: Sendable {
+        public let criteria: MailboxSearchForm
+        public let query: String
+        public let starredOnly: Bool
+        public var applied: Bool { starredOnly || !query.isEmpty }
+        var filter: String { starredOnly ? "starred" : "all" }
+
+        init() {
+            criteria = MailboxSearchForm()
+            query = ""
+            starredOnly = false
+        }
+
+        public init?(_ criteria: MailboxSearchForm, starredOnly: Bool) {
+            if criteria.isEmpty {
+                guard starredOnly else { return nil }
+                query = ""
+            } else {
+                guard let reviewed = criteria.query else { return nil }
+                query = reviewed
+            }
+            self.criteria = criteria
+            self.starredOnly = starredOnly
+        }
+    }
+
     private struct Envelope<T: Decodable>: Decodable { let ok: Bool; let data: T }
     private struct ListData: Decodable {
         let page: Page
@@ -28,8 +56,18 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
             let fields = try decoder.container(keyedBy: Keys.self)
             let scope = try fields.nestedContainer(keyedBy: Page.Scope.self, forKey: .page)
             guard try scope.decodeNil(forKey: .identityFilter), try scope.decodeNil(forKey: .deliveryStatus),
+                  try scope.decodeIfPresent(String.self, forKey: .labelId) == nil,
                   scope.contains(.nextCursor) else { throw PREPasswordSession.Failure.invalidResponse }
             page = try fields.decode(Page.self, forKey: .page)
+            if page.filter == "starred" {
+                var rows = try scope.nestedUnkeyedContainer(forKey: .messages)
+                while !rows.isAtEnd {
+                    let item = try rows.nestedContainer(keyedBy: Page.Scope.self)
+                    guard try item.decode(Bool.self, forKey: .starred) else {
+                        throw PREPasswordSession.Failure.invalidResponse
+                    }
+                }
+            }
         }
     }
     struct Page: Decodable {
@@ -38,13 +76,14 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
         let messages: [ActiveDraft]
         let nextCursor: String?
         let hasMore: Bool
-        enum Scope: CodingKey { case identityFilter, deliveryStatus, nextCursor }
+        enum Scope: CodingKey { case identityFilter, deliveryStatus, nextCursor, labelId, messages, starred }
     }
 
-    static func page(_ data: Data) throws -> Page {
+    static func page(_ data: Data, search: Search) throws -> Page {
         let result = try JSONDecoder().decode(Envelope<ListData>.self, from: data)
         let page = result.data.page
-        guard result.ok, page.folder == "drafts", page.query.isEmpty, page.filter == "all",
+        guard result.ok, page.folder == "drafts", page.query.utf8.elementsEqual(search.query.utf8),
+              page.filter == search.filter,
               page.category == "all", page.limit == 20, page.messages.count <= page.limit,
               page.messages.allSatisfy(\.valid), page.hasMore == (page.nextCursor != nil),
               !page.hasMore || !page.messages.isEmpty,
@@ -57,19 +96,22 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
         let message: ActiveDraft
         let text: String
         let senderID: String?
-        enum Keys: CodingKey { case message, body, senderAddressId }
+        let starred: Bool?
+        enum Keys: CodingKey { case message, body, senderAddressId, starred }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
             message = try fields.decode(ActiveDraft.self, forKey: .message)
             let detail = try fields.nestedContainer(keyedBy: Keys.self, forKey: .message)
             text = try detail.decode(String.self, forKey: .body)
+            starred = try detail.decodeIfPresent(Bool.self, forKey: .starred)
             senderID = try detail.decodeIfPresent(String.self, forKey: .senderAddressId)
         }
     }
 
-    func text(_ data: Data, expectedSenderID: String? = nil) throws -> String {
+    func text(_ data: Data, expectedSenderID: String? = nil, requireStar: Bool = false) throws -> String {
         let result = try JSONDecoder().decode(Envelope<Detail>.self, from: data)
-        guard result.ok, valid, result.data.message == self, result.data.text.utf8.count <= 256 * 1024
+        guard result.ok, valid, result.data.message == self, !requireStar || result.data.starred == true,
+              result.data.text.utf8.count <= 256 * 1024
         else { throw PREPasswordSession.Failure.invalidResponse }
         if let expectedSenderID {
             guard let actual = result.data.senderID, actual.utf8.elementsEqual(expectedSenderID.utf8)
