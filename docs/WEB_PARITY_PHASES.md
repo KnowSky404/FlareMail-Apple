@@ -16,7 +16,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates | Delivery status, category filters, global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Candidate adds active list and selected text | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary and attention filter | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
-| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, dwell/explicit read, star and archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
+| P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), archive/restore | P2-T adds an explicit Trash summary browser. Remaining gaps include full headers/authentication, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, blocked-senders, quarantine, notices and labels. Confirm target and verify receipt |
 | P3 writing | Limited plain-text compose and reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, To/Cc/Bcc, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state and send acceptance only | delivery timeline, attention/summary, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
@@ -289,3 +289,40 @@ workspace/mailbox-query.ts, workspace/mailbox.ts and db/mailbox.ts.
   on retirement. No widened fallback after a server error or new authority.
 - Q4. Exercise injected literals, UTC boundaries, filter-only queries,
   encoded pagination, rejected requests and the real synthetic inbox UI.
+
+### P1-Q upstream cursor dependency
+
+At Web c655e89, server/workspace/mailbox.ts passes the original query and
+filter to encodeMailboxCursor on paginated results (lines 442–450 and 517ff).
+server/workspace/mailbox-query.ts:103–104 calls btoa on the JSON string
+directly. Non-Latin-1 text such as Chinese can therefore throw when another
+page exists. This is a static finding, not a live reproduction. A compatible
+upstream cursor codec needs UTF-8 encoding and decoding with version handling.
+Keep native Chinese queries intact. Never transliterate, strip the filter,
+or retry as a wider search. Verify page query/filter echoes in follow-up.
+
+## P2-F v1 · Manual Archive flags · C2 / R2
+
+One author. Independent review required for write authority, confirmation,
+receipts and uncertainty. Web c655e89, routes/api/workspace/mailbox/mutate,
+server/workspace/mailbox.ts and workspace/shared.ts. Draft writes need
+expectedUpdatedAt, bodyRevision and attachmentRevision. Sending requires
+a frozen envelope and durable idempotency. Neither contract changes here.
+
+- F1. Internal feature only. Require session mailbox edits, a fresh Archive
+  page and explicit user choice of one inbound message with a valid archive
+  timestamp and both flags. Offer only the opposite read or star value.
+  Archive never participates in Inbox auto-read. Preserve Move to Inbox.
+- F2. Reuse the exact-origin selected mutation. POST one ID, section archive,
+  threadScope selected and explicit null identityFilter. No thread expansion,
+  send, delete or other silent mutation. One in flight, no automatic replay.
+- F3. Require exact scope, global metrics scope, one matching inbound summary,
+  same archivedAt and untouched sibling flag, requested new flag and no
+  movement. The server builds flags from pre-write rows and the requested
+  action. Confirm only after an authoritative same-query Archive refresh
+  also shows that exact state. A missing row, even if filtered off the
+  first page, cannot confirm the change. Never infer a badge from that page.
+- F4. Block further edits on an uncertain snapshot until a fresh read.
+  Handle expired sessions and discard stale completions. Exercise hostile
+  and delayed receipts, scope switches, cancellation and native interaction
+  against synthetic in-memory fixtures only.

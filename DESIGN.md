@@ -66,3 +66,12 @@ Gestures must have visible menu/button equivalents; no new destructive full-swip
 Distinct loading, ready, empty, no results, refresh, pagination, read error, partial failure, offline, forbidden, expired auth, pending mutation, accepted receipt and uncertain mutation. Keep only same-scope permitted transient content while refreshing; no newly persistent cache. Clear protected state on sign-out/instance changes as required by current implementation. Safe read retry; never replay ambiguous writes. Show accepted receipt versus uncertainty, not optimistic delivery. Preserve [Architecture](docs/ARCHITECTURE.md) and [AGENTS](AGENTS.md) security invariants. Synthetic examples only; no screenshots/logs of real mail, credentials, or private data.
 
 English/Simplified Chinese through String Catalogs; Dynamic Type incl. accessibility sizes, VoiceOver logical order/state/actions, iPad keyboard navigation/focus, rotation/multitasking/safe areas, legibility in both appearances, Reduce Motion/Transparency and Increase Contrast. Long labels/addresses reflow without hiding primary actions. Separate local package, simulator, real-device, profiling and owner visual acceptance; no shipped claim until evidence exists. See [iteration acceptance](docs/UI_UX_REDESIGN.md).
+
+## Selected archived message
+
+In the internal feature profile, use the existing Message actions button
+on the Archive row and in its reader. Show the server and subject before
+the user chooses the opposite read or star state, Move to Inbox, or Cancel.
+Keep the current folder, filter and query. Never auto-read archived mail.
+An uncertain change leaves Refresh mailbox as the only action until a
+fresh page arrives. Do not apply speculative flag or badge changes.
