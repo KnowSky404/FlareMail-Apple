@@ -726,6 +726,12 @@ struct SelfHostedInboxView: View {
                         Label("Delivery statistics", systemImage: "chart.bar")
                     }
                     .accessibilityIdentifier("delivery-statistics")
+                    NavigationLink {
+                        SavedRoutingView(model: model)
+                    } label: {
+                        Label("Routing status", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                    .accessibilityIdentifier("routing-status")
                 }
                 .disabled(editorPresentationBusy || model.status != .ready)
                 .listRowBackground(FlareMailDesign.surface)
@@ -2847,6 +2853,170 @@ private func categoryTitle(_ category: IdentityMail.Category) -> LocalizedString
     case .updates: "Updates"
     case .subscriptions: "Subscriptions"
     case .promotions: "Promotions"
+    }
+}
+
+private struct SavedRoutingView: View {
+    let model: SelfHostedInbox
+    @State private var addresses = false
+    @State private var domainFilter: RoutingStatus.DomainFilter = .all
+    @State private var addressFilter: RoutingStatus.AddressFilter = .current
+    @State private var search = ""
+    @State private var reload: Task<Void, Never>?
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Identity type", selection: $addresses) {
+                    Text("Domains").tag(false)
+                    Text("Addresses").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: addresses) { search = "" }
+                if addresses {
+                    Picker("Address status", selection: $addressFilter) {
+                        Text("Current addresses").tag(RoutingStatus.AddressFilter.current)
+                        Text("All addresses").tag(RoutingStatus.AddressFilter.all)
+                        Text("Active").tag(RoutingStatus.AddressFilter.active)
+                        Text("Disabled").tag(RoutingStatus.AddressFilter.disabled)
+                        Text("Deleted").tag(RoutingStatus.AddressFilter.deleted)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("address-state-filter")
+                } else {
+                    Picker("Domain status", selection: $domainFilter) {
+                        Text("All domains").tag(RoutingStatus.DomainFilter.all)
+                        Text("Enabled").tag(RoutingStatus.DomainFilter.enabled)
+                        Text("Disabled").tag(RoutingStatus.DomainFilter.disabled)
+                    }
+                    .pickerStyle(.menu)
+                }
+                HStack {
+                    TextField("Find a domain or email", text: $search)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                    if !search.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
+                }
+            } footer: {
+                Text("Saved settings only. Delivery and sending permission have not been checked.")
+            }
+            if model.routingLoading {
+                ProgressView()
+            } else if let saved = model.routingStatus {
+                Section {
+                    if addresses {
+                        let matches = saved.addresses(matching: search, state: addressFilter)
+                        if matches.isEmpty { Text("No matching addresses.") }
+                        ForEach(matches) { address in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(verbatim: address.email).font(.headline)
+                                statusRow("Address status", lifecycle(address.lifecycle))
+                                statusRow("Route", route(address.route))
+                                statusRow("Receiving switch", flag(address.receive))
+                                statusRow("Sending switch", flag(address.send))
+                            }
+                        }
+                    } else {
+                        let matches = saved.domains(matching: search, state: domainFilter)
+                        if matches.isEmpty { Text("No matching domains.") }
+                        ForEach(matches) { domain in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(verbatim: domain.name).font(.headline)
+                                statusRow("Domain status", flag(domain.enabled))
+                                statusRow("Unknown recipients", domain.policy == .collect ? "Collect" : "Reject")
+                                statusRow("Catch-all target", target(domain.target))
+                                statusRow("Resend verification", verification(domain.verification))
+                                statusRow("Resend sending", sending(domain.sending))
+                            }
+                        }
+                    }
+                } header: {
+                    VStack(alignment: .leading) {
+                        Text("Received on this device")
+                        Text(saved.receivedAt, format: .dateTime.year().month().day().hour().minute().second())
+                    }
+                }
+            } else {
+                Text("Saved routing status unavailable.")
+            }
+        }
+        .navigationTitle("Routing status")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Refresh saved status", systemImage: "arrow.clockwise") {
+                reload = Task { await model.loadRoutingStatus() }
+            }
+            .disabled(model.routingLoading || model.status != .ready)
+        }
+        .task { await model.loadRoutingStatus() }
+        .onDisappear {
+            reload?.cancel()
+            model.clearRoutingStatus()
+            search = ""
+        }
+    }
+
+    private func statusRow(_ name: LocalizedStringKey, _ value: LocalizedStringKey) -> some View {
+        LabeledContent(name) { Text(value) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(name))
+            .accessibilityValue(Text(value))
+    }
+
+    private func flag(_ value: RoutingStatus.Flag) -> LocalizedStringKey {
+        value == .on ? "Enabled" : "Disabled"
+    }
+
+    private func lifecycle(_ value: RoutingStatus.Lifecycle) -> LocalizedStringKey {
+        switch value {
+        case .active: "Active"
+        case .disabled: "Disabled"
+        case .deleted: "Deleted"
+        }
+    }
+
+    private func route(_ value: RoutingStatus.Route) -> LocalizedStringKey {
+        switch value {
+        case .active: "Active"
+        case .pending: "Pending"
+        case .provisioning: "Provisioning"
+        case .deleting: "Deleting"
+        case .imported: "Imported"
+        case .unknown: "Unknown"
+        case .error: "Error"
+        case .deleted: "Deleted"
+        }
+    }
+
+    private func target(_ value: RoutingStatus.Target) -> LocalizedStringKey {
+        switch value {
+        case .unknown: "Unknown"
+        case .worker: "This Worker"
+        case .external: "External"
+        case .drop: "Drop"
+        case .none: "None"
+        }
+    }
+
+    private func verification(_ value: RoutingStatus.Verification) -> LocalizedStringKey {
+        switch value {
+        case .unknown: "Unknown"
+        case .pending: "Pending"
+        case .verified: "Verified"
+        case .failed: "Failed"
+        }
+    }
+
+    private func sending(_ value: RoutingStatus.Sending) -> LocalizedStringKey {
+        switch value {
+        case .unknown: "Unknown"
+        case .enabled: "Enabled"
+        case .disabled: "Disabled"
+        }
     }
 }
 

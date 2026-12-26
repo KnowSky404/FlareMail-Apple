@@ -76,6 +76,22 @@ private actor FixtureService {
     #endif
     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
     private var statisticsReads = 0
+    private var directoryReads = 0
+
+    func savedDirectory() -> PREPasswordSession.Reply {
+        guard active else { return .init(status: 401, body: Data()) }
+        directoryReads += 1
+        return .init(status: 200, body: Data("""
+        {"ok":true,"data":{"domains":[{"id":"same","domain_name":"books.invalid","enabled":1,
+        "unknown_recipient_policy":"collect","catch_all_target":"external","resend_status":"verified",
+        "resend_sending_status":"\(directoryReads == 1 ? "disabled" : "enabled")","worker_name":"Hidden synthetic content"}],
+        "addresses":[{"id":"same","domain_id":"same","email":"desk@books.invalid",
+        "receive_enabled":1,"send_enabled":0,"lifecycle_status":"active","routing_state":"imported",
+        "signature":"Hidden synthetic content"},{"id":"former","domain_id":"same","email":"old@books.invalid",
+        "receive_enabled":0,"send_enabled":0,"lifecycle_status":"deleted","routing_state":"deleted"}]}}
+        """.utf8))
+    }
+
     private var catalog = [["id": "label-1", "name": "Travel"]]
 
     func labelCatalog(_ request: URLRequest) throws -> PREPasswordSession.Reply {
@@ -379,11 +395,7 @@ extension SelfHostedInbox {
                     """.utf8), htmlUTF8: true)
                 }
                 if url.path == "/api/workspace/mail-identities", url.query == nil {
-                    return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"domains":[{"id":"same","domain_name":"books.invalid"}],
-                    "addresses":[{"id":"same","domain_id":"same","email":"desk@books.invalid",
-                    "send_enabled":0,"signature":"Hidden synthetic content"}]}}
-                    """.utf8))
+                    return await fixture.savedDirectory()
                 }
                 if url.path == "/api/workspace/mailbox", let query = url.query, query.contains("identity=") {
                     if query == "folder=drafts&identity=address:same&limit=20" {

@@ -20,7 +20,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
-| P6 management | Local appearance and connection settings, P6-L confirmed label creation | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
+| P6 management | Local appearance and connection settings, P6-L confirmed label creation, P6-R saved routing status and local filters | profile, mail-identities address/domain management, check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
 
@@ -672,3 +672,38 @@ Two distinct requests starting at 99 can both pass and produce 101.
 Serialize locally and reject invalid catalogs. Other clients can still
 race. The backend needs an atomic cap at insert and a durable operation
 identifier for cross-session reconciliation. No Web changes in this batch.
+
+## P6-R · Saved routing status · C2 / R1
+
+One writer, serial local verification and separate source review.
+Web c655e89, docs/API.md:145–179, ADR 0014, hooks.server.ts, workspace-api.ts,
+routes/api/workspace/mail-identities/+server.ts:10–31, db/mail-identities.ts:144–218,
+client/mail-resource-list.ts and MailIdentityManager.svelte.
+
+- RS1. Internal Settings only. Opening the status screen and explicit reload
+  each request the saved Owner directory once via authenticated GET. Never
+  run discovery, provider checks, sync or writes. Keep counts separate.
+- RS2. Validate typed IDs, names, domain membership, strict flags and known
+  states. Retain only a volatile allowlist of routing fields. Ignore signatures,
+  display names, operation tokens, provider IDs and raw errors. Treat missing
+  or unsupported state as unavailable without blocking Mail by identity.
+- RS3. Search locally by domain name or email. Filter domains by enabled
+  state and addresses by lifecycle, excluding deleted by default. Show saved
+  policy, catch-all target, verification, provider sending, lifecycle, route
+  and configured switches. Never infer delivery readiness or From permission.
+- RS4. Clear on exit and logout. Suppress late success, retire late 401.
+  No changes to the selected mailbox, unread badge or session permissions.
+
+### Deferred writes
+
+The Web categories PATCH accepts onlyIfAutomatic. It can protect an existing
+manual override on this revision. The public handler does not pass the internal
+expectedInboundState condition or advertise conditional-write support. A zero-row
+write can still return a summary. Require version and prior override checks,
+a capability contract and a conflict response before exposing general recategorization.
+See routes/api/workspace/mailbox/categories/+server.ts and workspace/categories.ts:60–126.
+Likewise workspace/mailbox.ts:270–307 can derive ordinary batch summaries from
+preselected rows even when their state changes before the write. Require
+per-target versions, actual changed and skipped IDs, and durable operation IDs
+for ambiguous outcomes. Profile PUT replaces the profile without a matching
+revision. Keep account edits closed. P6-L cap, rename and replay gaps remain.
