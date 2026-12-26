@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Delivery statistics" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "投递统计" } } } },
+    "Queued or submitting" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "排队或提交中" } } } },
+    "Submitting without updates for 15+ min" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "提交中且至少 15 分钟无更新" } } } },
+    "Failed or suppressed" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "失败或已抑制" } } } },
+    "Received on this device" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "本机接收时间" } } } },
+    "Loading statistics…" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在加载统计数据…" } } } },
+    "Delivery statistics unavailable." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "投递统计暂不可用。" } } } },
+    "Sent across all identities" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部身份的已发邮件" } } } },
+    "Counts exclude deleted messages. Submissions with no update for at least 15 minutes are included in the queue. Delivery issues are counted separately." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "统计不含已删除的邮件。提交中且至少 15 分钟无更新的邮件已计入排队或提交中。投递异常单独统计。" } } } },
+    "Refresh statistics" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新统计数据" } } } },
     "Technical details" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "技术详情" } } } },
     "Reported authentication results" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件头报告的认证结果" } } } },
     "These results come from message headers and can be forged. FlareMail did not verify them." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这些结果来自邮件头，可能被伪造。FlareMail 未独立验证。" } } } },

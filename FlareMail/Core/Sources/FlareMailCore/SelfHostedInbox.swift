@@ -27,6 +27,17 @@ public final class SelfHostedInbox {
     private var generation = UUID()
     private var retired = false
     public private(set) var inboxUnreadCount: Int?
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    public private(set) var deliveryStatistics: DeliveryStatistics?
+    public private(set) var deliveryReceivedAt: Date?
+    public private(set) var refreshingDeliveryStatistics = false
+
+    public func refreshDeliveryStatistics() async {
+        guard !Task.isCancelled, metricsTask == nil else { return }
+        await refreshNavigationMetrics()
+    }
+    #endif
+
     private var metricsGeneration = UUID()
     @ObservationIgnored private var metricsTask: Task<MailboxNavigationMetrics, any Error>?
 
@@ -34,6 +45,11 @@ public final class SelfHostedInbox {
         metricsTask?.cancel()
         metricsTask = nil
         inboxUnreadCount = nil
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        deliveryStatistics = nil
+        deliveryReceivedAt = nil
+        refreshingDeliveryStatistics = false
+        #endif
         metricsGeneration = UUID()
         return metricsGeneration
     }
@@ -49,14 +65,24 @@ public final class SelfHostedInbox {
         let connection = generation
         let task = Task { [session] in try await session.ownerWideNavigationMetrics() }
         metricsTask = task
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        refreshingDeliveryStatistics = true
+        #endif
         let outcome = await task.result
         let authenticated = await session.authenticated
         guard !retired, generation == connection, self.reader === reader else { return }
         if !authenticated { await signOut(); return }
         guard metricsGeneration == stamp else { return }
         metricsTask = nil
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        refreshingDeliveryStatistics = false
+        #endif
         guard !task.isCancelled, case let .success(metrics) = outcome else { return }
         inboxUnreadCount = metrics.unreadCount
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        deliveryStatistics = metrics.delivery
+        if metrics.delivery != nil { deliveryReceivedAt = Date() }
+        #endif
     }
 
     private func settleMailboxMetrics(reader: OfflineReadPresentation, stamp: UUID) async {

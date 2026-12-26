@@ -719,6 +719,17 @@ struct SelfHostedInboxView: View {
                 sessionSection(model)
                 appearanceSection
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Section {
+                    NavigationLink {
+                        deliveryStatistics(model)
+                    } label: {
+                        Label("Delivery statistics", systemImage: "chart.bar")
+                    }
+                    .accessibilityIdentifier("delivery-statistics")
+                }
+                .disabled(editorPresentationBusy || model.status != .ready)
+                .listRowBackground(FlareMailDesign.surface)
+
                 Section("Mail protection") {
                     Button("Blocked senders", systemImage: "person.crop.circle.badge.minus") {
                         presentBrowser(.blocked)
@@ -775,6 +786,49 @@ struct SelfHostedInboxView: View {
             .navigationTitle("Settings")
         }
     }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private func deliveryStatistics(_ model: SelfHostedInbox) -> some View {
+        Form {
+            Section {
+                if let counts = model.deliveryStatistics, let received = model.deliveryReceivedAt {
+                    LabeledContent("Queued or submitting", value: counts.queuedCount.formatted())
+                    LabeledContent("Submitting without updates for 15+ min", value: counts.staleDeliveryCount.formatted())
+                    LabeledContent("Delayed", value: counts.delayedCount.formatted())
+                    LabeledContent("Failed or suppressed", value: counts.failedCount.formatted())
+                    LabeledContent("Bounced", value: counts.bouncedCount.formatted())
+                    LabeledContent("Complaint reported", value: counts.complainedCount.formatted())
+                    LabeledContent("Received on this device") {
+                        Text(received, format: .dateTime.year().month().day().hour().minute().second())
+                            .foregroundStyle(FlareMailDesign.secondaryText)
+                    }
+                } else if model.refreshingDeliveryStatistics {
+                    ProgressView("Loading statistics…")
+                } else {
+                    Text("Delivery statistics unavailable.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+            } header: {
+                Text("Sent across all identities")
+            } footer: {
+                Text("Counts exclude deleted messages. Submissions with no update for at least 15 minutes are included in the queue. Delivery issues are counted separately.")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+            Section {
+                Button("Refresh statistics", systemImage: "arrow.clockwise") {
+                    Task { await model.refreshDeliveryStatistics() }
+                }
+                .disabled(model.refreshingDeliveryStatistics || model.status != .ready ||
+                          model.fixtureTriageStatus == .pending || signingOut)
+            }
+            .listRowBackground(FlareMailDesign.surface)
+        }
+        .scrollContentBackground(.hidden)
+        .background(FlareMailDesign.canvas)
+        .navigationTitle("Delivery statistics")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+    #endif
 
     private func sessionPresentation(_ model: SelfHostedInbox) -> SessionStatusPresentation {
         .resolve(signingOut: signingOut, status: model.status, readerState: model.reader?.state)

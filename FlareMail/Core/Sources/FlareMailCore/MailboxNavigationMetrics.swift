@@ -1,5 +1,20 @@
 import Foundation
 
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+/// All active Sent messages across identities. Stale submissions are already included in queued.
+public struct DeliveryStatistics: Decodable, Equatable, Sendable {
+    private let sentCount: Int
+    public let queuedCount, delayedCount, failedCount, bouncedCount, complainedCount, staleDeliveryCount: Int
+
+    fileprivate var valid: Bool {
+        let groups = [queuedCount, delayedCount, failedCount, bouncedCount, complainedCount]
+        guard (groups + [sentCount, staleDeliveryCount]).allSatisfy({ (0...9_007_199_254_740_991).contains($0) })
+        else { return false }
+        return staleDeliveryCount <= queuedCount && groups.reduce(0, +) <= sentCount
+    }
+}
+#endif
+
 /// Typed, offline decoder for the pinned FlareMail Owner-wide navigation
 /// metrics contract. This does not grant transport access to the endpoint.
 /// Callers must independently bind a successful result to the active
@@ -8,6 +23,9 @@ struct MailboxNavigationMetrics: Equatable, Sendable {
     let inboxCount: Int
     let unreadCount: Int
     let draftsCount: Int
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    var delivery: DeliveryStatistics?
+    #endif
 
     enum Failure: Error, Equatable {
         case authenticationRequired
@@ -35,6 +53,20 @@ struct MailboxNavigationMetrics: Equatable, Sendable {
         let inboxCount: Int64
         let unreadCount: Int64
         let draftsCount: Int64
+
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        let delivery: DeliveryStatistics?
+        private enum Keys: CodingKey { case inboxCount, unreadCount, draftsCount }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: Keys.self)
+            inboxCount = try values.decode(Int64.self, forKey: .inboxCount)
+            unreadCount = try values.decode(Int64.self, forKey: .unreadCount)
+            draftsCount = try values.decode(Int64.self, forKey: .draftsCount)
+            // Optional diagnostics must never invalidate otherwise usable navigation counts.
+            let candidate = try? DeliveryStatistics(from: decoder)
+            delivery = candidate?.valid == true ? candidate : nil
+        }
+        #endif
     }
 
     private struct Scope: Decodable {
@@ -77,6 +109,10 @@ struct MailboxNavigationMetrics: Equatable, Sendable {
               let unread = Int(exactly: counts.unreadCount),
               let drafts = Int(exactly: counts.draftsCount)
         else { throw Failure.invalidResponse }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        return Self(inboxCount: inbox, unreadCount: unread, draftsCount: drafts, delivery: counts.delivery)
+        #else
         return Self(inboxCount: inbox, unreadCount: unread, draftsCount: drafts)
+        #endif
     }
 }
