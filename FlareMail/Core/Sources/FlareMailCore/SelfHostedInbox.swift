@@ -1109,9 +1109,20 @@ public final class SelfHostedInbox {
 
     public private(set) var draftSearch = ActiveDraft.Search()
     public private(set) var serverDrafts: [ActiveDraft] = []
-    public private(set) var selectedServerDraft: ActiveDraft?
-    public private(set) var serverDraftText: String?
-    public private(set) var serverDraftRecipients: DraftRecipients?
+    public enum DraftComparison: Sendable { case opened, unchanged, available, newer }
+    public private(set) var draftComparison: DraftComparison = .opened
+    private var draftOwner: String?
+    private var observedDraftReceipt = false
+    private var openedDraft: ActiveDraft.Snapshot?
+    private var newerDraft: ActiveDraft.Snapshot?
+    private var visibleDraft: ActiveDraft.Snapshot? { draftComparison == .newer ? newerDraft : openedDraft }
+    public var selectedServerDraft: ActiveDraft? { visibleDraft?.row }
+    public var serverDraftText: String? { visibleDraft?.text }
+    public var serverDraftRecipients: DraftRecipients? { visibleDraft?.recipients }
+    public var draftCheckToken: UUID? {
+        guard !draftSearch.applied, let openedDraft, openedDraft.version != nil else { return nil }
+        return openedDraft.token
+    }
     public private(set) var serverDraftLoading = false
     public private(set) var serverDraftFailure = false
     public var hasMoreDrafts: Bool { draftCursor != nil }
@@ -1135,9 +1146,22 @@ public final class SelfHostedInbox {
     }
 
     public func closeServerDraft() {
-        selectedServerDraft = nil
-        serverDraftText = nil
-        serverDraftRecipients = nil
+        draftReadStamp = UUID()
+        serverDraftLoading = false
+        openedDraft = nil
+        newerDraft = nil
+        draftComparison = .opened
+    }
+
+    public func switchDraftVersion(token: UUID) {
+        guard !retired, status == .ready, !serverDraftLoading, token == draftCheckToken, newerDraft != nil else { return }
+        draftComparison = draftComparison == .newer ? .available : .newer
+    }
+
+    public func checkDraftVersion(token: UUID) async {
+        guard status == .ready, !retired, !Task.isCancelled, !serverDraftLoading, token == draftCheckToken,
+              let openedDraft, newerDraft == nil, serverDrafts.contains(openedDraft.row) else { return }
+        await readDraftSnapshot(openedDraft.row, comparing: openedDraft)
     }
 
     public func searchServerDrafts(_ criteria: MailboxSearchForm, starredOnly: Bool) async {
@@ -1164,12 +1188,12 @@ public final class SelfHostedInbox {
     }
 
     public func openServerDraft(id: String) async {
-        guard status == .ready, !retired, !serverDraftLoading, selectedServerDraft == nil,
+        guard status == .ready, !retired, !Task.isCancelled, !serverDraftLoading, selectedServerDraft == nil,
               let row = serverDrafts.first(where: { $0.id == id }) else { return }
         await readDraftSnapshot(row)
     }
 
-    private func readDraftSnapshot(_ row: ActiveDraft?) async {
+    private func readDraftSnapshot(_ row: ActiveDraft?, comparing: ActiveDraft.Snapshot? = nil) async {
         serverDraftLoading = true
         serverDraftFailure = false
         let stamp = UUID()
@@ -1181,16 +1205,30 @@ public final class SelfHostedInbox {
             let bytes = try await session.readServerDrafts(request)
             guard !retired, stamp == draftReadStamp, !Task.isCancelled else { return }
             if let row {
-                let detail = try row.reviewedDetail(bytes, requireStar: draftSearch.starredOnly)
-                serverDraftText = detail.text
-                serverDraftRecipients = detail.recipients
-                selectedServerDraft = row
+                let detail = try row.snapshot(bytes, owner: draftOwner, requireStar: draftSearch.starredOnly,
+                                              comparing: comparing)
+                guard !observedDraftReceipt || detail.version != nil else { throw PREPasswordSession.Failure.invalidResponse }
+                if detail.version != nil { observedDraftReceipt = true }
+                if let comparing {
+                    guard draftCheckToken == comparing.token else { return }
+                    if detail.version == comparing.version {
+                        draftComparison = .unchanged
+                    } else {
+                        newerDraft = detail
+                        draftComparison = .available
+                    }
+                } else {
+                    openedDraft = detail
+                }
             } else {
-                let page = try ActiveDraft.page(bytes, search: draftSearch)
+                let (page, owner) = try ActiveDraft.page(bytes, search: draftSearch)
+                guard page.messages.isEmpty || (draftOwner == nil && serverDrafts.isEmpty) || draftOwner == owner
+                else { throw PREPasswordSession.Failure.invalidResponse }
                 let combined = serverDrafts + page.messages
                 guard Set(combined.map(\.id)).count == combined.count,
                       page.nextCursor.map({ !draftCursors.contains($0) }) ?? true
                 else { throw PREPasswordSession.Failure.invalidResponse }
+                if let owner { draftOwner = owner }
                 serverDrafts = combined
                 draftCursor = page.nextCursor
                 if let draftCursor { draftCursors.insert(draftCursor) }
@@ -1198,6 +1236,7 @@ public final class SelfHostedInbox {
         } catch {
             if !(await session.authenticated) { await signOut(); return }
             guard !retired, stamp == draftReadStamp, !Task.isCancelled else { return }
+            if comparing != nil { resetDraftPage() }
             serverDraftFailure = true
         }
     }
@@ -1376,6 +1415,8 @@ public final class SelfHostedInbox {
         labelCreation = .idle
         clearTrash()
         clearServerDrafts()
+        draftOwner = nil
+        observedDraftReceipt = false
         mailboxEditsEnabled = false
         labelRefreshRequired.removeAll()
         #endif

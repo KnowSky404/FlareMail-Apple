@@ -931,3 +931,34 @@ interpreting operators. Do not infer active state from an absent field.
 - SS3. Cover Unicode, continuation, wrong scope, missing fields, deletion,
   same-ID refresh, session expiry, late responses and repeated disclosure.
   Preserve P0-ST, timeline and file review outside search.
+
+### P0-DV v1 · Compare active draft snapshots · C2 / R2
+
+One writer, synthetic local checks and independent source review. [Web
+f39e0ee](https://github.com/KnowSky404/FlareMail/tree/f39e0ee931e585fe8895feedae6bcef0a8369a0b)
+is source-only. docs/API.md and drafts/[id]/+server.ts return the same
+v1 receipt on the active=1 alias and the new typed route. Keep active=1
+on every read. On 69ebed5 only that selector excludes deleted drafts.
+Never probe with a selector that an older deployment could ignore.
+
+- DV1. Match a typed list's section, Owner, draft kind, current row ID,
+  subject and time to the selected detail. Require v1 active receipt with
+  matching Owner, ID, folder and exact timestamp, explicit nullable opaque
+  body ID and nonnegative safe attachment revision echoed at both levels.
+  Missing receipts on legacy servers allow existing reads only. Never
+  downgrade a session that has observed a valid receipt.
+- DV2. In unfiltered Drafts only, explicitly check the same active draft.
+  Compare against the immutable opened version. Do not replace visible
+  text automatically. Switch between the two volatile readings locally,
+  resetting Bcc. Drop invalid, retired, changed-scope and late responses.
+  Clear on exit. No polling, HTML, attachment access or storage.
+- DV3. Exercise synthetic inline and object version shapes, changed content,
+  stale and missing evidence, 401/404/409, dismissal and legacy compatibility.
+  This updates the historical draft dependency above. P0-4 supplies CAS but
+  POST replaces the full draft. workspace/draft.ts reconstructs the sender,
+  clears Reply-To and replaces recipients, threading and body. The native
+  small-text editor cannot round-trip those fields. Keep it separate.
+  Future edits need a reviewed lossless input, explicit permission and
+  confirmation, an immutable submission, preserved newer local edits and
+  read-back reconciliation without replay on unknown outcomes. No durable
+  command history or exactly-once creation is available.

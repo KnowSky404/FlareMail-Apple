@@ -1,6 +1,12 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Draft version unchanged." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿版本未变。" } } } },
+    "Check for draft updates" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查草稿更新" } } } },
+    "Showing the draft you opened. A newer version is available." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前显示打开时的草稿，已有更新版本。" } } } },
+    "View newer version" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看更新版本" } } } },
+    "Showing the newer draft." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前显示更新后的草稿。" } } } },
+    "Return to opened version" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "返回打开时的版本" } } } },
     "Attachment details unavailable." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂时无法核对附件详情。" } } } },
     "Server metadata only. File contents have not been verified." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅显示服务端提供的信息，文件内容尚未验证。" } } } },
     "Size in bytes" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "字节数" } } } },

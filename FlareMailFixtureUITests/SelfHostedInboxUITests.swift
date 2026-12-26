@@ -83,9 +83,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false) -> XCUIApplication {
+    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if typedSent { app.launchArguments += ["--fixture-typed-sent"] }
+        if versionedDraft { app.launchArguments += ["--fixture-versioned-draft"] }
         if messageLabels { app.launchArguments += ["--fixture-message-labels", "--fixture-read-audit"] }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -825,6 +826,41 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(item.waitForNonExistence(timeout: 8))
         XCTAssertTrue(drawer.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Load more messages"].exists)
+    }
+
+    @MainActor func testActiveDraftChecksAndSwitchesWithoutSaving() throws {
+        let app = launchReadOnlyFixture(versionedDraft: true)
+        selectWorkspaceTab(app, "Drafts")
+        let browse = app.buttons["View server drafts"]
+        _ = try XCTUnwrap(revealFormElement(app, browse) ? browse : nil)
+        browse.tap()
+        let row = app.buttons["server-draft-row"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let original = app.staticTexts["Opened draft text"]
+        let changed = app.staticTexts["New draft text"]
+        let blind = app.staticTexts["blind@example.invalid"]
+        XCTAssertTrue(original.waitForExistence(timeout: 8))
+        XCTAssertFalse(changed.exists || blind.exists)
+        app.buttons["Check for draft updates"].tap()
+        let newer = app.buttons["View newer version"]
+        XCTAssertTrue(newer.waitForExistence(timeout: 8))
+        XCTAssertTrue(original.exists)
+        XCTAssertFalse(changed.exists)
+        app.buttons["Show Bcc"].tap()
+        XCTAssertTrue(blind.waitForExistence(timeout: 5))
+        newer.tap()
+        XCTAssertTrue(changed.waitForExistence(timeout: 5))
+        XCTAssertFalse(original.exists || blind.exists)
+        XCTAssertTrue(app.staticTexts["New request"].exists)
+        app.buttons["Show Bcc"].tap()
+        XCTAssertTrue(blind.waitForExistence(timeout: 5))
+        app.buttons["Return to opened version"].tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        XCTAssertFalse(changed.exists || blind.exists || app.buttons["Save"].exists || app.buttons["Send"].exists)
+        app.buttons["Back to drafts"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(original.exists || changed.exists || blind.exists)
     }
 
     @MainActor func testDraftRecipientsConcealBlindCopiesOnEachVisit() throws {
