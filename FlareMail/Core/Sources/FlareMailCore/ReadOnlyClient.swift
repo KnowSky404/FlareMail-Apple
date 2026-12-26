@@ -100,6 +100,7 @@ public actor ReadOnlyClient {
         fileprivate(set) var filteredStatus: SentMetadata.Status?
         fileprivate var inboxCategory: IdentityMail.Category?
         fileprivate(set) var conversation: ConversationHint?
+        fileprivate(set) var sentTextTarget: SentTextTarget?
 
         public var canShowSentMetadata: Bool {
             pageFolder == .sent && SentMetadata.eligible(self)
@@ -174,6 +175,16 @@ public actor ReadOnlyClient {
         public let hasMore: Bool
 
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        fileprivate var typedSent: TypedSentPage?
+
+        func acceptsContinuation(_ next: Self) -> Bool {
+            guard folder == .sent else { return true }
+            guard let typedSent else { return next.typedSent == nil }
+            guard let incoming = next.typedSent, incoming.owner == nil || incoming.owner == typedSent.owner
+            else { return false }
+            return Set(messages.map(\.id)).isDisjoint(with: next.messages.map(\.id))
+        }
+
         mutating func applyConfirmedRead(_ id: String) {
             guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
             messages[index].read = true
@@ -183,8 +194,13 @@ public actor ReadOnlyClient {
         func appending(_ next: Self) -> Self {
             var seen = Set(messages.map(\.id))
             let fresh = next.messages.filter { seen.insert($0.id).inserted }
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            return Self(folder: folder, messages: messages + fresh,
+                        nextCursor: next.nextCursor, hasMore: next.hasMore, typedSent: typedSent)
+            #else
             return Self(folder: folder, messages: messages + fresh,
                         nextCursor: next.nextCursor, hasMore: next.hasMore)
+            #endif
         }
     }
 
@@ -273,6 +289,10 @@ public actor ReadOnlyClient {
     /// responses for the original URL, without following authentication redirects.
     public typealias AuthorizedGET = @Sendable (URL) async throws -> Response
     private let clientID = UUID()
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private var sentOwner: String?
+    private var receivedTypedSent = false
+    #endif
     private let origin: URLComponents
     private let ownerID: String
     private var session: Session
@@ -308,6 +328,10 @@ public actor ReadOnlyClient {
 
     /// A new authorization requires a new client, even for the same Owner.
     public func invalidate() {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        sentOwner = nil
+        receivedTypedSent = false
+        #endif
         session = .signedOut
     }
 
@@ -376,12 +400,30 @@ public actor ReadOnlyClient {
                   (folder != .sent || $0.source == .workspace) }) else {
             throw Failure.invalidResponse
         }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        if let proof = page.typedSent {
+            let expected = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard proof.status == filter.sentStatus,
+                  proof.filter == (filter.sentStatus == nil ? filter.rawValue : "all"),
+                  proof.query.utf8.elementsEqual(expected.utf8),
+                  sentOwner == nil || proof.owner == nil || sentOwner == proof.owner
+            else { throw Failure.invalidResponse }
+            receivedTypedSent = true
+            if let owner = proof.owner { sentOwner = owner }
+        } else if folder == .sent && receivedTypedSent {
+            throw Failure.invalidResponse
+        }
+        #endif
         for index in page.messages.indices {
             page.messages[index].clientID = clientID
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             if let hint = page.messages[index].conversation,
                query?.isEmpty == false || hint.filter != filter.rawValue || hint.category != filter.category.rawValue {
                 page.messages[index].conversation = nil
+            }
+            if let proof = page.typedSent, let owner = proof.owner, proof.query.isEmpty,
+               SentMetadata.eligible(page.messages[index]) {
+                page.messages[index].sentTextTarget = SentTextTarget(owner: owner, id: page.messages[index].id)
             }
             page.messages[index].filteredStatus = filter.sentStatus
             page.messages[index].inboxCategory = filter.category == .all ? nil : filter.category
@@ -662,8 +704,12 @@ extension ReadOnlyClient.Page {
         }
         let fields = try Fields(from: decoder)
         self.init(folder: fields.folder, messages: fields.messages, nextCursor: fields.nextCursor, hasMore: fields.hasMore)
+        if folder == .sent {
+            typedSent = try TypedSentPage(decoder: decoder, page: self)
+            return
+        }
         // Legacy or malformed optional threading fields must never block the flat reader.
-        guard folder != .sent, messages.count <= 40, let hints = try? ConversationPage(from: decoder),
+        guard messages.count <= 40, let hints = try? ConversationPage(from: decoder),
               hints.messages.count == messages.count else { return }
         for index in messages.indices {
             messages[index].conversation = ConversationHint(hints, index: index, row: messages[index], folder: folder)

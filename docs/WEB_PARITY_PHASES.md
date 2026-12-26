@@ -12,10 +12,10 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent text outside the main list. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-L message labels and reader navigation, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts, P1-D3 explicit recipient review | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
-| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
+| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent), P0-ST explicit plain text on typed unsearched pages | Legacy generic body lookup can resolve a draft. Keep it disabled. Search, identity and collection Sent text and typed delivery timeline remain separate |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
@@ -59,7 +59,7 @@ Bounds are 512 KiB per response after transport, 256 KiB of plain text,
 |---|---|---|
 | Mail | mailbox, metrics, categories, mutate, messages, messages/:id, detail, flags | Per-identity counts, category controls, full detail and message state operations |
 | Writing | drafts, drafts/:id, drafts/:id/attachments/:attachmentId, /api/send | Versioned editor re-entry, rich mail, recipient sets, files, authoritative send reconciliation |
-| Reading | messages/:id/body, html, raw, attachments/:attachmentId, unsubscribe-frame | Typed Sent body, raw export, restricted rendering, file and unsubscribe consent |
+| Reading | messages/:id/body, html, raw, attachments/:attachmentId, unsubscribe-frame | Broader typed Sent coverage, raw export, restricted rendering, file and unsubscribe consent |
 | Organisation | labels, labels/:id, labels/:id/messages, blocked-senders, quarantine and trash collections/items | Filter, assign, manage, release, restore and confirm destructive operations separately |
 | Delivery | attention, attention/summary, messages/:id/delivery and retry | Timeline, bounce and complaint visibility, safe explicit retry |
 | Owner | session, profile, mail-identities including address delete-preview, domains, check, refresh and sync | Account controls, routing and sender lifecycle with preview before deletion |
@@ -831,3 +831,26 @@ from subject or use these untrusted headers for authorization or actions.
 Keep search, Sent, unverifiable rows and legacy pages flat. Recompute on
 pagination and confirmed read changes. New loads start flat. Counts cover
 only visible loaded rows. No thread fetch, bulk actions or new body access.
+
+### P0-ST v1 · Sent text · C2 / R2
+
+One Apple writer, synthetic local checks and separate exact-head review.
+Web [a778fb2](https://github.com/KnowSky404/FlareMail/tree/a778fb25d5ba3ceefcb3df498acbb09b6e025c7b)
+is a source contract only. It supersedes the c655e89 cursor and generic
+body limitations only for servers implementing the new contracts. No
+deployment or production capability is inferred.
+
+- ST1. Internal profile only. Require the Sent section, full parameter echo,
+  typed workspace message rows and a consistent Owner from the authenticated
+  list. Bind the opaque continuation to that scope, including exact UTF-8
+  search, and reject mixed versions. No cursor decoding or silent refresh.
+  Old pages retain metadata. Do not treat local session UUIDs as Web IDs.
+- ST2. Offer an explicit plain-text read only after matching metadata for a
+  current unsearched row. Use only GET messages/:id/body with entityKind=message
+  and folder=sent. The server enforces active ownership at read time. Verify
+  Owner, ID, kind, folder, text state and size. No fallback to preview, draft,
+  untyped route, HTML or attachment. No new authority to write or send.
+- ST3. Dismissal, inactivity, folder or selection changes and expiry must
+  prevent stale display. No automatic retry. Preserve Bcc concealment. Test
+  legacy, Unicode, wrong scope, mismatches, empty, late and unauthorized reads.
+  This does not prove a stable snapshot across list, metadata and body reads.

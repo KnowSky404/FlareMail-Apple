@@ -10,6 +10,8 @@ public struct SentMetadata: Sendable {
     public let to, cc, bcc: [String]
     public let status: Status?
     public let attempts: Int
+    let textTarget: SentTextTarget?
+    public var canReadPlainText: Bool { textTarget != nil }
 
     private struct Envelope: Decodable {
         struct Payload: Decodable { let message: Message }
@@ -69,6 +71,7 @@ public struct SentMetadata: Sendable {
         bcc = blind
         status = item.deliveryStatus
         attempts = item.deliveryAttempts
+        textTarget = row.sentTextTarget
     }
 }
 #endif

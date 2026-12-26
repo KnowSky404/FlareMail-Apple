@@ -471,6 +471,26 @@ extension SelfHostedInbox {
                     "limit":20,"messages":[],"hasMore":false,"nextCursor":null}}}
                     """.utf8))
                 }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-typed-sent") {
+                    if url.path == "/api/workspace/mailbox", url.query == "folder=sent&status=submitted" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"page":{"folder":"sent","section":"sent","category":"all",
+                        "filter":"all","deliveryStatus":"submitted","identityFilter":null,"labelId":null,
+                        "limit":40,"query":"","nextCursor":null,"hasMore":false,"messages":[
+                        {"id":"demo-sent","source":"workspace","folder":"sent","entityKind":"message","ownerUserId":"fixture",
+                        "fromName":"Demo","fromEmail":"reader@demo.example","toEmail":"desk@juniper.example",
+                        "read":true,"subject":"Thanks for holding the book","sentAt":"2026-01-01T10:00:00Z",
+                        "body":"","preview":"Only the preview","deliveryStatus":"submitted"}]}}}
+                        """.utf8))
+                    }
+                    if url.path == "/api/workspace/messages/demo-sent/body",
+                       url.query == "entityKind=message&folder=sent" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"id":"demo-sent","folder":"sent","ownerUserId":"fixture","entityKind":"message",
+                        "body":"Typed <b>literal</b> + 旅行","bodyState":"text","attachments":[]}}
+                        """.utf8))
+                    }
+                }
                 if url.path == "/api/workspace/messages/demo-sent", url.query == nil {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"message":{"id":"demo-sent","source":"workspace","folder":"sent","body":"",
