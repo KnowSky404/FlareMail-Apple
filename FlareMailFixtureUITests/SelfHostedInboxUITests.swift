@@ -738,6 +738,50 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
     }
 
+    @MainActor func testReadOnlyCatalogCannotCreateLabels() {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-labels"].tap()
+        XCTAssertTrue(app.buttons["Travel"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["New label"].exists || app.textFields["Label name"].exists)
+    }
+
+    @MainActor func testCreateLabelRequiresReviewAndSurvivesRefresh() throws {
+        let app = try launchEditableFixture()
+        selectWorkspaceTab(app, "Mail")
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-labels"].tap()
+        let start = app.buttons["New label"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        start.tap()
+        let field = app.textFields["Label name"]
+        field.tap()
+        field.typeText("  Project   Notes ")
+        let review = app.buttons["Review new label"]
+        review.tap()
+        let alert = app.alerts["Create this label?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["https://draft-expiry.synthetic.example\nProject Notes"].exists)
+        alert.buttons["Cancel"].tap()
+        let created = app.buttons["Project Notes"]
+        XCTAssertFalse(created.exists)
+        review.tap()
+        alert.buttons["Create label"].tap()
+        XCTAssertTrue(app.staticTexts["Label created."].waitForExistence(timeout: 8))
+        XCTAssertTrue(created.exists && app.buttons["Travel"].exists)
+        app.buttons["Refresh collection"].tap()
+        XCTAssertTrue(app.staticTexts["Label created."].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(created.waitForExistence(timeout: 8))
+        created.tap()
+        XCTAssertTrue(app.staticTexts["Project Notes"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Back to labels"].exists)
+        XCTAssertFalse(app.buttons["New label"].exists || app.buttons["Rename"].exists)
+    }
+
     @MainActor func testExplicitLabelCatalogAndReturn() throws {
         let app = try launchEditableFixture()
         selectWorkspaceTab(app, "Mail")

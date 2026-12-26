@@ -1,6 +1,15 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Create this label?" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建这个标签？" } } } },
+    "Create label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "创建标签" } } } },
+    "Creating label…" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在创建标签…" } } } },
+    "Creation could not be verified. Refresh labels. This name is blocked for this session." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认创建结果。请刷新标签。本次会话中不能再用这个名称创建标签。" } } } },
+    "Label not created. Refresh labels before trying again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未创建标签。请先刷新标签再试。" } } } },
+    "Label created." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已创建标签。" } } } },
+    "Use an available name up to 48 characters and 96 UTF-8 bytes, without control characters." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请使用可用的名称，不超过 48 个字符和 96 个 UTF-8 字节，且不含控制字符。" } } } },
+    "Review new label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核对新标签" } } } },
+    "New label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "新建标签" } } } },
     "Delivery statistics" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "投递统计" } } } },
     "Queued or submitting" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "排队或提交中" } } } },
     "Submitting without updates for 15+ min" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "提交中且至少 15 分钟无更新" } } } },

@@ -20,7 +20,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
-| P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
+| P6 management | Local appearance and connection settings, P6-L confirmed label creation | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
 
@@ -638,3 +638,37 @@ groups differ from the exact Sent picker and pending delivery issues.
 - D4. Retire the snapshot on invalidation, 401 or logout. Drop late results
   and coalesce double refresh. Exercise synthetic Web SQL, decoder and
   session tests plus a Settings round trip and an existing mailbox flow.
+
+## P6-L · Create an Owner label · C2 / R2
+
+Single writer, serial local verification and separate authorization review.
+Pinned Web c655e89, routes/api/workspace/labels/+server.ts, hooks.server.ts,
+server/workspace-api.ts and server/db/labels.ts:6–63. Migration 0027
+makes the normalized key unique per Owner. Creation has no replay key.
+
+- LC1. Require a ready internal session, enabled edits and a validated
+  label catalog. Review the normalized name and origin. Cancel, retiring
+  the session or leaving the catalog invalidates the one-use review.
+- LC2. Validate NFC, spaces, 48 Unicode scalars, 96 UTF-8 bytes, control
+  and format characters, local duplicates and the 100-label ceiling.
+  Re-read the exact catalog after confirmation, before one same-origin
+  POST with just name. Never send a label ID, message ID or other action.
+- LC3. Require 201, a new UUID and the exact name, then verify the full
+  expected catalog by GET. A typed invalid-name or cap rejection needs
+  a fresh catalog. Treat MAIL_LABEL_EXISTS as uncertain because the
+  server can also return it on a missing post-insert read.
+  A missing or inconsistent receipt, lost response or post-write conflict
+  is uncertain. Never retry automatically. Block the same normalized name
+  for this session after uncertainty, including across sheet dismissal.
+  A fresh catalog shows current state and cannot prove a past request.
+- LC4. Verify auth, replay, concurrent catalog changes, malformed responses,
+  401, uncertainty, cancellation and a synthetic UI cancel/confirm round trip.
+
+Offline SQLite tests of the pinned functions reproduced stale rename
+overwriting a newer name. PATCH accepts no expected revision. Keep rename
+closed until an atomic Owner/ID/version predicate and conflict response
+exist. Do not expose DELETE. The 100-label count precedes insertion.
+Two distinct requests starting at 99 can both pass and produce 101.
+Serialize locally and reject invalid catalogs. Other clients can still
+race. The backend needs an atomic cap at insert and a durable operation
+identifier for cross-session reconciliation. No Web changes in this batch.

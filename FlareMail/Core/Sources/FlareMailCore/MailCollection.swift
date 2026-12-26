@@ -90,6 +90,7 @@ public struct MailCollection: Sendable {
     var cursor: String?
     var cursors: Set<String> = []
     var stamp = UUID()
+    var catalogReceived = false
 
     private struct Envelope<T: Decodable>: Decodable { let ok: Bool; let data: T }
     private struct Catalog: Decodable { let labels: [Label] }
@@ -175,6 +176,7 @@ public struct MailCollection: Sendable {
             guard result.ok, values.count <= 100, values.allSatisfy(\.valid),
                   Set(values.map(\.id)).count == values.count else { throw PREPasswordSession.Failure.invalidResponse }
             labels = values
+            catalogReceived = true
             return
         }
         let result = try JSONDecoder().decode(Envelope<Payload>.self, from: data)
@@ -201,6 +203,18 @@ public struct MailCollection: Sendable {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension MailCollection.Label {
+    static func proposedName(_ raw: String) -> String? {
+        guard raw.utf8.count <= 2048,
+              !raw.unicodeScalars.contains(where: {
+                  [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+              }) else { return nil }
+        let normalized = raw.precomposedStringWithCanonicalMapping
+            .components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
+        guard !normalized.isEmpty, normalized.unicodeScalars.count <= 48, normalized.utf8.count <= 96
+        else { return nil }
+        return normalized
+    }
+
     static func validSet(_ labels: [Self]) -> Bool {
         labels.count <= 100 &&
         labels.allSatisfy { label in

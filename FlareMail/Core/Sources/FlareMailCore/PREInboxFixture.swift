@@ -76,6 +76,25 @@ private actor FixtureService {
     #endif
     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
     private var statisticsReads = 0
+    private var catalog = [["id": "label-1", "name": "Travel"]]
+
+    func labelCatalog(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        guard active else { return .init(status: 401, body: Data()) }
+        if request.httpMethod == "GET" {
+            let body = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["labels": catalog]])
+            return .init(status: 200, body: body)
+        }
+        guard request.httpMethod == "POST", catalog.count == 1,
+              request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
+              let data = request.httpBody,
+              try JSONDecoder().decode([String: String].self, from: data) == ["name": "Project Notes"]
+        else { return .init(status: 403, body: Data()) }
+        let label = ["id": "0dc3dd4e-42e0-4dce-89ad-58a0c371739f", "name": "Project Notes"]
+        catalog.insert(label, at: 0)
+        let body = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["label": label]])
+        return .init(status: 201, body: body)
+    }
+
     private var archiveLabels: [[String: String]] = []
 
     func editArchiveLabel(_ request: URLRequest) throws -> PREPasswordSession.Reply {
@@ -328,7 +347,18 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if url.path == "/api/workspace/labels", url.query == nil {
+                return try await fixture.labelCatalog(request)
+            }
             if request.httpMethod == "GET" {
+                if url.path == "/api/workspace/mailbox",
+                   url.query == "folder=label&limit=20&label=0dc3dd4e-42e0-4dce-89ad-58a0c371739f" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"page":{"folder":"label","query":"","filter":"all",
+                    "labelId":"0dc3dd4e-42e0-4dce-89ad-58a0c371739f","identityFilter":null,"deliveryStatus":null,
+                    "limit":20,"messages":[],"hasMore":false,"nextCursor":null}}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/messages/demo-sent", url.query == nil {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"message":{"id":"demo-sent","source":"workspace","folder":"sent","body":"",
@@ -409,11 +439,6 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 let label = #"{"id":"label-1","name":"Travel"}"#
-                if url.path == "/api/workspace/labels", url.query == nil {
-                    return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"labels":[\(label)]}}
-                    """.utf8))
-                }
                 if url.path == "/api/workspace/mailbox", let query = url.query,
                    ["folder=starred&limit=20", "folder=starred&limit=20&cursor=part_2",
                     "folder=label&limit=20&label=label-1",

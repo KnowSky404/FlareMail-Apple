@@ -430,6 +430,7 @@ public final class SelfHostedInbox {
         guard !outboundOperationPending else { return }
         outboundReviewToken = nil
         #endif
+        cancelNewLabel()
         mailboxEditsEnabled = enabled
         fixtureTriageScope = UUID()
         fixtureTriageStatus = .idle
@@ -565,7 +566,99 @@ public final class SelfHostedInbox {
 
     public private(set) var collection = MailCollection()
 
-    public func clearCollection() { collection = MailCollection() }
+    public enum LabelCreation: Equatable { case idle, pending, confirmed, rejected, uncertain }
+    public struct NewLabelReview: Identifiable, Sendable {
+        public let id = UUID()
+        public let name: String
+        fileprivate let catalog, grant: UUID
+    }
+
+    public private(set) var labelCreation: LabelCreation = .idle
+    private var labelReviewID: UUID?
+    private var uncertainLabelKeys = Set<String>()
+
+    public var canCreateLabel: Bool {
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        guard !outboundOperationPending else { return false }
+        #endif
+        return !retired && status == .ready && mailboxEditsEnabled && fixtureTriageStatus != .pending &&
+        (labelCreation == .idle || labelCreation == .confirmed) &&
+        collection.section == .labels && collection.selected == nil && collection.catalogReceived &&
+        !collection.failed && !collection.loading && collection.labels.count < 100 &&
+        MailCollection.Label.validSet(collection.labels)
+    }
+
+    public func cancelNewLabel() { labelReviewID = nil }
+
+    public func reviewNewLabel(_ raw: String) -> NewLabelReview? {
+        cancelNewLabel()
+        guard canCreateLabel, let name = MailCollection.Label.proposedName(raw),
+              !uncertainLabelKeys.contains(name.lowercased()),
+              !collection.labels.contains(where: { $0.name.lowercased() == name.lowercased() })
+        else { return nil }
+        let review = NewLabelReview(name: name, catalog: collection.stamp, grant: fixtureTriageScope)
+        labelReviewID = review.id
+        return review
+    }
+
+    private func verifiedLabelCatalog() async throws -> MailCollection {
+        let data = try await session.readCollection(.labels, label: nil, cursor: nil)
+        var snapshot = MailCollection()
+        snapshot.section = .labels
+        try snapshot.receive(data)
+        guard MailCollection.Label.validSet(snapshot.labels) else { throw PREPasswordSession.Failure.invalidResponse }
+        return snapshot
+    }
+
+    public func createLabel(_ review: NewLabelReview) async {
+        guard labelReviewID == review.id else { return }
+        cancelNewLabel()
+        guard canCreateLabel, !Task.isCancelled, review.catalog == collection.stamp,
+              review.grant == fixtureTriageScope else { return }
+        let original = collection.labels
+        let previousStatus = fixtureTriageStatus
+        labelCreation = .pending
+        fixtureTriageStatus = .pending
+        var attempted = false
+        defer {
+            if !retired {
+                fixtureTriageStatus = fixtureTriageScope == review.grant ? previousStatus : .idle
+                if labelCreation == .pending {
+                    if attempted { uncertainLabelKeys.insert(review.name.lowercased()) }
+                    labelCreation = attempted ? .uncertain : .rejected
+                }
+            }
+        }
+        func current() -> Bool {
+            !retired && !Task.isCancelled && status == .ready && mailboxEditsEnabled &&
+            review.catalog == collection.stamp && review.grant == fixtureTriageScope &&
+            collection.section == .labels && collection.selected == nil && labelCreation == .pending
+        }
+        do {
+            let fresh = try await verifiedLabelCatalog()
+            guard current(), MailCollection.Label.matches(fresh.labels, expected: original) else { return }
+            attempted = true
+            guard let created = try await session.createOwnerLabel(review, origin: origin.url) else {
+                if !retired { labelCreation = .rejected }
+                return
+            }
+            guard current(), !original.contains(where: { $0.id == created.id }) else { return }
+            let updated = try await verifiedLabelCatalog()
+            guard current(), MailCollection.Label.matches(updated.labels, expected: original + [created]),
+                  updated.labels.contains(where: { $0.id == created.id && $0.name.utf8.elementsEqual(review.name.utf8) })
+            else { return }
+            collection = updated
+            labelCreation = .confirmed
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+        }
+    }
+
+    public func clearCollection() {
+        cancelNewLabel()
+        collection = MailCollection()
+        if labelCreation == .confirmed { labelCreation = .idle }
+    }
 
     public func closeCollectionText() { collection.reading = nil }
 
@@ -588,7 +681,7 @@ public final class SelfHostedInbox {
     }
 
     public func browseCollection(_ section: MailCollection.Section) async {
-        guard !retired, status == .ready, !Task.isCancelled else { return }
+        guard labelCreation != .pending, !retired, status == .ready, !Task.isCancelled else { return }
         clearCollection()
         collection.section = section
         await fetchCollection()
@@ -598,6 +691,8 @@ public final class SelfHostedInbox {
         guard !retired, status == .ready, !Task.isCancelled, collection.section == .labels,
               !collection.loading, collection.selected == nil,
               let label = collection.labels.first(where: { $0.id == id }) else { return }
+        guard labelCreation != .pending else { return }
+        cancelNewLabel()
         collection.selected = label
         await fetchCollection()
     }
@@ -605,7 +700,9 @@ public final class SelfHostedInbox {
     public func backToLabels() {
         guard collection.section == .labels else { return }
         let catalog = collection.labels
+        let received = collection.catalogReceived
         clearCollection()
+        collection.catalogReceived = received
         collection.section = .labels
         collection.labels = catalog
     }
@@ -653,6 +750,7 @@ public final class SelfHostedInbox {
                                                         query: collection.query, filter: collection.filter)
             guard !retired, stamp == collection.stamp, !Task.isCancelled else { return }
             try collection.receive(data)
+            if section == .labels && collection.selected == nil { labelCreation = .idle }
         } catch {
             if !(await session.authenticated) { await signOut(); return }
             guard !retired, stamp == collection.stamp, !Task.isCancelled else { return }
@@ -1095,6 +1193,8 @@ public final class SelfHostedInbox {
         clearNotices()
         clearProtection()
         unresolvedIssues.removeAll()
+        uncertainLabelKeys.removeAll()
+        labelCreation = .idle
         clearTrash()
         clearServerDrafts()
         mailboxEditsEnabled = false

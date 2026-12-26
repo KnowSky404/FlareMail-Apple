@@ -3091,6 +3091,11 @@ private struct IdentityCountBrowser: View {
 }
 
 private struct MailCollectionBrowser: View {
+    @State private var editingLabel = false
+    @State private var draftLabel = ""
+    @State private var labelInputInvalid = false
+    @State private var newReview: SelfHostedInbox.NewLabelReview?
+    @State private var confirmingCreation = false
     @State private var editingSearch = false
     @State private var draftQuery = ""
     @State private var draftFilter: MailCollection.Filter = .all
@@ -3124,8 +3129,10 @@ private struct MailCollectionBrowser: View {
                         ProgressView()
                     }
                 } else if catalog {
+                    if model.mailboxEditsEnabled { createLabelControls }
                     ForEach(page.labels) { label in
                         Button {
+                            resetLabelDraft()
                             request = Task { await model.chooseLabel(label.id) }
                         } label: {
                             HStack {
@@ -3136,7 +3143,7 @@ private struct MailCollectionBrowser: View {
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
-                        .disabled(page.loading)
+                        .disabled(page.loading || model.labelCreation == .pending)
                     }
                 } else {
                     if let label = page.selected {
@@ -3175,6 +3182,7 @@ private struct MailCollectionBrowser: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                        .disabled(model.labelCreation == .pending)
                     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG
                     .accessibilityValue(Text(verbatim: FixtureReadAudit.shared.summary))
                     #endif
@@ -3187,14 +3195,30 @@ private struct MailCollectionBrowser: View {
                         }
                     } else {
                         Button {
+                            resetLabelDraft()
                             request = Task { await model.refreshCollection() }
                         } label: {
                             Label("Refresh collection", systemImage: "arrow.clockwise")
                         }
-                        .disabled(page.loading)
+                        .disabled(page.loading || model.labelCreation == .pending)
                     }
                 }
             }
+        }
+        .interactiveDismissDisabled(model.labelCreation == .pending)
+        .alert("Create this label?", isPresented: $confirmingCreation, presenting: newReview) { review in
+            Button("Cancel", role: .cancel) {
+                model.cancelNewLabel()
+                newReview = nil
+            }
+            Button("Create label") {
+                editingLabel = false
+                draftLabel = ""
+                newReview = nil
+                request = Task { await model.createLabel(review) }
+            }
+        } message: { review in
+            Text(verbatim: model.origin.url.absoluteString + "\n" + review.name)
         }
         .task {
             guard !started else { return }
@@ -3205,6 +3229,49 @@ private struct MailCollectionBrowser: View {
             request?.cancel()
             model.clearCollection()
         }
+    }
+
+    @ViewBuilder private var createLabelControls: some View {
+        switch model.labelCreation {
+        case .pending:
+            ProgressView("Creating label…")
+        case .uncertain:
+            Text("Creation could not be verified. Refresh labels. This name is blocked for this session.")
+        case .rejected:
+            Text("Label not created. Refresh labels before trying again.")
+        case .idle, .confirmed:
+            if !editingLabel && model.labelCreation == .confirmed { Text("Label created.") }
+            if model.canCreateLabel {
+                if editingLabel {
+                    TextField("Label name", text: $draftLabel)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .onChange(of: draftLabel) { labelInputInvalid = false }
+                    if labelInputInvalid {
+                        Text("Use an available name up to 48 characters and 96 UTF-8 bytes, without control characters.")
+                    }
+                    Button("Review new label") {
+                        guard let review = model.reviewNewLabel(draftLabel) else {
+                            labelInputInvalid = true
+                            return
+                        }
+                        newReview = review
+                        confirmingCreation = true
+                    }
+                    Button("Cancel", role: .cancel) { resetLabelDraft() }
+                } else {
+                    Button("New label", systemImage: "plus") { editingLabel = true }
+                }
+            }
+        }
+    }
+
+    private func resetLabelDraft() {
+        model.cancelNewLabel()
+        newReview = nil
+        draftLabel = ""
+        editingLabel = false
+        labelInputInvalid = false
     }
 
     private func resetSearchDraft() {
