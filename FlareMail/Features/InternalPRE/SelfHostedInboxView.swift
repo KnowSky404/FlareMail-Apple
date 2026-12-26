@@ -2931,18 +2931,24 @@ private struct SentTextSection: View {
     let details: SentMetadata
     let pageToken: UUID
     @State private var request: UUID?
-    @State private var text: String?
+    @State private var content: SentMessageContent?
     @State private var failed = false
 
     var body: some View {
         Section("Message body") {
             VStack(alignment: .leading) {
-                if let text {
+                if let content {
+                    let text = content.text
                     if text.isEmpty {
                         Text("This message has no plain text.")
                     } else {
                         Text(verbatim: text)
                             .accessibilityIdentifier("sent-plain-text")
+                    }
+                    if let files = content.attachments {
+                        if !files.isEmpty { SentAttachmentReview(files: files) }
+                    } else {
+                        Text("Attachment details unavailable.").foregroundStyle(FlareMailDesign.secondaryText)
                     }
                 } else if failed {
                     Text("Could not verify this message. Refresh Sent and try again.")
@@ -2956,18 +2962,49 @@ private struct SentTextSection: View {
             }
             .task(id: request) {
                 guard let stamp = request else { return }
-                let result = await model.sentPlainText(details, pageToken: pageToken)
+                let result = await model.sentContent(details, pageToken: pageToken)
                 guard !Task.isCancelled, request == stamp else { return }
-                text = result
+                content = result
                 failed = result == nil
             }
             .onDisappear {
                 request = nil
-                text = nil
+                content = nil
                 failed = false
             }
         }
         .listRowBackground(FlareMailDesign.surface)
+    }
+}
+
+private struct SentAttachmentReview: View {
+    let files: [SentAttachmentSummary]
+    @State private var showing = false
+
+    var body: some View {
+        Button {
+            showing.toggle()
+        } label: {
+            if showing { Text("Hide attachment details") } else { Text("Review attachments") }
+        }
+        .buttonStyle(.borderless)
+        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        if showing {
+            Text("Server metadata only. File contents have not been verified.")
+                .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+            ForEach(files.indices, id: \.self) { index in
+                let file = files[index]
+                Divider()
+                Text(verbatim: file.filename).font(.headline)
+                if file.inline { Text("Inline attachment") }
+                Text(verbatim: file.mediaType)
+                LabeledContent("Size in bytes") { Text(verbatim: file.byteCount.formatted()) }
+                Text("Reported SHA-256").font(.subheadline)
+                Text(verbatim: file.sha256)
+                    .font(.system(.footnote, design: .monospaced))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

@@ -497,7 +497,10 @@ extension SelfHostedInbox {
                        url.query == "entityKind=message&folder=sent" {
                         return .init(status: 200, body: Data("""
                         {"ok":true,"data":{"id":"demo-sent","folder":"sent","ownerUserId":"fixture","entityKind":"message",
-                        "body":"Typed <b>literal</b> + 旅行","bodyState":"text","attachments":[]}}
+                        "body":"Typed <b>literal</b> + 旅行","bodyState":"text","attachments":[
+                        {"id":"file-1","filename":"旅行.txt","size":3,"contentType":"text/plain","state":"ready",
+                        "inline":false,"disposition":"attachment","downloadUrl":"https://blocked.invalid/never",
+                        "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}}
                         """.utf8))
                     }
                 }

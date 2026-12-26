@@ -238,6 +238,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
     }
 
+    @MainActor func testSentFilesRequireDisclosureAndResetWithoutOpening() {
+        let app = launchReadOnlyFixture(typedSent: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let row = app.buttons["Thanks for holding the book"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "Message filter,", option: "Submitted")
+        XCTAssertTrue(app.buttons["Delivery needs attention"].waitForNonExistence(timeout: 8))
+        let show = app.buttons["sent-show-text"]
+        let review = app.buttons["Review attachments"]
+        let file = app.staticTexts["旅行.txt"]
+        for _ in 0..<2 {
+            row.tap()
+            XCTAssertTrue(show.waitForExistence(timeout: 8))
+            XCTAssertFalse(review.exists || file.exists)
+            show.tap()
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            XCTAssertFalse(file.exists)
+            review.tap()
+            XCTAssertTrue(file.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["text/plain"].exists)
+            XCTAssertTrue(app.staticTexts["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"].exists)
+            XCTAssertFalse(app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+            XCTAssertFalse(app.staticTexts["blind@example.invalid"].exists)
+            app.buttons["Hide attachment details"].tap()
+            XCTAssertTrue(file.waitForNonExistence(timeout: 5))
+            app.buttons["Done"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+        }
+    }
+
     @MainActor func testTypedSentTextRequiresExplicitReadOnEveryVisit() {
         let app = launchReadOnlyFixture(typedSent: true)
         let drawer = app.buttons["open-mailbox-drawer"]
