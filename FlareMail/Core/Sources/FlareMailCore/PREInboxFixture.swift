@@ -648,6 +648,7 @@ extension SelfHostedInbox {
 
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         let organize = OrganizationFixture()
+        let composition = CompositionFixture()
         let restore = RestoreUIFixture()
         let versions = DraftVersionFixture()
         let issue = IssueUIFixture()
@@ -657,6 +658,8 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-composition"),
+               let reply = await composition.respond(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-organization"),
                let reply = await organize.respond(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-verified-collection"),
@@ -1203,6 +1206,47 @@ extension SelfHostedInbox {
 
 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
 import CryptoKit
+
+private actor CompositionFixture {
+    private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
+    private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"owner@example.test","senderAddressId":"addr","toEmail":"reader@example.test","subject":"Draft","body":"","sentAt":"2026-08-19T00:00:00Z","read":true,"starred":false,"entityKind":"draft","deliveryStatus":"draft","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"c4d5a345-e7d4-4ec5-a634-31b76f74616a"}"#
+    private let draftSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"},"revision":"5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141","subject":"Draft","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"options":[{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true}],"to":[{"name":"Reader","email":"reader@example.test"}],"cc":[],"replyTo":[],"hasBcc":true,"body":"Sample","updatedAt":"2026-08-19T00:00:00Z","bodyRevision":null,"attachmentRevision":0,"attachments":[]},"requestId":"ce1844d9-4621-4ff2-8009-edc360ab5f66"}"#
+    private let inboxSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","subject":"Field notes","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"8886dd62-d6a7-47ec-a632-acc612d38bfd"}"#
+    private let inboxreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"replyAll","includeText":false,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"sender@example.test"}],"cc":[{"name":"Copy","email":"copy@example.test"}],"subject":"Re: Field notes","body":"","inReplyTo":"<notes@example.test>","references":"<notes@example.test>","attachments":[]}},"requestId":"bf596bfd-b38e-4204-ab5c-120de97fd261"}"#
+    private let inboxforwardDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"forward","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[],"cc":[],"subject":"Fwd: Field notes","body":"\n\n---------- Forwarded message ----------\nSample body","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"ce18fe83-a65f-407c-be75-02149de7d1fe"}"#
+    private let dcDirectory = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
+    private let dcMetrics = #"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"address","id":"addr"}},"metrics":{"inboxCount":1,"unreadCount":1,"draftsCount":1,"archiveCount":0,"sentCount":1,"starredCount":0,"trashCount":0}}}"#
+
+    func respond(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard let url = request.url else { return nil }
+        func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
+        if url.path == "/api/workspace/mail-identities" { return ok(dcDirectory) }
+        if url.query?.contains("identity=address") == true {
+            if url.path == "/api/workspace/mailbox/metrics" { return ok(dcMetrics) }
+            if url.path == "/api/workspace/mailbox" {
+                return ok(url.query?.contains("folder=drafts") == true ? draftsDC : inboxDC)
+            }
+        }
+        let path = "/api/workspace/composition/v1"
+        guard url.path.hasPrefix(path) else { return nil }
+        let invalid = PREPasswordSession.Reply(status:400,body:Data())
+        guard let data = request.httpBody, let body = try? checkedWireObject(data),
+              let target = body["target"] as? [String:String] else { return invalid }
+        if url.path == path + "/selection" { return ok(target["id"] == "draft-1" ? draftSelectionDC : inboxSelectionDC) }
+        if url.path == path + "/preview", request.httpMethod == "POST",
+           let include = body["includeText"] as? Bool, let mode = body["mode"] as? String {
+            if mode == "replyAll" && !include { return ok(inboxreplyAllDC) }
+            if mode == "forward" && include { return ok(inboxforwardDC) }
+            return invalid
+        }
+        guard request.httpMethod == "PATCH", target["id"] == "draft-1",
+              let patch = body["patch"] as? [String:String], patch.count == 1,
+              patch["subject"]?.contains("plus") == true, let op = body["operationId"] as? String,
+              let issued = Int(op.prefix(10)) else { return invalid }
+        let hash = SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
+        return ok(#"{"ok":true,"requestId":"ui","data":{"operation":{"version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts","operationId":"\#(op)","requestSha256":"\#(hash)","id":"draft-1","updatedAt":"2026-12-26T15:53:03.142Z","bodyRevision":null,"attachmentRevision":0,"expiresAt":\#(issued+86400)}}}"#)
+    }
+}
 
 private actor OrganizationFixture {
     private var label: String? = "Travel"

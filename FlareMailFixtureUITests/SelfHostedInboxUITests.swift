@@ -1705,8 +1705,10 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
                                                   paging: Bool = false, restore: Bool = false,
-                                                  verified: Bool = false, organize: Bool = false) throws -> XCUIApplication {
+                                                  verified: Bool = false, organize: Bool = false,
+                                                  composition: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
+        if composition { app.launchArguments.append("--fixture-composition") }
         if organize { app.launchArguments.append("--fixture-organization") }
         if verified { app.launchArguments.append("--fixture-verified-collection") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
@@ -1733,6 +1735,76 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(revealFormElement(app, allow) ? allow : nil)
         allow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         return app
+    }
+
+    @MainActor private func compositionTap(_ app: XCUIApplication, _ id: String) throws {
+        let item = app.buttons[id]
+        if id == "dc-back" || id == "dc-confirm" {
+            // The iPad sheet can defer creation of the offscreen action cell.
+            // Find its list via the frozen review, never the split reader.
+            let anchor = app.staticTexts["dc-bcc-kept"]
+            _ = try XCTUnwrap(anchor.waitForExistence(timeout: 8) ? anchor : nil)
+            let lists = app.collectionViews.containing(.staticText, identifier: "dc-bcc-kept")
+            let list = try XCTUnwrap(lists.count == 1 ? lists.element : nil, id)
+            for _ in 0..<4 {
+                if item.exists && item.isHittable { break }
+                let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.72))
+                let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.30))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            _ = try XCTUnwrap(item.exists && item.isHittable ? item : nil, id)
+        } else {
+            _ = try XCTUnwrap(item.waitForExistence(timeout: 8) ? item : nil, id)
+            _ = try XCTUnwrap(revealFormElement(app, item) ? item : nil, id)
+        }
+        item.tap()
+    }
+
+    @MainActor private func compositionApp(_ folder: String) throws -> XCUIApplication {
+        let app = try launchEditableFixture(audit: true, composition: true)
+        selectWorkspaceTab(app, "Mail")
+        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-" + folder,"dc-open"] {
+            try compositionTap(app,id)
+        }
+        return app
+    }
+
+    @MainActor func testCompositionEditReviewAndSave() throws {
+        let app = try compositionApp("drafts")
+        let subject = app.textFields["dc-subject"]
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        subject.tap()
+        subject.typeText("plus")
+        try compositionTap(app,"dc-review")
+        XCTAssertTrue(app.staticTexts["dc-bcc-kept"].waitForExistence(timeout: 6))
+        try compositionTap(app,"dc-back")
+        XCTAssertTrue((subject.value as? String)?.contains("plus") == true)
+        try compositionTap(app,"dc-review")
+        try compositionTap(app,"dc-confirm")
+        XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout: 8))
+        try compositionTap(app,"dc-close")
+        XCTAssertTrue(app.buttons["dc-open"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testCompositionLocalOnlyModes() throws {
+        let app = try compositionApp("inbox")
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["dc-result"].label, "Re: Field notes")
+        XCTAssertTrue(app.staticTexts["sender@example.test"].exists)
+        XCTAssertTrue(app.staticTexts["copy@example.test"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        try compositionTap(app,"dc-close")
+        try compositionTap(app,"dc-open")
+        try compositionTap(app,"Forward")
+        XCTAssertFalse(app.buttons["dc-preview"].isEnabled)
+        app.switches["dc-quote"].switches.firstMatch.tap()
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["dc-result"].label, "Fwd: Field notes")
+        XCTAssertFalse(app.staticTexts["sender@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
     }
 
     @MainActor func testOrganizationRequiresExplicitReview() throws {

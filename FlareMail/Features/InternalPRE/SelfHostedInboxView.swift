@@ -4233,7 +4233,317 @@ private struct SavedRoutingView: View {
     }
 }
 
+private struct CompositionOpening: Identifiable {
+    let id = UUID()
+    let row: IdentityMail.Row?
+}
+
+private struct CompositionPanel: View {
+    let model: SelfHostedInbox
+    let opening: CompositionOpening
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var task: Task<Void,Never>?
+    @State private var edit: Composition.Edit?
+    @State private var invalid = false
+    @State private var discarding = false
+    @State private var quote = false
+    @State private var files: [String] = []
+    @State private var mode: Composition.Mode = .replyAll
+    @State private var candidateAccepted = false
+    @State private var note = ""
+    private var page: Composition { model.composition }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if phase == .active {
+                    if let item = page.selection {
+                        Section("Selected message") {
+                            Text(verbatim:model.origin.url.absoluteString).font(.caption)
+                            Text(verbatim:item.reference).font(.caption)
+                            Text(verbatim:item.subject).font(.headline)
+                            Text(verbatim:item.from.email)
+                        }
+                    }
+                    if let prior = page.pendingID {
+                        Text("Earlier operation for draft")
+                        Text(verbatim:prior)
+                    }
+                    switch page.state {
+                    case .idle, .loading, .saving: ProgressView()
+                    case .editing:
+                        if let draft = page.selection, let binding = Binding($edit) {
+                            if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
+                            editor(draft,binding)
+                        }
+                    case .review:
+                        if let draft = page.selection, let review = page.review { confirmation(draft, review) }
+                    case .source:
+                        if let source = page.selection { choose(source) }
+                    case .candidate:
+                        if let result = page.candidate { candidate(result) }
+                    case .confirmed:
+                        Text("Draft change confirmed. Refresh to see the latest version.")
+                            .accessibilityIdentifier("dc-saved")
+                    case .noReceipt: Text("No pending draft change on this device.")
+                    case .unknown:
+                        Text("The result is unknown. Do not repeat this operation.")
+                        Button("Check receipt") { task = Task { await model.lookupComposition() } }
+                            .accessibilityIdentifier("dc-lookup")
+                    case .expired: Text("Receipt expired. The change remains unconfirmed and saving is locked.")
+                    case .changed, .unavailable:
+                        Text("Could not verify this version. Close and refresh before making another change.")
+                            .accessibilityIdentifier("dc-unavailable")
+                    }
+                    if [.changed,.unavailable,.expired,.unknown].contains(page.state), let edit {
+                        Section("Unsaved local text") {
+                            Text(verbatim:edit.subject)
+                            Text(verbatim:edit.body)
+                        }
+                    }
+                }
+            }
+            .privacySensitive()
+            .id(page.state)
+            .navigationTitle(opening.row?.isDraft == true ? Text("Edit draft") : Text("Draft preparation"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button("Close") {
+                        if edit != nil || !note.isEmpty { discarding = true }
+                        else { close() }
+                    }
+                    .accessibilityIdentifier("dc-close")
+                }
+            }
+            .confirmationDialog("Discard local changes?", isPresented:$discarding, titleVisibility:.visible) {
+                Button("Discard local changes", role:.destructive) { close() }
+                Button("Cancel",role:.cancel) {}
+            }
+        }
+        .interactiveDismissDisabled()
+        .task {
+            guard phase == .active else { close(); return }
+            if let row = opening.row { await model.openComposition(row) }
+            else { await model.lookupComposition() }
+            if page.state == .editing, let selection = page.selection { edit = .init(selection) }
+            if page.state == .idle { close() }
+        }
+        .onChange(of: page.state) { _, next in
+            if next == .confirmed { edit = nil }
+            if next == .idle { dismiss() }
+        }
+        .onChange(of: phase) { _, next in
+            if next == .background { close() }
+        }
+        .onDisappear { task?.cancel(); model.closeComposition() }
+    }
+
+    private func close() {
+        task?.cancel()
+        edit = nil
+        note = ""
+        model.closeComposition()
+        dismiss()
+    }
+
+    @ViewBuilder private func people(_ title: LocalizedStringKey, _ list: [Composition.Person]?) -> some View {
+        Section(title) {
+            if let list {
+                if list.isEmpty { Text("None") }
+                ForEach(list.indices,id:\.self) { i in
+                    VStack(alignment:.leading) {
+                        if !list[i].name.isEmpty { Text(verbatim:list[i].name) }
+                        Text(verbatim:list[i].email)
+                    }
+                }
+            } else { Text("Stored value unavailable. Preserved unless explicitly replaced.") }
+        }
+    }
+
+    @ViewBuilder private func recipients(_ title: LocalizedStringKey, key: String, current: [Composition.Person]?,
+                                         changes: Binding<[Composition.Person]?>) -> some View {
+        if let list = Binding(changes) {
+            Section(title) {
+                if list.wrappedValue.isEmpty { Text("This entire recipient group will be cleared.") }
+                ForEach(list.wrappedValue.indices,id:\.self) { i in
+                    VStack(alignment:.leading) {
+                        let person = Binding<Composition.Person>(
+                            get: { list.wrappedValue.indices.contains(i) ? list.wrappedValue[i] : .init() },
+                            set: { if list.wrappedValue.indices.contains(i) { list.wrappedValue[i] = $0 } })
+                        TextField("Display name", text:person.name)
+                        TextField("Email address", text:person.email)
+                            .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                            .autocorrectionDisabled().accessibilityIdentifier("dc-email-\(key)")
+                        Button("Remove recipient") {
+                            if list.wrappedValue.indices.contains(i) { list.wrappedValue.remove(at:i) }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                Button("Add recipient") { list.wrappedValue.append(.init()) }.disabled(list.wrappedValue.count >= 50)
+                Button("Keep stored group") { changes.wrappedValue = nil }
+            }
+        } else {
+            if key != "bcc" { people(title,current) }
+            Section(title) {
+                Button("Replace group") {
+                    changes.wrappedValue = current?.isEmpty == false ? current : [.init()]
+                }.accessibilityIdentifier("dc-replace-\(key)")
+                Button("Clear group",role:.destructive) { changes.wrappedValue = [] }
+                    .accessibilityIdentifier("dc-clear-\(key)")
+            }
+        }
+    }
+
+    @ViewBuilder private func editor(_ draft: Composition.Selection, _ form: Binding<Composition.Edit>) -> some View {
+        Section {
+            Text("Changes stay here until confirmed. Backgrounding closes this editor and discards local changes.")
+                .font(.footnote)
+            TextField("Subject",text:form.subject).accessibilityIdentifier("dc-subject")
+            TextEditor(text:form.body).frame(minHeight:120).accessibilityLabel("Plain text")
+                .accessibilityIdentifier("dc-body")
+            Button("Review draft changes") {
+                invalid = !model.reviewComposition(form.wrappedValue,stamp:page.stamp)
+            }.accessibilityIdentifier("dc-review")
+            if invalid { Text("Make a change and check the addresses, duplicates and field sizes.") }
+        }
+        Section {
+            Picker("From",selection:form.sender) {
+                Text("Keep stored sender").tag(String?.none)
+                ForEach((draft.options ?? []).filter(\.canSend)) { item in
+                    Text(verbatim:item.email).tag(Optional(item.id))
+                }
+            }
+            Picker("Reply-To",selection:form.reply) {
+                Text("Keep stored reply address").tag(String?.none)
+                Text("Clear reply address").tag(Optional(""))
+                ForEach((draft.options ?? []).filter(\.canReceive)) { item in
+                    Text(verbatim:item.email).tag(Optional(item.id))
+                }
+            }
+            Text("Reply-To is draft metadata. Existing Web sends do not transmit it.").font(.footnote)
+        }
+        people("Reply-To",draft.replyTo)
+        Section("Bcc") {
+            Text(draft.hasBcc == true ? "Hidden or unavailable. Preserved by default." : "No stored blind copies.")
+        }
+        recipients("Bcc",key:"bcc",current:nil,changes:form.bcc)
+        recipients("To",key:"to",current:draft.to,changes:form.to)
+        recipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
+        attachments(draft.attachments)
+    }
+
+    private func fileInfo(_ file: Composition.File) -> some View {
+        VStack(alignment:.leading) {
+            Text(verbatim:file.filename)
+            Text(verbatim:"\(file.contentType) · \(file.size) B").font(.caption)
+            Text(verbatim:file.sha256).font(.caption2)
+        }
+    }
+
+    @ViewBuilder private func attachments(_ files: [Composition.File]) -> some View {
+        if !files.isEmpty {
+            Section("Attachment references only") { ForEach(files) { fileInfo($0) } }
+        }
+    }
+
+    @ViewBuilder private func change(_ value: String, title: LocalizedStringKey, clear: LocalizedStringKey) -> some View {
+        if value.isEmpty { Text(clear).bold() }
+        else {
+            Text(title).bold()
+            if value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { Text("Whitespace only") }
+            Text(verbatim:value)
+        }
+    }
+
+    @ViewBuilder private func confirmation(_ draft: Composition.Selection, _ review: Composition.Review) -> some View {
+        let value = review.edit
+        Section("Review draft changes") {
+            Text("Only chosen fields will change. Attachments and threading are preserved. Nothing will be sent.")
+            if !value.subject.utf8.elementsEqual(draft.subject.utf8) {
+                change(value.subject, title:"New subject", clear:"Clear subject")
+            }
+            if !value.body.utf8.elementsEqual((draft.body ?? "").utf8) {
+                change(value.body, title:"New body", clear:"Clear body")
+            }
+            if let id = value.sender, let sender = draft.options?.first(where:{ $0.id == id }) {
+                Text("From")
+                Text(verbatim:sender.email)
+            }
+            if let reply = value.reply {
+                if reply.isEmpty { Text("Clear reply address") }
+                else if let item = draft.options?.first(where:{ $0.id == reply }) {
+                    Text("Reply-To")
+                    Text(verbatim:item.email)
+                }
+            }
+        }
+        if let bcc = value.bcc { people(bcc.isEmpty ? "Clear Bcc" : "Replace Bcc", bcc) }
+        else { Text("Bcc unchanged").accessibilityIdentifier("dc-bcc-kept") }
+        if let to = value.to { people(to.isEmpty ? "Clear To" : "Replace To",to) }
+        if let cc = value.cc { people(cc.isEmpty ? "Clear Cc" : "Replace Cc",cc) }
+        attachments(draft.attachments)
+        Section {
+            Button("Confirm draft change") { task = Task { await model.confirmComposition(review.id) } }
+                .accessibilityIdentifier("dc-confirm")
+            Button("Continue editing") { model.cancelCompositionReview() }.accessibilityIdentifier("dc-back")
+        }
+    }
+
+    @ViewBuilder private func choose(_ source: Composition.Selection) -> some View {
+        Picker("Prepare",selection:$mode) {
+            Text("Reply all").tag(Composition.Mode.replyAll)
+            Text("Forward").tag(Composition.Mode.forward)
+        }.pickerStyle(.segmented)
+        .onChange(of:mode) { files = [] }
+        Toggle("Include verified plain text",isOn:$quote).accessibilityIdentifier("dc-quote")
+        if mode == .forward {
+            Text("Forward starts without recipients. Choose text or up to three file references.")
+            if source.supportsFiles {
+                ForEach(source.attachments.filter(\.canReference)) { file in
+                    Button {
+                        if let i = files.firstIndex(of:file.id) { files.remove(at:i) }
+                        else if files.count < 3 { files.append(file.id) }
+                    } label: {
+                        HStack {
+                            Image(systemName:files.contains(file.id) ? "checkmark.circle.fill" : "circle")
+                            fileInfo(file)
+                        }
+                    }
+                    .disabled(files.count >= 3 && !files.contains(file.id))
+                    .accessibilityAddTraits(files.contains(file.id) ? .isSelected : [])
+                }
+            }
+        }
+        Button("Confirm source and preview") {
+            let stamp = page.stamp, chosen = files, include = quote, choice = mode
+            task = Task { await model.previewComposition(choice,quote:include,files:chosen,stamp:stamp) }
+        }
+        .accessibilityIdentifier("dc-preview")
+        .disabled(mode == .forward && !quote && files.isEmpty)
+    }
+
+    @ViewBuilder private func candidate(_ result: Composition.Candidate) -> some View {
+        Text("Local only. No server draft, file transfer or delivery.").accessibilityIdentifier("dc-local")
+        Text(verbatim:result.subject).accessibilityIdentifier("dc-result")
+        people("To",result.to)
+        people("Cc",result.cc)
+        if let thread = result.inReplyTo { Text(verbatim:thread) }
+        if let refs = result.references { Text(verbatim:refs) }
+        attachments(result.attachments)
+        if candidateAccepted {
+            TextEditor(text:$note).frame(minHeight:160).accessibilityLabel("Plain text")
+        } else {
+            Text(verbatim:result.body)
+            Button("Use as local text") { note = result.body; candidateAccepted = true }
+        }
+    }
+}
+
+
 private struct IdentityCountBrowser: View {
+    @State private var composing: CompositionOpening?
     let model: SelfHostedInbox
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
@@ -4350,6 +4660,8 @@ private struct IdentityCountBrowser: View {
                         }
                     }
                 } else {
+                    Button("Check draft change receipt") { composing = .init(row:nil) }
+                        .accessibilityIdentifier("dc-recover")
                     options("Domains", state.options.filter { $0.kind == .domain })
                     options("Addresses", state.options.filter { $0.kind == .address })
                 }
@@ -4466,6 +4778,9 @@ private struct IdentityCountBrowser: View {
                     }
                 }
             }
+        }
+        .sheet(item:$composing) { opening in
+            CompositionPanel(model:model,opening:opening)
         }
         .task {
             guard !started else { return }
@@ -4594,6 +4909,17 @@ private struct IdentityCountBrowser: View {
                     }
                     .font(.subheadline)
                     .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+                if row.canCompose && (!row.isDraft || model.mailboxEditsEnabled) {
+                    Button {
+                        guard phase == .active else { return }
+                        composing = .init(row:row)
+                    } label: {
+                        Text(row.isDraft ? "Edit draft" : "Reply all or forward").frame(minHeight:44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("dc-open")
+                    .disabled(page.loading || page.failed)
                 }
                 if page.canVerify(row) {
                     Button("Verify and read text") {

@@ -43,6 +43,10 @@ In the internal feature profile, regular mailbox rows show the first user label 
 
 In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session.
 
+With draft composition v1, open Mail → Mail by identity and choose a managed address and an unfiltered folder. For an existing plain-text draft, enable editing for this session, choose Edit draft, review your changes and confirm. From and Reply-To use current eligible addresses. Only explicit replacement or clearing changes a recipient group. This editor never prefills Bcc. Reply-To is saved metadata and the existing Web send path does not transmit it. After an interruption use Check draft change receipt in the identity list. An unresolved change keeps saving locked, even after the 24-hour lookup window.
+
+For an eligible original, choose Reply all or forward. Confirm the source and choose whether to quote the plain text. Forwards start without recipients and may reference up to three selected text files by metadata. The candidate stays local. It cannot create a draft, send mail or transfer files. Backgrounding discards this sheet’s unsaved work.
+
 On a server supporting typed organization v1, Mail → Organize mail lets you rename a label or remove it from all linked mail without deleting any messages. For message changes choose one managed address and folder, select 1–8 items, review the current selection, then confirm one shared change to labels, stars, read status or Inbox archiving. Editing starts off. If the outcome is unclear, use Check receipt only. Confirmation lasts 24 hours from issuance. An unresolved operation keeps this organizer locked, including after expiry.
 
 In the internal self-hosted Inbox and Archive, group loaded conversations when linked messages are available. Counts include only visible loaded mail. Expand a group to open individual messages. Searches stay ungrouped.

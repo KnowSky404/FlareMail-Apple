@@ -19,8 +19,8 @@ private func canonicalDate(_ value: String) -> Date? {
 
 // Check even the nested objects in shared mailbox and directory responses.
 // Foundation alone silently collapses repeated (including escaped) keys.
-private func object(_ data: Data) throws -> Object {
-    guard data.count <= 512 * 1024, !data.contains(0), String(data: data, encoding: .utf8) != nil,
+func checkedWireObject(_ data: Data, limit: Int = 512 * 1024) throws -> [String: Any] {
+    guard data.count <= limit, !data.contains(0), String(data: data, encoding: .utf8) != nil,
           let root = try JSONSerialization.jsonObject(with: data) as? Object else { throw invalid }
     func members(_ value: Any, _ depth: Int) throws -> Int {
         guard depth < 24 else { throw invalid }
@@ -46,7 +46,7 @@ private func object(_ data: Data) throws -> Object {
 
 private func payload(_ data: Data) throws -> Object {
     struct Header: Decodable { let ok: Bool; let requestId: String }
-    let root = try object(data)
+    let root = try checkedWireObject(data)
     let header = try JSONDecoder().decode(Header.self, from: data)
     guard Set(root.keys) == ["ok", "requestId", "data"], header.ok, identifier(header.requestId),
           let content = root["data"] as? Object else { throw invalid }
@@ -75,7 +75,7 @@ public struct Organization: Sendable {
             ($0.properties.isWhitespace && $0.value != 32) }
     }
 
-    struct Target: Encodable, Equatable, Sendable {
+    struct Target: Codable, Equatable, Sendable {
         let entityKind, id, folder, addressId, domainId: String
         var key: String { entityKind + ":" + id }
         var fields: [String:String] {
@@ -159,7 +159,7 @@ public struct Organization: Sendable {
     }
 
     mutating func checkDirectory(_ data: Data) throws {
-        let root = try object(data)
+        let root = try checkedWireObject(data)
         guard let fields = root["data"] as? Object, let domains = fields["domains"] as? [Object],
               let addresses = fields["addresses"] as? [Object],
               (domains + addresses).allSatisfy({ identifier($0["id"] as? String ?? "") &&
@@ -320,7 +320,7 @@ struct OrganizationProof: LedgerProof {
     }
 
     static func conflict(_ data: Data) -> Bool {
-        guard let root = try? object(data), Set(root.keys) == ["ok","requestId","error"],
+        guard let root = try? checkedWireObject(data), Set(root.keys) == ["ok","requestId","error"],
               let id = root["requestId"] as? String, identifier(id),
               let ok = root["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), !ok.boolValue,
               let error = root["error"] as? [String:String], Set(error.keys) == ["code","message"],

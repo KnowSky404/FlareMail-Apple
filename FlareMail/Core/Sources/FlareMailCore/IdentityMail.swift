@@ -24,6 +24,9 @@ public struct IdentityMail: Sendable {
         let pageStamp: UUID
         let target: MailCollection.Target?
         let proofScope: ActiveSearchScope?
+        var compositionSource: Composition.Source?
+        public var canCompose: Bool { compositionSource != nil }
+        public var isDraft: Bool { compositionSource?.target.folder == "drafts" }
         public var canReadText: Bool { target != nil }
     }
 
@@ -232,6 +235,30 @@ public struct IdentityMail: Sendable {
         }
     }
 
+    // The typed decoder has already validated JSON syntax. Inspect only key
+    // tokens, never materializing unrelated legacy values such as blind copies.
+    private func uniqueObjectKeys(_ data: Data) -> Bool {
+        guard data.count <= 512*1024, !data.contains(0) else { return false }
+        var stack = [Set<String>]()
+        var start: Int?, last: Range<Int>?, escaped = false
+        for i in data.indices {
+            let byte = data[i]
+            if let begin = start {
+                if escaped { escaped = false }
+                else if byte == 92 { escaped = true }
+                else if byte == 34 { last = begin..<(i+1); start = nil }
+            } else if byte == 34 { start = i }
+            else if byte == 123 { stack.append([]); if stack.count > 24 { return false } }
+            else if byte == 125 { guard stack.popLast() != nil else { return false } }
+            else if byte == 58 {
+                guard !stack.isEmpty, let last,
+                      let key = try? JSONDecoder().decode(String.self,from:data.subdata(in:last)),
+                      key.utf8.allSatisfy({ $0 < 128 }), stack[stack.count-1].insert(key).inserted else { return false }
+            }
+        }
+        return stack.isEmpty && start == nil
+    }
+
     mutating func receive(_ data: Data, option: IdentityCounts.Option, directory: IdentityCounts) throws {
         let addresses = directory.addressKeys(for: option)
         let names = Dictionary(uniqueKeysWithValues: directory.options.compactMap { item -> (String, String)? in
@@ -255,9 +282,33 @@ public struct IdentityMail: Sendable {
               !page.hasMore || !page.messages.isEmpty,
               page.nextCursor.map({ !cursors.contains($0) && $0.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil }) ?? true
         else { throw PREPasswordSession.Failure.invalidResponse }
-        let combined = rows + (try page.messages.map {
-            try $0.project(self, addresses: addresses, names: names, typedOwner: requiresTypedPage ? option.owner : nil,
-                           proof: $0.searchScope(self, option: option, names: names, addresses: addresses))
+        // An old mailbox page remains readable, but cannot supply a composition target.
+        let scopeEcho = try? JSONDecoder().decode(Typed.self, from:data).data.page
+        let eligible = !requiresTypedPage && [.inbox,.archive,.sent,.drafts].contains(scope) &&
+            option.kind == .address && directory.options.contains(option) &&
+            scopeEcho?.section == scope.folder && scopeEcho?.labelId.id == nil &&
+            uniqueObjectKeys(data) &&
+            page.identityFilter.id.utf8.elementsEqual(option.key.utf8)
+        let combined = rows + (try page.messages.map { message in
+            var row = try message.project(self, addresses: addresses, names: names, typedOwner: requiresTypedPage ? option.owner : nil,
+                                          proof: message.searchScope(self, option: option, names: names, addresses: addresses))
+            if eligible, let owner = option.owner, let echoed = message.ownerUserId, echoed.utf8.elementsEqual(owner.utf8),
+               let kind = message.entityKind, message.body == "",
+               (message.source == "inbound") == (kind == "inbound"),
+               let address = message.folder == "inbox" ? message.recipientAddressId : message.senderAddressId,
+               address.utf8.elementsEqual(option.key.utf8),
+               let email = (message.folder == "inbox" ? message.toEmail : message.fromEmail)?.value,
+               email.utf8.elementsEqual(option.name.utf8),
+               kind != "inbound" || message.envelopeRecipient?.utf8.elementsEqual(email.utf8) == true {
+                let target = Organization.Target(entityKind: kind,id: message.id,folder: message.folder,
+                                                 addressId: address,domainId: option.domainID)
+                if target.valid {
+                    row.compositionSource = .init(target: target, owner: owner, option: option, subject: message.subject,
+                        date: message.sentAt, archive: message.archivedAt, messageID: message.messageId,
+                        token: row.token, page: stamp)
+                }
+            }
+            return row
         })
         if requiresTypedPage {
             var labels: [String: MailCollection.Label] = [:]

@@ -1456,3 +1456,32 @@ No deployment assumed. This opt-in drawer does not change existing readers.
 - OR4. Synthetic checks include stale versions, scope and type confusion,
   duplicates, invalid receipts, loss, revocation, races, exact wire vectors,
   iPhone and iPad paths. Physical testing and deployed integration pending.
+
+### P3-DC v1 — Draft composition (C3/R3)
+
+Apple lead owns client, fixture, UI, tests and docs. Separate local source
+and user-path review before publication, independent R3 gate after publication.
+Web e1ea8a6d76518b384f116c06ddd0c15f2275f165 (schema 48), docs/API.md,
+composition/v1, workspace/composition, composition-fields, db/composition.
+No deployment assumed. Keep all previous readers and sending boundaries.
+
+- DCP1. Reuse explicit current typed, unsearched Mail by identity rows. Bind
+  Owner, page, folder, ID, exact managed address/domain and list subject.
+  Keep the row time local and compare updatedAt for drafts.
+  Never derive recipients from the list or open the old draft reader.
+- DCP2. For an eligible existing plain draft, offer only active From/Reply-To
+  choices, explicit recipient replacements, subject and body. Preserve omitted
+  fields, opaque roles, ordered attachment IDs and thread. Bcc is write-only.
+  Keep session edits off by default. Review the frozen changes and explicitly
+  confirm. Recheck selection and revisions. PATCH only those fields.
+- DCP3. Reserve exact byte digest and operation evidence before submission.
+  Match the historical receipt. Keep ambiguous operations locked across
+  relaunch, including after expiry. Only explicit GET may reconcile. Never
+  retry, create, send, attach, upload, or infer success from mailbox state.
+- DCP4. Explicitly request an unsent Reply All or Forward. Validate source,
+  mode, quote choice, visible recipients, sender and thread. Forward starts
+  without recipients. Only up to three individually chosen eligible text
+  references using current Inbox v3 or Sent v2 metadata. No binary fetch.
+- DCP5. Test synthetic Worker/D1 and native fixtures, scope loss, stale writes,
+  malformed fields, receipt loss, hidden Bcc, UI and existing behavior.
+  No live data, actual device, delivery, hosted CI or release in this batch.
