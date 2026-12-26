@@ -83,8 +83,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false) -> XCUIApplication {
+    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false,
+                                                  versionedDraft: Bool = false, unavailableSearch: Bool = false,
+                                                  inboundFile: Bool = false, tamper: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if inboundFile { app.launchArguments += ["--fixture-inbound-file"] }
+        if tamper { app.launchArguments += ["--fixture-file-tamper"] }
         if typedSent { app.launchArguments += ["--fixture-typed-sent"] }
         if unavailableSearch { app.launchArguments += ["--fixture-search-unavailable"] }
         if versionedDraft { app.launchArguments += ["--fixture-versioned-draft"] }
@@ -355,6 +359,56 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
         XCTAssertTrue(result.waitForExistence(timeout: 8))
         XCTAssertEqual(search.value as? String, "book")
+    }
+
+    @MainActor private func checkInboxAttachment(tamper: Bool) throws -> XCUIApplication {
+        let app = launchReadOnlyFixture(inboundFile: true, tamper: tamper)
+        let row = app.buttons["Field notes"]
+        _ = try XCTUnwrap(row.waitForExistence(timeout: 10) ? row : nil)
+        row.tap()
+        let check = app.buttons["Check text attachment"]
+        let download = app.buttons["Download and read text"]
+        let verified = app.staticTexts["inbound-verified-file"]
+        _ = try XCTUnwrap(revealFormElement(app, check) ? check : nil)
+        XCTAssertTrue(app.staticTexts["中文.txt"].exists)
+        XCTAssertFalse(download.exists || verified.exists || app.staticTexts["first bytes"].exists)
+        check.tap()
+        _ = try XCTUnwrap(revealFormElement(app, download) ? download : nil)
+        XCTAssertTrue(app.staticTexts["Reported SHA-256"].exists)
+        XCTAssertFalse(verified.exists || app.staticTexts["first bytes"].exists)
+        if !tamper {
+            let cancel = app.buttons["Cancel"]
+            _ = try XCTUnwrap(revealFormElement(app, cancel) ? cancel : nil)
+            cancel.tap()
+            XCTAssertTrue(check.waitForExistence(timeout: 5))
+            XCTAssertFalse(download.exists || verified.exists)
+            check.tap()
+            _ = try XCTUnwrap(revealFormElement(app, download) ? download : nil)
+        }
+        download.tap()
+        return app
+    }
+
+    @MainActor func testInboxAttachmentRequiresConfirmationAndClearsText() throws {
+        let app = try checkInboxAttachment(tamper: false)
+        let verified = app.staticTexts["inbound-verified-file"]
+        XCTAssertTrue(verified.waitForExistence(timeout: 5))
+        XCTAssertEqual(verified.label, "first bytes")
+        XCTAssertFalse(app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+        let hide = app.buttons["Hide attachment text"]
+        _ = try XCTUnwrap(revealFormElement(app, hide) ? hide : nil)
+        hide.tap()
+        XCTAssertTrue(verified.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Check text attachment"].exists)
+        XCTAssertFalse(app.buttons["Download and read text"].exists)
+    }
+
+    @MainActor func testInboxAttachmentRejectsTamperedBytes() throws {
+        let app = try checkInboxAttachment(tamper: true)
+        let error = app.staticTexts["Could not verify this attachment. Reopen the message to check for changes."]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["first bytex"].exists || app.staticTexts["inbound-verified-file"].exists)
+        XCTAssertFalse(app.buttons["Download and read text"].exists || app.webViews.firstMatch.exists)
     }
 
     @MainActor func testSentFileChecksBeforeExplicitDownloadAndClearsText() throws {

@@ -159,7 +159,13 @@ at confirmation. Keep Bcc hidden. Distinguish historical commit, conflict and
 unknown outcome. Offer a receipt lookup only after uncertainty. Never suggest
 retrying or imply a message was sent.
 
-### Verified Sent text attachments
+### Verified Inbox and Sent text attachments
+
+In an unsearched Inbox detail, keep the delivered-to address visible in the
+message and put Check text attachment next to each eligible file. Checking
+reveals its reported SHA-256 and exact byte count before the separate
+Download and read text action. Hide or cancel clears the selection. Search
+results and Archive do not inherit these actions.
 
 Keep file metadata visible when the user checks an eligible file. Offer one
 download decision at a time, directly below its name, size and expected hash.

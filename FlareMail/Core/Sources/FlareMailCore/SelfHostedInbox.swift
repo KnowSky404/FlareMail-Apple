@@ -670,6 +670,50 @@ public final class SelfHostedInbox {
         return ActiveSearchScope(page, target: target) != nil
     }
 
+    @ObservationIgnored private var inboundFileStamp = UUID()
+
+    private func currentFile(_ index: Int, rowID: String, pageToken: UUID) -> InboundFileTarget? {
+        guard !retired, !Task.isCancelled, status == .ready, folder == .inbox, activeSearch.isEmpty,
+              let reader, case .ready = reader.state, reader.fixtureTriagePageToken == pageToken,
+              let page = reader.page, page.folder == .inbox, let selected = reader.selection,
+              page.messages.indices.contains(selected), page.messages[selected].id == rowID,
+              let file = reader.inboundFiles[index], file.id == rowID else { return nil }
+        return file
+    }
+
+    public func canCheckInboundFile(_ index: Int, rowID: String, pageToken: UUID) -> Bool {
+        currentFile(index, rowID: rowID, pageToken: pageToken) != nil
+    }
+
+    public func discardInboundFile() { inboundFileStamp = UUID() }
+
+    public func checkInboundFile(_ index: Int, rowID: String, pageToken: UUID) async -> InboundFileSelection? {
+        guard let file = currentFile(index, rowID: rowID, pageToken: pageToken) else { return nil }
+        discardInboundFile()
+        let stamp = inboundFileStamp
+        let pin = try? await session.checkInboundFile(file)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard inboundFileStamp == stamp, let pin,
+              currentFile(index, rowID: rowID, pageToken: pageToken)?.observation == file.observation else { return nil }
+        let selection = InboundFileSelection(file: file, pin: pin)
+        inboundFileStamp = selection.token
+        return selection
+    }
+
+    public func readInboundFile(_ choice: InboundFileSelection, index: Int, pageToken: UUID) async -> String? {
+        guard inboundFileStamp == choice.token,
+              currentFile(index, rowID: choice.file.id, pageToken: pageToken)?.observation == choice.file.observation
+        else { return nil }
+        discardInboundFile()
+        let stamp = inboundFileStamp
+        let text = try? await session.downloadInboundText(choice)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard inboundFileStamp == stamp,
+              currentFile(index, rowID: choice.file.id, pageToken: pageToken)?.observation == choice.file.observation
+        else { return nil }
+        return text
+    }
+
     private var sentBodyObservation: (id: UUID, target: SentDetailTarget, page: UUID)?
     private var sentFileStamp = UUID()
 

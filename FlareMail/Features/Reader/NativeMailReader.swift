@@ -26,6 +26,13 @@ struct NativeMailReader: View {
         let token: UUID
         let load: @MainActor () async -> AttributedString?
     }
+    struct Files {
+        let model: SelfHostedInbox
+        let page: UUID
+        let current: @MainActor () -> Bool
+    }
+
+    let files: Files?
     let formatting: Formatting?
     let browseLabel: (String) -> Void
 
@@ -247,12 +254,16 @@ struct NativeMailReader: View {
         .padding(.top, FlareMailDesign.Spacing.sm)
     }
 
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    @State private var activeFile: Int?
+    #endif
+
     private func attachmentSection(_ attachments: [ReadOnlyClient.InboundAttachment], omitted: Bool) -> some View {
         VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
             Text("Attachment information")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(Array(attachments.enumerated()), id: \.offset) { _, item in
+            ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .top, spacing: FlareMailDesign.Spacing.md) {
                     Image(systemName: "doc")
                         .foregroundStyle(FlareMailDesign.secondaryText)
@@ -277,10 +288,19 @@ struct NativeMailReader: View {
                             .foregroundStyle(FlareMailDesign.secondaryText)
                     }
                 }
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if let files, files.model.canCheckInboundFile(index, rowID: summary.id, pageToken: files.page) {
+                    InboundTextCheck(files: files, rowID: summary.id, name: item.filename,
+                                     index: index, active: $activeFile)
+                        .id(files.page)
+                }
+                #endif
             }
-            Text("Downloading attachments is not available.")
-                .font(.footnote)
-                .foregroundStyle(FlareMailDesign.secondaryText)
+            if files == nil {
+                Text("Downloading attachments is not available.")
+                    .font(.footnote)
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+            }
             if omitted {
                 Text("Some attachment details were omitted.")
                     .font(.footnote)
@@ -290,6 +310,108 @@ struct NativeMailReader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct InboundTextCheck: View {
+    let files: NativeMailReader.Files
+    let rowID, name: String
+    let index: Int
+    @Binding var active: Int?
+    @Environment(\.scenePhase) private var scene
+    @State private var request: Task<Void, Never>?
+    @State private var selection: InboundFileSelection?
+    @State private var text: String?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+            if scene == .active {
+                if active != index {
+                    Button("Check text attachment") {
+                        guard files.current(), request == nil else { return }
+                        active = index
+                        request = Task {
+                            guard current else { return }
+                            let choice = await files.model.checkInboundFile(index, rowID: rowID, pageToken: files.page)
+                            guard current else { return }
+                            selection = choice
+                            failed = choice == nil
+                            request = nil
+                        }
+                    }
+                    .accessibilityHint(Text(verbatim: name))
+                    .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                } else if let text {
+                    Button("Hide attachment text") { reset() }
+                        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    Text("SHA-256 verified").font(.subheadline)
+                    if text.isEmpty {
+                        Text("Empty text file")
+                    } else {
+                        ScrollView {
+                            Text(verbatim: text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .privacySensitive()
+                                .accessibilityIdentifier("inbound-verified-file")
+                        }
+                        .frame(height: 220)
+                    }
+                } else {
+                    if failed {
+                        Text("Could not verify this attachment. Reopen the message to check for changes.")
+                            .foregroundStyle(FlareMailDesign.warning)
+                    } else if let selection {
+                        LabeledContent("Size in bytes") { Text(verbatim: selection.byteCount.formatted()) }
+                        Text("Reported SHA-256").font(.subheadline)
+                        Text(verbatim: selection.sha256)
+                            .font(.system(.footnote, design: .monospaced))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Download and read text") {
+                            guard current, request == nil else { return }
+                            self.selection = nil
+                            request = Task {
+                                guard current else { return }
+                                let result = await files.model.readInboundFile(selection, index: index, pageToken: files.page)
+                                guard current else { return }
+                                text = result
+                                failed = result == nil
+                                request = nil
+                            }
+                        }
+                        .accessibilityHint(Text(verbatim: name))
+                        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    } else {
+                        ProgressView()
+                    }
+                    Button("Cancel", role: .cancel) { reset() }
+                        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .onChange(of: active) { _, next in if next != index { reset() } }
+        .onChange(of: scene) { _, value in if value != .active { reset() } }
+        .onDisappear { reset() }
+    }
+
+    private var current: Bool {
+        !Task.isCancelled && active == index && scene == .active && files.current()
+    }
+
+    private func reset() {
+        request?.cancel()
+        request = nil
+        selection = nil
+        text = nil
+        failed = false
+        if active == index {
+            files.model.discardInboundFile()
+            active = nil
+        }
+    }
+}
+#endif
+
 private struct PlainMessageBody: View {
     let plain: String
 

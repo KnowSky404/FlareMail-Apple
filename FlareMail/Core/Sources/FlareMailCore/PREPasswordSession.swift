@@ -1354,22 +1354,23 @@ extension PREPasswordSession {
         return try SentDeliveryTimeline(result.data, target: target, status: status)
     }
 
-    private func sentFileGET(_ target: SentDetailTarget, file: SentAttachmentSummary,
-                             selection: SentFileSelection?) async throws -> Reply {
+    private func textFileGET(_ id: String, scope: TextFilePin.Scope, fileID: String, pin: TextFilePin?) async throws -> Reply {
         try Task.checkCancellation()
-        guard authenticated, !closed, !target.isSearch, file.supportsTextDownload,
-              target.id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil else { throw Failure.denied }
-        let path = "/api/workspace/messages/\(target.id)/attachments/\(file.id)/export"
+        let validID = scope == .sent ? id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil
+            : id.wholeMatch(of: #/email:[a-zA-Z0-9_-]{1,128}/#) != nil
+        guard authenticated, !closed, validID, fileID.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil
+        else { throw Failure.denied }
+        let path = "/api/workspace/messages/\(id)/attachments/\(fileID)/export"
         let url = serviceOrigin.url.appending(path: path).appending(queryItems: [
-            .init(name: "entityKind", value: "message"), .init(name: "folder", value: "sent"),
-            .init(name: "mode", value: selection == nil ? "metadata" : "download")
+            .init(name: "entityKind", value: scope.kind), .init(name: "folder", value: scope.folder),
+            .init(name: "mode", value: pin == nil ? "metadata" : "download")
         ])
         guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
         var request = URLRequest(url: url)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        if let selection {
-            request.setValue(selection.revision, forHTTPHeaderField: "X-Attachment-Revision")
-            request.setValue(file.sha256, forHTTPHeaderField: "X-Attachment-SHA256")
+        if let pin {
+            request.setValue(pin.revision, forHTTPHeaderField: "X-Attachment-Revision")
+            request.setValue(pin.sha256, forHTTPHeaderField: "X-Attachment-SHA256")
         }
         let stamp = generation
         let response = try await exchange(request)
@@ -1386,13 +1387,25 @@ extension PREPasswordSession {
     }
 
     func checkSentFile(_ target: SentDetailTarget, file: SentAttachmentSummary) async throws -> SentFileSelection {
-        let result = try await sentFileGET(target, file: file, selection: nil)
+        guard !target.isSearch, file.supportsTextDownload else { throw Failure.denied }
+        let result = try await textFileGET(target.id, scope: .sent, fileID: file.id, pin: nil)
         return try SentFileSelection(target, file, metadata: result.body)
     }
 
     func downloadSentText(_ selection: SentFileSelection) async throws -> String? {
-        let result = try await sentFileGET(selection.target, file: selection.file, selection: selection)
+        let result = try await textFileGET(selection.target.id, scope: .sent, fileID: selection.file.id, pin: selection.pin)
         return selection.verifiedText(result.body, headers: result.fileHeaders)
+    }
+
+    func checkInboundFile(_ file: InboundFileTarget) async throws -> TextFilePin {
+        let reply = try await textFileGET(file.id, scope: .inbox, fileID: file.fileID, pin: nil)
+        return try TextFilePin(owner: file.owner, id: file.id, scope: .inbox, fileID: file.fileID,
+                               filename: file.filename, size: file.size, metadata: reply.body)
+    }
+
+    func downloadInboundText(_ choice: InboundFileSelection) async throws -> String? {
+        let result = try await textFileGET(choice.file.id, scope: .inbox, fileID: choice.file.fileID, pin: choice.pin)
+        return choice.pin.verifiedText(result.body, headers: result.fileHeaders)
     }
 
     private func searchGET(_ scope: ActiveSearchScope, selection: ActiveSearchScope.Selection? = nil) async throws -> Data {

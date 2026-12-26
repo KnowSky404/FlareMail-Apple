@@ -543,6 +543,48 @@ extension SelfHostedInbox {
                     "limit":20,"messages":[],"hasMore":false,"nextCursor":null}}}
                     """.utf8))
                 }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-inbound-file") {
+                    if url.path == "/api/workspace/mailbox", url.query == "folder=inbox" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","query":"","filter":"all",
+                        "identityFilter":null,"category":"all","deliveryStatus":null,"labelId":null,"limit":40,"nextCursor":null,"hasMore":false,
+                        "messages":[{"id":"email:mail-1","entityKind":"inbound","ownerUserId":"owner","source":"inbound","folder":"inbox",
+                        "fromName":"Sender","fromEmail":"sender@example.test","toEmail":"owner@example.test","subject":"Field notes",
+                        "envelopeRecipient":"owner@example.test","recipientAddressId":"desk","sentAt":"2026-08-20T00:00:00Z",
+                        "read":false,"starred":false,"hasAttachments":true,"archivedAt":null,"preview":"Inbox preview","body":""}]}}}
+                        """.utf8))
+                    }
+                    if url.path == "/api/workspace/messages/email:mail-1/detail", url.query == nil {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"detail":{"body":"Field report","envelopeRecipient":"owner@example.test",
+                        "date":"2026-08-20T00:00:00Z","recipientAddressId":"desk","attachments":[{"id":"attachment-1","filename":"中文.txt",
+                        "inline":false,"contentType":"text/plain","size":11,"contentId":null,
+                        "downloadUrl":"/api/workspace/messages/email%3Amail-1/attachments/attachment-1"}]}}}
+                        """.utf8))
+                    }
+                    if url.path == "/api/workspace/messages/email:mail-1/attachments/attachment-1/export" {
+                        if url.query == "entityKind=inbound&folder=inbox&mode=metadata" {
+                            return .init(status: 200, body: Data("""
+                            {"ok":true,"data":{"version":2,"ownerUserId":"owner","id":"email:mail-1","entityKind":"inbound","folder":"inbox",
+                            "attachmentId":"attachment-1","filename":"中文.txt","contentType":"text/plain","size":11,"inline":false,"contentId":null,"disposition":"attachment","state":"ready",
+                            "sha256":"d67e08ade6e823c063affb00fea95adabffa75cf1a660d8fcea3223d68e8e44d",
+                            "exportRevision":"v2.45d9693bf12f2801bc950dcf4996319c51d908abcd0397552913b56bc5c676a3"}}
+                            """.utf8))
+                        }
+                        guard url.query == "entityKind=inbound&folder=inbox&mode=download",
+                              request.value(forHTTPHeaderField: "X-Attachment-Revision") == "v2.45d9693bf12f2801bc950dcf4996319c51d908abcd0397552913b56bc5c676a3",
+                              request.value(forHTTPHeaderField: "X-Attachment-SHA256") == "d67e08ade6e823c063affb00fea95adabffa75cf1a660d8fcea3223d68e8e44d"
+                        else { return .init(status: 409, body: Data()) }
+                        let tamper = ProcessInfo.processInfo.arguments.contains("--fixture-file-tamper")
+                        return .init(status: 200, body: Data((tamper ? "first bytex" : "first bytes").utf8), fileHeaders: [
+                            "content-type": "application/octet-stream",
+                            "content-length": "11",
+                            "x-attachment-revision": "v2.45d9693bf12f2801bc950dcf4996319c51d908abcd0397552913b56bc5c676a3",
+                            "content-disposition": "attachment; filename=\"__.txt\"; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt",
+                            "content-digest": "sha-256=:1n4IreboI8Bjr/sA/qla2r/6dc8aZg2PzqMiPWjo5E0=:"
+                        ])
+                    }
+                }
                 // Synthetic Web #71 Inbox responses at their original fixture clock.
                 if ProcessInfo.processInfo.arguments.contains("--fixture-inbound-search") {
                     if url.path == "/api/workspace/mailbox", url.query == "folder=inbox&q=alert" {
