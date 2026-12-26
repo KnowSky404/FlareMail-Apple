@@ -253,15 +253,24 @@ final class SelfHostedInboxUITests: XCTestCase {
         try checkInboxProof(missingKey: false, paging: true)
     }
 
-    @MainActor private func checkInboxProof(missingKey: Bool, paging: Bool = false) throws {
+    @MainActor func testWorkspaceInboxProofReadsTextWithoutMarkingRead() throws {
+        try checkInboxProof(missingKey: false, workspace: true)
+    }
+
+    @MainActor func testWorkspaceInboxMissingKeyKeepsSummary() throws {
+        try checkInboxProof(missingKey: true, workspace: true)
+    }
+
+    @MainActor private func checkInboxProof(missingKey: Bool, paging: Bool = false, workspace: Bool = false) throws {
         let app = try launchEditableFixture(audit: true, inboxSearch: true, missingKey: missingKey, paging: paging)
         selectWorkspaceTab(app, "Mail")
         let search = app.textFields["Search this mailbox"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
-        search.typeText("alert")
+        let term = workspace ? "Alpha" : "alert"
+        search.typeText(term)
         app.buttons["Search"].tap()
-        let row = app.buttons["Inbound alert"]
+        let row = app.buttons[workspace ? "Alpha incident" : "Inbound alert"]
         let probe = app.staticTexts["fixture-read-audit"]
         let show = app.buttons["inbox-search-verify"]
         let text = app.staticTexts["inbox-search-text"]
@@ -269,6 +278,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         for visit in 0..<2 {
             XCTAssertTrue(row.waitForExistence(timeout: 8))
             XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+            if workspace {
+                let value = try XCTUnwrap(row.value as? String)
+                XCTAssertTrue(value.hasPrefix("Zed, zed@example.test, "))
+                XCTAssertTrue(value.contains("Starred"))
+                XCTAssertFalse(value.contains("ada@example.test"))
+            }
             row.tap()
             XCTAssertTrue(app.navigationBars["Review search result"].waitForExistence(timeout: 8))
             XCTAssertFalse(text.exists || app.staticTexts["mail-reader-body"].exists)
@@ -277,10 +292,13 @@ final class SelfHostedInboxUITests: XCTestCase {
             }
             if visit == 0 {
                 XCTAssertTrue(show.waitForExistence(timeout: 8))
+                if workspace {
+                    XCTAssertTrue(app.staticTexts["Verification also checks the saved recipient address."].exists)
+                }
                 show.tap()
                 if !missingKey {
                     XCTAssertTrue(text.waitForExistence(timeout: 8))
-                    XCTAssertEqual(text.label, "incoming body")
+                    XCTAssertEqual(text.label, workspace ? "body z" : "incoming body")
                 }
                 let dwell = expectation(description: "Beyond the ordinary reader dwell")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { dwell.fulfill() }
@@ -293,10 +311,11 @@ final class SelfHostedInboxUITests: XCTestCase {
                 XCTAssertFalse(text.exists || show.exists)
             }
             XCTAssertFalse(app.webViews.firstMatch.exists || app.buttons["Review attachments"].exists)
+            XCTAssertFalse(app.buttons["Reply"].exists || app.buttons["Edit locally"].exists)
             app.buttons["Done"].tap()
             XCTAssertTrue(row.waitForExistence(timeout: 8))
             XCTAssertEqual(probe.label, "0")
-            XCTAssertEqual(search.value as? String, "alert")
+            XCTAssertEqual(search.value as? String, term)
         }
     }
 
@@ -317,6 +336,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         let show = app.buttons["sent-show-text"]
         for _ in 0..<2 {
             XCTAssertTrue(result.waitForExistence(timeout: 8))
+            let value = result.value as? String ?? ""
+            XCTAssertTrue(value.hasPrefix("To: desk@juniper.example, "))
+            XCTAssertFalse(value.contains("Unread"))
             XCTAssertFalse(original.exists)
             result.tap()
             XCTAssertTrue(show.waitForExistence(timeout: 8))

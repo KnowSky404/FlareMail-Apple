@@ -92,7 +92,8 @@ private actor IdentityProofFixture {
             #"{"legacy":{"folder":"inbox","section":"inbox","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"carol@example.test","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","body":"","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"alert\"","filter":"unread","category":"primary","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]},"page":{"version":1,"folder":"inbox","query":"subject:\"alert\"","filter":"unread","category":"primary","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"limit":40,"messages":[{"id":"email:incoming-1","entityKind":"inbound","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Inbound alert","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"deliveryStatus":null,"revision":"rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU","expiresAt":1700000300,"proof":"sp1.1700000300.rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU.szcdpNSVOVlVvkNLQvFHWlTtieDu2CIoQKfFnGf_Ubk"}],"nextCursor":null,"hasMore":false},"text":{"version":1,"id":"email:incoming-1","entityKind":"inbound","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU","expiresAt":1700000300,"body":"incoming body","bodyState":"text"}}"#,
             #"{"legacy":{"folder":"inbox","section":"inbox","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"carol@example.test","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","body":"","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]},"page":{"version":1,"folder":"inbox","query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"limit":40,"messages":[{"id":"email:incoming-1","entityKind":"inbound","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Inbound alert","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"deliveryStatus":null,"revision":"rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU","expiresAt":1700000300,"proof":"sp1.1700000300.rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU.CSBgalJNyY1w6jZVXcX2I6anCFQyROaWayBEJYCBoM0"}],"nextCursor":null,"hasMore":false},"text":{"version":1,"id":"email:incoming-1","entityKind":"inbound","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU","expiresAt":1700000300,"body":"incoming body","bodyState":"text"}}"#,
             #"{"legacy":{"folder":"sent","section":"sent","messages":[{"id":"sent-1","folder":"sent","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","recipientAddressId":null,"toEmail":"bob@example.test","subject":"Delivery report","body":"","sentAt":"2026-08-13T09:00:00.000Z","read":true,"starred":false,"deliveryStatus":"delivered","entityKind":"message","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"report\"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]},"page":{"version":1,"folder":"sent","query":"subject:\"report\"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"limit":40,"messages":[{"id":"sent-1","entityKind":"message","folder":"sent","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Delivery report","sentAt":"2026-08-13T09:00:00.000Z","read":true,"starred":false,"deliveryStatus":"delivered","revision":"PvQBbWtlLrxGH9SmiUojBtT2Iy8NStAbupflCSpQ9nM","expiresAt":1700000300,"proof":"sp1.1700000300.PvQBbWtlLrxGH9SmiUojBtT2Iy8NStAbupflCSpQ9nM.Go_evLU40VmfDO6rX94juI1NCr9Q3u6n-8nzH24ojhs"}],"nextCursor":null,"hasMore":false},"text":{"version":1,"id":"sent-1","entityKind":"message","domainId":"zone","addressId":"addr","folder":"sent","ownerUserId":"user-1","status":"active","revision":"PvQBbWtlLrxGH9SmiUojBtT2Iy8NStAbupflCSpQ9nM","expiresAt":1700000300,"body":"sent body","bodyState":"text"}}"#,
-            #"{"legacy":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","toEmail":"d@example.test","subject":"Draft alert","body":"","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","entityKind":"draft","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]},"page":{"version":1,"folder":"drafts","query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"limit":40,"messages":[{"id":"draft-1","entityKind":"draft","folder":"drafts","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Draft alert","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","revision":"xWPYPl_yrr3X6kXNRIhWslMaxm14G39UZEBflK249P8","expiresAt":1700000300,"proof":"sp1.1700000300.xWPYPl_yrr3X6kXNRIhWslMaxm14G39UZEBflK249P8.sLscCu9XBsf2pLi7Npd4n4a6CJpdMNzbQUyDgcdqoe0"}],"nextCursor":null,"hasMore":false},"text":{"version":1,"id":"draft-1","entityKind":"draft","domainId":"zone","addressId":"addr","folder":"drafts","ownerUserId":"user-1","status":"active","revision":"xWPYPl_yrr3X6kXNRIhWslMaxm14G39UZEBflK249P8","expiresAt":1700000300,"body":"draft body","bodyState":"text"}}"#
+            #"{"legacy":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","toEmail":"d@example.test","subject":"Draft alert","body":"","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","entityKind":"draft","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]},"page":{"version":1,"folder":"drafts","query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"limit":40,"messages":[{"id":"draft-1","entityKind":"draft","folder":"drafts","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Draft alert","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","revision":"xWPYPl_yrr3X6kXNRIhWslMaxm14G39UZEBflK249P8","expiresAt":1700000300,"proof":"sp1.1700000300.xWPYPl_yrr3X6kXNRIhWslMaxm14G39UZEBflK249P8.sLscCu9XBsf2pLi7Npd4n4a6CJpdMNzbQUyDgcdqoe0"}],"nextCursor":null,"hasMore":false},"text":{"version":1,"id":"draft-1","entityKind":"draft","domainId":"zone","addressId":"addr","folder":"drafts","ownerUserId":"user-1","status":"active","revision":"xWPYPl_yrr3X6kXNRIhWslMaxm14G39UZEBflK249P8","expiresAt":1700000300,"body":"draft body","bodyState":"text"}}"#,
+            #"{"legacy":{"folder":"inbox","section":"inbox","messages":[{"id":"inbox-z","folder":"inbox","source":"workspace","inboxCategory":"primary","fromName":"Zed","fromEmail":"zed@example.test","senderAddressId":null,"recipientAddressId":"addr","toEmail":"ada@example.test","subject":"Alpha incident","preview":"preview z","body":"","sentAt":"2026-08-13T12:00:00.000Z","read":false,"starred":true,"deliveryStatus":null,"entityKind":"message","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"Alpha\"","filter":"unread","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]},"page":{"version":1,"folder":"inbox","query":"subject:\"Alpha\"","filter":"unread","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"limit":40,"messages":[{"id":"inbox-z","entityKind":"message","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Alpha incident","sentAt":"2026-08-13T12:00:00.000Z","read":false,"starred":true,"deliveryStatus":null,"revision":"t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU","expiresAt":1700000300,"proof":"sp1.1700000300.t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU.ZkmqKIGUydnWD1vDpW0kskuO7EZl5H4jjE6ZgLSA7ks"}],"nextCursor":null,"hasMore":false},"text":{"version":1,"id":"inbox-z","entityKind":"message","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU","expiresAt":1700000300,"body":"body z","bodyState":"text"}}"#
         ][index])
         let paged = fault.hasPrefix("page")
         if paged {
@@ -105,10 +106,10 @@ private actor IdentityProofFixture {
         let kind = index == 1 || index == 2 ? "domain" : "address"
         let key = kind == "domain" ? "zone" : "addr"
         let identity = "identity=\(kind):\(key)"
-        let folder = ["inbox","inbox","sent","drafts"][index]
+        let folder = ["inbox","inbox","sent","drafts","inbox"][index]
         let category = index == 0 ? "&category=primary" : ""
-        let filter = index == 0 ? "unread" : "all"
-        let query = "subject:%22" + (index == 2 ? "report" : "alert") + "%22"
+        let filter = index == 0 || index == 4 ? "unread" : "all"
+        let query = "subject:%22" + (["alert","alert","report","alert","Alpha"][index]) + "%22"
         let scope = "folder=\(folder)&query=\(query)&filter=\(filter)\(category)&\(identity)"
         var data: JSON
         switch url.path {
@@ -124,7 +125,7 @@ private actor IdentityProofFixture {
             #expect(url.query == identity)
             data = ["metricsScope":["identityFilter":["kind":kind,"id":key]],"metrics":try object(#"{"inboxCount":3,"unreadCount":2,"sentCount":1,"draftsCount":1,"archiveCount":0,"starredCount":2,"trashCount":0}"#)]
         case mailbox:
-            let base = "folder=\(folder)&\(identity)&limit=20" + (index == 0 ? "&filter=unread" : "") + category
+            let base = "folder=\(folder)&\(identity)&limit=20" + (filter == "unread" ? "&filter=unread" : "") + category
             if url.query == base {
                 legacy["messages"] = [JSON]()
                 legacy["query"] = ""
@@ -132,7 +133,7 @@ private actor IdentityProofFixture {
                 #expect(url.query == base + "&q=" + query)
                 var row = try #require((legacy["messages"] as? [JSON])?.first)
                 switch fault {
-                case "mailbox": row[index < 2 ? "toEmail" : "fromEmail"] = "other@example.test"
+                case "mailbox": row[folder == "inbox" ? "toEmail" : "fromEmail"] = "other@example.test"
                 case "envelope": row["envelopeRecipient"] = "other@example.test"
                 case "unknownStar": row["starred"] = nil
                 case "malformed": row["toEmail"] = ["unexpected"]
@@ -207,18 +208,18 @@ private actor IdentityProofFixture {
     let domain = index == 1 || index == 2
     let option = try #require(model.identityCounts.options.first { $0.kind == (domain ? .domain : .address) })
     await model.showCounts(for: option)
-    let scope: IdentityMail.Scope = [.unread,.inbox,.sent,.drafts][index]
+    let scope: IdentityMail.Scope = [.unread,.inbox,.sent,.drafts,.unread][index]
     await model.showIdentityMail(scope, category: index == 0 ? .primary : .all)
     let page = try #require(model.identityCounts.mail)
     var criteria = MailboxSearchForm()
-    criteria.subject = index == 2 ? "report" : "alert"
+    criteria.subject = ["alert","alert","report","alert","Alpha"][index]
     await model.reviseIdentityMail(page, .search(criteria))
     #expect(await service.requests.count == 5)
     return model
 }
 
 @Test @MainActor func identityProofRetainsDirectoryFolderAndUnread() async throws {
-    for index in 0..<4 {
+    for index in 0..<5 {
         let service = IdentityProofFixture("", index)
         let model = try await identityProofModel(service)
         let page = try #require(model.identityCounts.mail)
@@ -228,8 +229,8 @@ private actor IdentityProofFixture {
         #expect(model.identityCounts.mail?.reading == nil)
         #expect(await service.requests.count == 5)
         await model.verifyIdentityText(row)
-        #expect(model.identityCounts.mail?.reading?.text == ["incoming body","incoming body","sent body","draft body"][index])
-        #expect(model.identityCounts.mail?.rows.first?.read == (index >= 2))
+        #expect(model.identityCounts.mail?.reading?.text == ["incoming body","incoming body","sent body","draft body","body z"][index])
+        #expect(model.identityCounts.mail?.rows.first?.read == (index == 2 || index == 3))
         #expect(model.inboxUnreadCount == 8 && model.identityCounts.totals?.unreadCount == 2)
         #expect(model.selectedServerDraft == nil && model.localDraftStage == nil)
         model.closeIdentityText()
@@ -289,6 +290,17 @@ private actor IdentityProofFixture {
         await model.verifyIdentityText(row)
         #expect(model.identityCounts.mail?.reading?.text == (mode == "pageOK" ? "incoming body" : nil))
         #expect(await service.requests.count == (mode == "pageOK" ? 9 : mode == "pageDrift" ? 8 : 7))
+    }
+}
+@Test @MainActor func identityProofRejectsWrongWorkspaceRecipient() async throws {
+    for fault in ["mailbox","envelope","drift","domain","bodyDomain"] {
+        let service = IdentityProofFixture(fault, 4)
+        let model = try await identityProofModel(service)
+        let row = try #require(model.identityCounts.mail?.rows.first)
+        await model.verifyIdentityText(row)
+        #expect(model.identityCounts.mail?.reading?.text == nil)
+        let count = ["mailbox":5,"envelope":5,"drift":6,"domain":7,"bodyDomain":8][fault]
+        #expect(await service.requests.count == count)
     }
 }
 #endif

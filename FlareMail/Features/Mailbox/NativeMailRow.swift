@@ -12,8 +12,9 @@ struct NativeMailRow: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var inbound: Bool { row.source == .inbound }
-    private var unread: Bool { inbound && !row.read }
+    // Workspace storage serves both directions. Use the underlying folder for presentation.
+    private var received: Bool { row.folder == .inbox }
+    private var unread: Bool { received && !row.read }
     private var starred: Bool { row.starred == true }
     private var name: String { NativeMailDisplay.plain(row.fromName, limit: 160) }
     private var senderAddress: String { NativeMailDisplay.plain(row.fromEmail, limit: 254) }
@@ -24,7 +25,7 @@ struct NativeMailRow: View {
     }
     private var snippet: String { NativeMailDisplay.plain(row.preview, limit: 360) }
     private var counterpart: String {
-        if !inbound {
+        if !received {
             return recipient.isEmpty ? String(localized: "Recipient unavailable") : recipient
         }
         if name.isEmpty {
@@ -105,7 +106,7 @@ struct NativeMailRow: View {
     }
 
     @ViewBuilder private var counterpartLabel: some View {
-        if inbound {
+        if received {
             Text(verbatim: counterpart)
                 .font(.body.weight(unread ? .semibold : .medium))
                 .foregroundStyle(FlareMailDesign.primaryText)
@@ -148,10 +149,10 @@ struct NativeMailRow: View {
     }
 
     private var accessibilitySummary: String {
-        var parts = [inbound ? counterpart : String(localized: "To: \(counterpart)")]
-        if inbound, !senderAddress.isEmpty, senderAddress != counterpart { parts.append(senderAddress) }
+        var parts = [received ? counterpart : String(localized: "To: \(counterpart)")]
+        if received, !senderAddress.isEmpty, senderAddress != counterpart { parts.append(senderAddress) }
         if let dateLabel { parts.append(dateLabel) }
-        if inbound { parts.append(unread ? String(localized: "Unread") : String(localized: "Read")) }
+        if received { parts.append(unread ? String(localized: "Unread") : String(localized: "Read")) }
         if starred { parts.append(String(localized: "Starred")) }
         if isSelected { parts.append(String(localized: "Selected")) }
         if isLoading { parts.append(String(localized: "Loading message…")) }

@@ -1263,3 +1263,33 @@ label section. Do not turn a section into an Inbox search.
   drop late results and clear the opening on Back, scene exit, dismissal,
   expiry or identity change. Preserve the query, counts, unread state and
   sender choice. No credential storage, retries, downloads or writes.
+
+### P1-WI v1 · Workspace Inbox search text · C3 / R3
+
+One Apple writer, independent exact review. Web 758d8f820f59c90417e6c452a302727c07bd36f6,
+workspace/shared.ts mapWorkspaceMessageRow, db/active-search.ts and
+workspace/active-search.ts. Extends AI1 and ISR1 to managed inward
+workspace_messages rows. This source uses entityKind message with an
+unprefixed ID. email_messages still requires inbound with an email: ID.
+
+- WI1. Select an Inbox search summary without reading. A separate tap can
+  verify literal text. Bind the exact Owner, typed active row, recipient
+  address ID, sent time, subject, flags, query and filter. Reject reserved
+  ID aliases, conflicting evidence and other folders. No generic ID lookup.
+- WI2. Web requires inbound direction, active Inbox, matching managed
+  address, enabled domain and search index. In Owner-wide search, after
+  selecting a proof, check the saved directory against its Owner, domain,
+  address ID and the summary's exact To mailbox before requesting text.
+  For a scoped search use the existing ISR directory recheck, including
+  the saved name, and keep its filter on every page and body request.
+  No directory lookup on selection alone. No atomic directory snapshot
+  across requests is implied.
+- WI3. Apply AP1–3 limits and session/revision checks. Reject late pages,
+  changed mailbox, missing key, stale proof and changed scope. Keep
+  summaries, suppress retry until refresh, retire 401 and clear on exit.
+  No automatic read, labels, reply, attachment requests or mailbox edits
+  from the proof reader. Unsearched and Archive read routes are unchanged.
+- WI4. Use the underlying folder to display the sender and unread state
+  for received rows, including archived rows. Check the accessible sender,
+  unread and star values on return. Sent retains its recipient and omits
+  unread status. Storage-specific action permissions remain unchanged.
