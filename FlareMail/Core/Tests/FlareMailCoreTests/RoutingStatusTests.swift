@@ -51,6 +51,54 @@ private let routingJSON = """
     #expect(throws: (any Error).self) { try RoutingStatus.parse(legacy) }
 }
 
+private let senderJSON = #"""
+{"ok":true,"data":{"domains":[
+{"id":"a","owner_user_id":"owner","domain_name":"books.invalid","enabled":1,"unknown_recipient_policy":"collect",
+"catch_all_target":"external","resend_status":"verified","resend_sending_status":"enabled"}],
+"addresses":[
+{"id":"a","domain_id":"a","owner_user_id":"owner","email":"team@books.invalid","receive_enabled":1,"send_enabled":1,
+"lifecycle_status":"active","routing_state":"active","operation_token":"secret","display_name":"Library",
+"signature":"Welcome\n<b>books</b>","is_default_sender":1,"deleted_at":null,"updated_at":"2026-02-01T10:00:00.000Z"},
+{"id":"b","domain_id":"a","owner_user_id":"owner","email":"desk@books.invalid","receive_enabled":1,"send_enabled":0,
+"lifecycle_status":"active","routing_state":"imported","display_name":"","signature":"",
+"is_default_sender":0,"deleted_at":null,"updated_at":"2026-02-02T10:00:00.000Z"}]}}
+"""#
+
+@Test func savedSenderRequiresExactTypedCurrentAddress() throws {
+    let bytes = Data(senderJSON.utf8)
+    let saved = try RoutingStatus.parse(bytes)
+    let rows = saved.addresses(matching: "", state: .active)
+    let first = try #require(rows.first)
+    let second = try #require(rows.last)
+    #expect(saved.supportsSender(first))
+    #expect(!String(reflecting: saved).contains("Library"))
+    #expect(!String(reflecting: saved).contains("Welcome"))
+    let value = try saved.sender(first, from: bytes)
+    #expect(value.displayName == "Library" && value.signature == "Welcome\n<b>books</b>" && value.isDefault)
+    #expect(!String(reflecting: value).contains("secret"))
+    let empty = try saved.sender(second, from: bytes)
+    #expect(empty.signature.isEmpty && empty.displayName.isEmpty && !empty.isDefault)
+    #expect(try !RoutingStatus.parse(bytes).supportsSender(first))
+    let legacy = try RoutingStatus.parse(Data(routingJSON.utf8))
+    #expect(legacy.addresses(matching: "", state: .all).allSatisfy { !legacy.supportsSender($0) })
+    for (old, new) in [
+        (#""owner""#, #""other""#), (#""email":"team"#, #""email":"help"#),
+        (#""domain_id":"a""#, #""domain_id":"x""#), ("2026-02-01", "2026-02-02"),
+        (#""deleted_at":null,"#, ""), (#""deleted_at":null"#, #""deleted_at":"gone""#),
+        (#""is_default_sender":0"#, #""is_default_sender":1"#), (#""is_default_sender":1"#, #""is_default_sender":0"#),
+        (#""lifecycle_status":"active""#, #""lifecycle_status":"disabled""#),
+        (#""routing_state":"active""#, #""routing_state":"deleting""#),
+        (#""send_enabled":1"#, #""send_enabled":0"#),
+        (#""display_name":"Library","#, ""), ("Library", String(repeating: "x", count: 129)),
+        ("Welcome", String(repeating: "字", count: 5500)), ("Welcome", #"\u202E"#),
+        ("Library", #"X\nY"#), (#""signature":"Welcome\n<b>books</b>","#, "")
+    ] {
+        let changed = Data(senderJSON.replacingOccurrences(of: old, with: new).utf8)
+        #expect(bytes != changed)
+        #expect(throws: (any Error).self) { try saved.sender(first, from: changed) }
+    }
+}
+
 private actor RoutingFixture {
     private var signedIn = false
     private var gate: CheckedContinuation<Void, Never>?
@@ -74,6 +122,13 @@ private actor RoutingFixture {
         if url.path == "/api/workspace/mail-identities" {
             #expect(url.query == nil)
             reads += 1
+            if mode.hasPrefix("sender") {
+                if reads == 2 && mode != "sender" {
+                    await withCheckedContinuation { gate = $0 }
+                    if mode == "senderExpired" { return .init(status: 401, body: Data()) }
+                }
+                return .init(status: 200, body: Data(senderJSON.utf8))
+            }
             if mode == "late" || mode == "expired" {
                 await withCheckedContinuation { gate = $0 }
                 if mode == "expired" { return .init(status: 401, body: Data()) }
@@ -133,6 +188,51 @@ private actor RoutingFixture {
         await request.value
         #expect(model.routingStatus == nil && !model.routingLoading)
         #expect((model.reader == nil) == (mode == "expired"))
+    }
+}
+@Test @MainActor func savedSenderIsOneExplicitReadBoundToTheCurrentList() async throws {
+    let (model, service) = try await routingSession("sender")
+    await model.loadRoutingStatus()
+    let old = try #require(model.routingStatus?.addresses(matching: "", state: .active).first)
+    #expect(model.savedSender == nil && !model.mailboxEditsEnabled)
+    await model.loadSavedSender(old)
+    #expect(model.savedSender?.displayName == "Library")
+    #expect(await service.reads == 2)
+    await model.loadRoutingStatus()
+    #expect(model.savedSender == nil && model.senderSelection == nil)
+    await model.loadSavedSender(old)
+    #expect(await service.reads == 3)
+    let next = try #require(model.routingStatus?.addresses(matching: "", state: .active).last)
+    await model.loadSavedSender(next)
+    #expect(model.savedSender?.displayName == "" && model.inboxUnreadCount == 8 && !model.mailboxEditsEnabled)
+    await model.signOut()
+    #expect(model.savedSender == nil && model.senderSelection == nil && model.routingStatus == nil)
+}
+
+@Test @MainActor func savedSenderDoesNotResurrectAfterSwitchOrExpiry() async throws {
+    for mode in ["senderDelayed", "senderExpired"] {
+        let (model, service) = try await routingSession(mode)
+        await model.loadRoutingStatus()
+        let rows = try #require(model.routingStatus?.addresses(matching: "", state: .active))
+        let first = try #require(rows.first)
+        let second = try #require(rows.last)
+        let request = Task { await model.loadSavedSender(first) }
+        for _ in 0..<1000 {
+            if await service.waiting { break }
+            await Task.yield()
+        }
+        try #require(await service.waiting)
+        model.clearSavedSender()
+        request.cancel()
+        await model.loadSavedSender(second)
+        #expect(model.savedSender?.displayName == "")
+        await service.resume()
+        await request.value
+        if mode == "senderExpired" {
+            #expect(model.routingStatus == nil && model.savedSender == nil && model.reader == nil)
+        } else {
+            #expect(model.senderSelection == second.observation && model.savedSender?.signature == "")
+        }
     }
 }
 #endif

@@ -512,7 +512,37 @@ public final class SelfHostedInbox {
     public private(set) var routingLoading = false
     private var routingGeneration = UUID()
 
+    public private(set) var savedSender: RoutingStatus.Sender?
+    public private(set) var senderSelection: UUID?
+    public private(set) var senderLoading = false
+    private var senderGeneration = UUID()
+
+    public func clearSavedSender() {
+        senderGeneration = UUID()
+        savedSender = nil
+        senderSelection = nil
+        senderLoading = false
+    }
+
+    public func loadSavedSender(_ address: RoutingStatus.Address) async {
+        guard !retired, status == .ready, !Task.isCancelled, !routingLoading,
+              let routingStatus, routingStatus.supportsSender(address) else { return }
+        clearSavedSender()
+        let stamp = senderGeneration
+        senderSelection = address.observation
+        senderLoading = true
+        defer { if stamp == senderGeneration { senderLoading = false } }
+        do {
+            let value = try await session.savedSender(address, in: routingStatus)
+            guard !retired, status == .ready, stamp == senderGeneration, !Task.isCancelled else { return }
+            savedSender = value
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+        }
+    }
+
     public func clearRoutingStatus() {
+        clearSavedSender()
         routingGeneration = UUID()
         routingStatus = nil
         routingLoading = false

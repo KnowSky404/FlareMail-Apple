@@ -742,6 +742,55 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testSavedSenderDisclosureStaysWithOneAddress() throws {
+        let app = launchReadOnlyFixture()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        selectWorkspaceTab(app, "Settings")
+        let link = app.buttons["routing-status"]
+        _ = try XCTUnwrap(revealFormElement(app, link) ? link : nil)
+        link.tap()
+        XCTAssertTrue(app.staticTexts["books.invalid"].waitForExistence(timeout: 8))
+        app.buttons["Addresses"].tap()
+        let details = app.buttons["saved-sender-details"]
+        let show = app.buttons["saved-sender-signature"]
+        let name = app.staticTexts["Library team"]
+        let signature = app.staticTexts["<b>Library hours</b>"]
+        _ = try XCTUnwrap(revealFormElement(app, details) ? details : nil)
+        XCTAssertFalse(name.exists || signature.exists || show.exists)
+        details.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        let flag = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ AND value == %@", "Default sender", "No")
+        ).firstMatch
+        XCTAssertTrue(flag.exists)
+        _ = try XCTUnwrap(revealFormElement(app, show) ? show : nil)
+        XCTAssertFalse(signature.exists || app.staticTexts["Hidden synthetic content"].exists)
+        show.tap()
+        XCTAssertTrue(signature.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.webViews.firstMatch.exists || app.staticTexts["Former team"].exists)
+        show.tap()
+        XCTAssertTrue(signature.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(name.exists)
+        show.tap()
+        XCTAssertTrue(signature.waitForExistence(timeout: 5))
+        app.buttons["Refresh saved status"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(signature.exists || show.exists)
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        details.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        XCTAssertFalse(signature.exists)
+        details.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        app.buttons["address-state-filter"].tap()
+        app.buttons["Deleted"].tap()
+        XCTAssertTrue(app.staticTexts["old@books.invalid"].waitForExistence(timeout: 5))
+        XCTAssertFalse(details.exists || name.exists || signature.exists || app.staticTexts["Former team"].exists)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+    }
+
     @MainActor func testSavedRoutingFiltersAndRefreshWithoutMailboxChanges() throws {
         let app = launchReadOnlyFixture()
         let row = app.buttons["Your library hold is ready"]

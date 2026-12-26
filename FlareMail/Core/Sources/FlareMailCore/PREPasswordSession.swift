@@ -1331,6 +1331,12 @@ extension PREPasswordSession {
         try await IdentityCounts.catalog(savedIdentityData())
     }
 
+    func savedSender(_ address: RoutingStatus.Address, in list: RoutingStatus) async throws -> RoutingStatus.Sender {
+        let data = try await savedIdentityData()
+        try Task.checkCancellation()
+        return try list.sender(address, from: data)
+    }
+
     func savedRoutingStatus() async throws -> RoutingStatus {
         try await RoutingStatus.parse(savedIdentityData())
     }

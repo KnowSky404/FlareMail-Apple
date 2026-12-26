@@ -20,7 +20,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics and P5-E typed Sent timeline | bulk acknowledgement, reconciliation, retry, full threads and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
-| P6 management | Local appearance and connection settings, P6-L confirmed label creation, P6-R saved routing status and local filters | profile, mail-identities address/domain management, check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
+| P6 management | Local appearance and connection settings, P6-L confirmed label creation, P6-R saved routing status and local filters, P6-S saved sender details | profile, mail-identities address/domain management, check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials. P6-M Owner grant and activity summaries, P6-A Owner AI settings overview | AI settings and provider changes, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
 
@@ -1065,3 +1065,26 @@ those values or claim the wire contains only metadata.
   deletion generation checked atomically, an exact result receipt and
   reconciliation after uncertainty. It also requires session edit permission
   and explicit target confirmation in a separate client change.
+
+### P6-S v1 · Inspect a saved sender · C2 / R2
+
+One Apple writer, serial synthetic verification and independent review.
+Web a2969c27231cf36d27c551ff2f518a9e14c80c57, docs/API.md 207–219 and
+294–296, hooks.server.ts, workspace-api.ts, routes/api/workspace/mail-identities,
+db/mail-identities.ts, mail-identities/validation.ts and MailIdentityManager.svelte.
+GET lists saved rows for the session Owner, including deleted addresses and
+operational fields. The response is sensitive even if the view is collapsed.
+
+- SD1. Keep the routing list free of signature and display text. Only an
+  explicit tap on a current active address can reread that same directory.
+  Require one consistent Owner, exact domain and address IDs, email, active
+  lifecycle, explicit null deletion, flags and matching update stamp.
+  Legacy and ambiguous catalogs retain routing status only.
+- SD2. Show only the selected saved display name, default flag and update
+  time. Reveal its bounded plain-text signature separately. Empty values
+  have no inferred fallback. No links, HTML, provider fields, operation
+  tokens, logging, persistence or changes to From or sending permissions.
+- SD3. Clear on collapse, filter or tab change, refresh, inactivity and
+  sign-out. Suppress stale results and honor late 401. A saved default
+  does not establish current From eligibility. PATCH lacks a required
+  prior version and operation receipt. No account or mailbox writes.

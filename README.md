@@ -57,7 +57,7 @@ In the internal feature profile, the Owner can open Settings → AI overview to 
 
 In the internal feature profile, open Settings → MCP access and activity as the Owner. Review configured read scopes, counts for up to 100 returned grants and activity outcomes for up to 20 calls per page. Older activity replaces the page. Refresh returns to the latest page. The view hides client names, tools and request IDs. It cannot connect a client or change access.
 
-In the internal feature profile, open Settings → Routing status to search saved domains or email addresses and filter their states. Current addresses exclude deleted entries. Refresh reads the saved directory only. Catch-all targets and sending switches do not prove delivery or permission to send.
+In the internal feature profile, open Settings → Routing status to search saved domains or email addresses and filter their states. Current addresses exclude deleted entries. Refresh reads the saved directory only. Catch-all targets and sending switches do not prove delivery or permission to send. For supported active addresses, tap Saved sender details to check the saved display name, default flag and update time. This rereads the same directory. Reveal a signature separately as plain text. This view cannot edit settings or select a sender.
 
 In the internal feature profile, open Settings → Delivery statistics for a snapshot of active Sent mail across all identities. Refresh statistics updates the counts without changing your mailbox view. Queued includes submitting. Failed includes suppressed. Stale submissions are already in the queue group. Unavailable counts are never shown as zero.
 
