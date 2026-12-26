@@ -1386,3 +1386,24 @@ Use native space and accessibility constraints. No server capability or storage.
   Settings cannot mark a hidden message read. Returning to Mail preserves the
   existing explicit permission and visible dwell rules. No mailbox request,
   credential, cache, logging or file changes for a layout choice.
+
+### P2-TR v1 — Restore one deleted item (C3/R3)
+
+Apple owns one internal client change against Web 39b9cad058613374e61e555f3ae62d81f8d02087,
+schema 46, /api/workspace/trash/restore/v1 only. Supersedes the read-only
+restriction only inside the separate eligible subset. No deployment assumed.
+
+* TR1 Keep full Trash and filters intact. Explicitly load eligible pages. Match
+  the current Owner directory, exact address, domain, typed ID, source,
+  original folder, archive state, deletion time and generation-bound revision.
+* TR2 Recheck detail. Require default-off session editing and confirmation of
+  one frozen target and destination. Preserve split reader suspension and revoke
+  stale consent on lifecycle, session or selection changes.
+* TR3 Reserve an exclusive protected, backup-excluded lookup record before
+  one same-origin POST. Never store subject, address, body, revision or secrets.
+  Only query that operation after interruption. Check all receipt bindings.
+  An expired or absent receipt stays unresolved. Historical success doesn't
+  guarantee current membership. Refresh before relying on the destination.
+* TR4 Exercise collisions, re-deletion, loss, stale responses, missing schema,
+  retirement and explicit lookup with synthetic fixtures. No legacy write,
+  permanent deletion, bulk operation, release or read-state change.

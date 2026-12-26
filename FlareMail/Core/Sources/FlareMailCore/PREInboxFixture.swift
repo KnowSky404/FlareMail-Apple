@@ -647,6 +647,7 @@ extension SelfHostedInbox {
     }
 
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
+        let restore = RestoreUIFixture()
         let versions = DraftVersionFixture()
         let issue = IssueUIFixture()
         guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
@@ -655,6 +656,8 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-trash-restore"),
+               let reply = await restore.handle(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-layout-audit") {
                 await FixtureReadAudit.shared.recordLayout(path: url.path, method: request.httpMethod)
             }
@@ -1186,7 +1189,50 @@ extension SelfHostedInbox {
             let response = try await fixture.get(url)
             return .init(status: response.status, body: response.data)
         }
-        return SelfHostedInbox(origin: origin, session: session)
+        let inbox = SelfHostedInbox(origin: origin, session: session)
+        inbox.restoreRoot = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        return inbox
+    }
+}
+#endif
+
+#if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+private actor RestoreUIFixture {
+    private var receipt: Data?
+
+    func handle(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard let url = request.url else { return nil }
+        func reply(_ data: String) -> PREPasswordSession.Reply {
+            .init(status: 200, body: Data(#"{"ok":true,"data":\#(data)}"#.utf8))
+        }
+        if url.path == "/api/workspace/mail-identities" && request.httpMethod == "GET" {
+            return reply(#"{"domains":[{"id":"domain","owner_user_id":"owner","domain_name":"example.test"}],"addresses":[{"id":"addr","owner_user_id":"owner","domain_id":"domain","email":"owner@example.test"}]}"#)
+        }
+        guard url.path == "/api/workspace/trash/restore/v1" else { return nil }
+        let invalid = PREPasswordSession.Reply(status: 400, body: Data())
+        let row = #"{"id":"email:mail-1","entityKind":"inbound","ownerUserId":"owner","addressId":"addr","domainId":"domain","email":"owner@example.test","folder":"inbox","archivedAt":"2026-07-01T00:00:00Z","deletedAt":"2026-08-21T00:00:00Z","subject":"Field notes","revision":"cc420e235dd30f69b4aefed8ef85308ad862f5a471cad45b7ce886d8f929acfa","originalFolder":"archive"}"#
+        if url.query == "limit=20", request.httpMethod == "GET" {
+            return reply(#"{"version":1,"items":[\#(receipt == nil ? row : "")],"nextCursor":null}"#)
+        }
+        guard url.query == "folder=trash&entityKind=inbound&id=email%3Amail-1",
+              let parsed = try? JSONDecoder().decode(TrashRestoreItem.self, from: Data(row.utf8)) else { return invalid }
+        if request.httpMethod == "GET" {
+            if request.value(forHTTPHeaderField: "X-Trash-Revision") == parsed.revision, receipt == nil {
+                return reply(#"{"version":1,"item":\#(row)}"#)
+            }
+            guard let receipt, let op = request.value(forHTTPHeaderField: "X-Trash-Operation-Id"),
+                  let proof = try? RestoreProof(parsed, operation: op),
+                  request.value(forHTTPHeaderField: "X-Trash-Request-SHA256") == proof.digest else { return invalid }
+            return .init(status: 200, body: receipt)
+        }
+        guard request.httpMethod == "POST", receipt == nil,
+              let input = try? JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data()),
+              let op = input["operationId"], input["revision"] == parsed.revision, input["ownerUserId"] == "owner",
+              let proof = try? RestoreProof(parsed, operation: op) else { return invalid }
+        let now = ISO8601DateFormatter().string(from: Date())
+        let result = reply(#"{"operation":{"version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"inbound","id":"email:mail-1","operationId":"\#(op)","requestSha256":"\#(proof.digest)","folder":"inbox","archivedAt":"2026-07-01T00:00:00Z","restoredAt":"\#(now)","expiresAt":\#(proof.expires)}}"#)
+        receipt = result.body
+        return .init(status: 503, body: Data())
     }
 }
 #endif

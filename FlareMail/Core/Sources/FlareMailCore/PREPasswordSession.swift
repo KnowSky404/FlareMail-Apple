@@ -995,12 +995,14 @@ extension PREPasswordSession {
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
-                    url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" {
+                    url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
+                    url.path == "/api/workspace/trash/restore/v1" {
                     let maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
                     let (stream, response) = try await session.bytes(for: request)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
-                    guard http.statusCode == 200 else { return Reply(status: http.statusCode, body: Data()) }
+                    let conflict = url.path == "/api/workspace/trash/restore/v1" && http.statusCode == 409
+                    guard http.statusCode == 200 || conflict else { return Reply(status: http.statusCode, body: Data()) }
                     guard http.mimeType == "application/json", http.expectedContentLength <= maximum,
                           http.value(forHTTPHeaderField: "Content-Range") == nil else { throw Failure.invalidResponse }
                     var data = Data()
@@ -1009,7 +1011,7 @@ extension PREPasswordSession {
                         guard data.count < maximum else { throw Failure.invalidResponse }
                         data.append(byte)
                     }
-                    return Reply(status: 200, body: data)
+                    return Reply(status: http.statusCode, body: data)
                 }
                 if url.path.hasSuffix("/export") || url.path.hasSuffix("/export/v3") {
                     let binary = request.value(forHTTPHeaderField: "X-Attachment-Revision") != nil
@@ -1233,6 +1235,71 @@ extension PREPasswordSession {
         let response = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard response.status == 200, response.data.count <= 128 * 1024 else { throw Failure.invalidResponse }
         return response.data
+    }
+
+    enum RestoreRoute: Sendable {
+        case list(String?)
+        case detail(TrashRestoreItem)
+        case commit(TrashRestoreItem, RestoreProof)
+        case lookup(RestoreProof)
+    }
+
+    func restoreExchange(_ route: RestoreRoute) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let base = serviceOrigin.url.appending(path: "/api/workspace/trash/restore/v1")
+        func target(_ kind: String, _ id: String) throws -> URL {
+            guard ["draft", "message", "inbound"].contains(kind),
+                  id.wholeMatch(of: #/[A-Za-z0-9:_-]{1,256}/#) != nil,
+                  var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw Failure.invalidResponse }
+            let encoded = id.replacingOccurrences(of: ":", with: "%3A")
+            parts.percentEncodedQuery = "folder=trash&entityKind=\(kind)&id=\(encoded)"
+            guard let url = parts.url else { throw Failure.invalidResponse }
+            return url
+        }
+        var request: URLRequest
+        switch route {
+        case .list(let cursor):
+            var items = [URLQueryItem(name: "limit", value: "20")]
+            if let cursor {
+                guard cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil else { throw Failure.invalidResponse }
+                items.append(.init(name: "cursor", value: cursor))
+            }
+            request = URLRequest(url: base.appending(queryItems: items))
+        case .detail(let row):
+            request = URLRequest(url: try target(row.entityKind, row.id))
+            request.setValue(row.revision, forHTTPHeaderField: "X-Trash-Revision")
+        case .commit(let row, let proof):
+            guard try RestoreProof(row, operation: proof.operation) == proof,
+                  proof.expires > Int(Date().timeIntervalSince1970) else { throw Failure.invalidResponse }
+            request = URLRequest(url: try target(row.entityKind, row.id))
+            request.httpMethod = "POST"
+            request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(["operationId": proof.operation,
+                "ownerUserId": row.ownerUserId, "revision": row.revision])
+        case .lookup(let proof):
+            guard proof.valid else { throw Failure.invalidResponse }
+            request = URLRequest(url: try target(proof.kind, proof.id))
+            request.setValue(proof.operation, forHTTPHeaderField: "X-Trash-Operation-Id")
+            request.setValue(proof.digest, forHTTPHeaderField: "X-Trash-Request-SHA256")
+        }
+        guard let url = request.url, serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let stamp = generation
+        let reply = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.denied }
+        if reply.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard reply.body.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        return reply
     }
 
     func trashPage(cursor: String?) async throws -> TrashSummary.Page {
