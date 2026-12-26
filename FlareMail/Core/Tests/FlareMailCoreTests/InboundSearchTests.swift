@@ -1,0 +1,200 @@
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+import Foundation
+import Testing
+@testable import FlareMailCore
+
+// Frozen synthetic #71 exchange. No signing secret or actual session.
+private actor InboxProofService {
+    let fault: String
+    init(_ fault: String) { self.fault = fault }
+    private var signedIn = false
+    private(set) var requests: [String] = []
+    private var gate: CheckedContinuation<Void, Never>?
+    var waiting: Bool { gate != nil }
+    func release() { gate?.resume(); gate = nil }
+
+    func exchange(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        #expect(url.host == "search.synthetic.example")
+        if url.path == "/api/workspace/session" {
+            if request.httpMethod == "POST" { signedIn = true }
+            if request.httpMethod == "DELETE" { signedIn = false }
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"authenticated":\(signedIn),"authMode":"local","authConfigured":true}}
+            """.utf8))
+        }
+        #expect(request.httpMethod == "GET" && request.httpBody == nil && signedIn)
+        if url.path == "/api/workspace/mailbox/metrics" { return .init(status: 404, body: Data()) }
+        let proof = request.value(forHTTPHeaderField: "X-Search-Proof")
+        let mailbox = "/api/workspace/mailbox"
+        let unread = fault == "unread"
+        let filter = unread ? "unread" : "all"
+        if url.path == mailbox, url.query != (unread ? "folder=inbox&filter=unread&q=alert" : "folder=inbox&q=alert") {
+            let response = try BundledReadDemo.response(for: url, paginated: true)
+            return .init(status: response.status, body: response.data)
+        }
+        if url.path != mailbox { requests.append(url.path) }
+        typealias JSON = [String: Any]
+        func object(_ source: String) throws -> JSON {
+            let result = try JSONSerialization.jsonObject(with: Data(source.utf8))
+            guard let fields = result as? JSON else { throw PREPasswordSession.Failure.invalidResponse }
+            return fields
+        }
+        let signature = unread ? "sp1.1700000300.ILWAUIxAnAhFvcU53vL1DpRkVrLQ9jDucpiXAfEMy1s.8scjIPIriFFJOhfaNGZrfJMZAwn92vEyfkOJ2sjfJGQ" : "sp1.1700000300.ILWAUIxAnAhFvcU53vL1DpRkVrLQ9jDucpiXAfEMy1s.lU3gDpJdtgpuTOaK5zTSHsizzplO-ysXLK4uJlUHiIU"
+        var data: JSON
+        if url.path == mailbox || url.path == mailbox + "/search" {
+            #expect(proof == nil)
+            let legacy = url.path == mailbox
+            if !legacy {
+                #expect(url.query == "folder=inbox&query=alert&filter=\(filter)&limit=40")
+                if fault == "503" { return .init(status: 503, body: Data()) }
+                if fault == "latePage" { await withCheckedContinuation { gate = $0 } }
+            }
+            var page = try object(legacy
+                ? #"{"folder":"inbox","section":"inbox","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","inboxCategory":"primary","inboxCategoryOverride":null,"fromName":"Carol","fromEmail":"carol@example.test","toName":"ada","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","preview":"incoming preview","body":"","sentAt":"2026-08-13T13:00:00.000Z","labels":["Inbound","Cloudflare"],"hasAttachments":false,"read":false,"starred":false,"messageId":null,"inReplyTo":null,"references":null,"threadKey":null,"archivedAt":null,"searchSnippet":"Inbound \ue000alert\ue001","searchHitFields":["all"],"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"alert","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["all"],"metrics":{"inboxCount":3,"sentCount":1,"archiveCount":0,"draftsCount":1,"trashCount":0,"unreadCount":2,"starredCount":2,"queuedCount":0,"delayedCount":0,"failedCount":0,"bouncedCount":0,"complainedCount":0,"staleDeliveryCount":0}}"#
+                : #"{"version":1,"folder":"inbox","query":"alert","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"limit":40,"messages":[{"id":"email:incoming-1","entityKind":"inbound","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Inbound alert","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"deliveryStatus":null,"revision":"ILWAUIxAnAhFvcU53vL1DpRkVrLQ9jDucpiXAfEMy1s","expiresAt":1700000300,"proof":"sp1.1700000300.ILWAUIxAnAhFvcU53vL1DpRkVrLQ9jDucpiXAfEMy1s.lU3gDpJdtgpuTOaK5zTSHsizzplO-ysXLK4uJlUHiIU"}],"nextCursor":null,"hasMore":false}"#)
+            let rows = try #require(page["messages"] as? [JSON])
+            var row = try #require(rows.first)
+            if unread {
+                page["filter"] = filter
+                if !legacy { row["proof"] = signature }
+            }
+            if legacy {
+                switch fault {
+                case "noOwner": row["ownerUserId"] = nil
+                case "wrongKind": row["entityKind"] = "message"
+                case "noRecipient": row["recipientAddressId"] = NSNull()
+                case "archived": row["archivedAt"] = "now"
+                case "wrongQuery": page["query"] = "different"
+                case "filter": page["filter"] = "starred"
+                case "foreignIdentity": page["identityFilter"] = ["kind":"address","id":"other"]
+                case "legacy": page["section"] = nil
+                default: break
+                }
+            } else {
+                switch fault {
+                case "owner": row["ownerUserId"] = "other"
+                case "recipient": row["addressId"] = "other"
+                case "read": row["read"] = true
+                case "kind": row["entityKind"] = "message"
+                case "pageStatus": row["deliveryStatus"] = "sent"
+                case "category": page["category"] = "social"
+                case "expiry": row["expiresAt"] = 1_700_000_000
+                case "proof": row["proof"] = String(signature.dropLast())
+                case "tail": page["nextCursor"] = "legacy"
+                default: break
+                }
+            }
+            if !legacy && fault == "collision" {
+                var other = row
+                other["entityKind"] = "message"
+                page["messages"] = [row,other]
+            } else { page["messages"] = [row] }
+            data = ["page":page]
+        } else {
+            #expect(url.path == mailbox + "/search/body")
+            #expect(url.query == "folder=inbox&query=alert&filter=\(filter)&id=email:incoming-1&entityKind=inbound&domainId=zone&addressId=addr")
+            #expect(proof == signature)
+            if fault == "409" { return .init(status: 409, body: Data()) }
+            if fault == "401" || fault == "cancel" {
+                await withCheckedContinuation { gate = $0 }
+                if fault == "401" { return .init(status: 401, body: Data()) }
+            }
+            data = try object(#"{"version":1,"id":"email:incoming-1","entityKind":"inbound","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"ILWAUIxAnAhFvcU53vL1DpRkVrLQ9jDucpiXAfEMy1s","expiresAt":1700000300,"body":"incoming body","bodyState":"text"}"#)
+            switch fault {
+            case "domain": data["domainId"] = "different"
+            case "revision": data["revision"] = "stale"
+            case "bodyOwner": data["ownerUserId"] = "other"
+            case "bodyKind": data["entityKind"] = "message"
+            case "bodyRecipient": data["addressId"] = "other"
+            case "bodyID": data["id"] = "incoming-1"
+            case "bodyState": data["bodyState"] = "empty"
+            case "bodyExpiry": data["expiresAt"] = 1_700_000_301
+            case "quarantine": data["quarantinedAt"] = "now"
+            default: break
+            }
+        }
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok":true,"data":data]))
+    }
+}
+
+@MainActor private func inboundSearch(_ service: InboxProofService) async throws -> SelfHostedInbox {
+    let origin = try SelfHostedOrigin("https://search.synthetic.example")
+    let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { try await service.exchange($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "fixture", password: "synthetic-only")
+    model.setMailboxEditsEnabled(true)
+    if service.fault == "unread" { await model.changeFilter(.unread, in: .inbox) }
+    await model.search("alert", in: .inbox)
+    return model
+}
+
+@Test @MainActor func inboundSearchRequiresExplicitSelectionAndLeavesUnread() async throws {
+    let service = InboxProofService("ok")
+    let model = try await inboundSearch(service)
+    let reader = try #require(model.reader)
+    let token = reader.fixtureTriagePageToken
+    let row = try #require(reader.page?.messages.first)
+    #expect(!model.canOpenCurrentFolder && model.showsFixtureTriage)
+    await model.open(messageID: row.id, in: .inbox)
+    #expect(await service.requests.isEmpty)
+    #expect(model.canVerifyInboundSearch(row, pageToken: token))
+    let text = await model.inboundSearchText(row, pageToken: token)
+    #expect(text == "incoming body")
+    #expect(reader.selection == nil && reader.body == nil && reader.page?.messages.first?.read == false)
+    #expect(await service.requests == ["/api/workspace/mailbox/search","/api/workspace/mailbox/search/body"])
+    await model.search("alert", in: .inbox)
+    #expect(await model.inboundSearchText(row, pageToken: reader.fixtureTriagePageToken) == nil)
+    #expect(await service.requests.count == 2)
+}
+
+@Test @MainActor func inboundSearchCarriesTheUnreadFilterOnBothRoutes() async throws {
+    let service = InboxProofService("unread")
+    let model = try await inboundSearch(service)
+    let reader = try #require(model.reader)
+    let row = try #require(reader.page?.messages.first)
+    let text = await model.inboundSearchText(row, pageToken: reader.fixtureTriagePageToken)
+    #expect(text == "incoming body")
+    #expect(model.filter == .unread && reader.page?.messages.first?.read == false)
+    #expect(await service.requests.count == 2)
+}
+
+@Test @MainActor func inboundSearchRejectsScopeAndNeverFallsBack() async throws {
+    let legacy = ["noOwner","wrongKind","noRecipient","archived","wrongQuery","filter","foreignIdentity","legacy"]
+    let page = ["503","owner","recipient","read","kind","pageStatus","category","expiry","proof","tail","collision"]
+    let body = ["409","domain","revision","bodyOwner","bodyKind","bodyRecipient","bodyID","bodyState","bodyExpiry","quarantine"]
+    for fault in legacy + page + body {
+        let service = InboxProofService(fault)
+        let model = try await inboundSearch(service)
+        let reader = try #require(model.reader)
+        let row = try #require(reader.page?.messages.first)
+        let token = reader.fixtureTriagePageToken
+        for _ in 0..<2 { #expect(await model.inboundSearchText(row, pageToken: token) == nil) }
+        let count = legacy.contains(fault) ? 0 : page.contains(fault) ? 1 : 2
+        #expect(await service.requests.count == count)
+        #expect(reader.selection == nil && reader.body == nil)
+    }
+}
+
+@Test @MainActor func inboundSearchDropsLateReadsAndRetiresUnauthorized() async throws {
+    for fault in ["latePage","cancel","401"] {
+        let service = InboxProofService(fault)
+        let model = try await inboundSearch(service)
+        let reader = try #require(model.reader)
+        let row = try #require(reader.page?.messages.first)
+        let token = reader.fixtureTriagePageToken
+        let task = Task { await model.inboundSearchText(row, pageToken: token) }
+        for _ in 0..<2000 {
+            if await service.waiting { break }
+            await Task.yield()
+        }
+        try #require(await service.waiting)
+        if fault == "latePage" { await model.search("alert", in: .inbox) }
+        else { task.cancel() }
+        await service.release()
+        #expect(await task.value == nil)
+        #expect((model.reader == nil) == (fault == "401"))
+        #expect(await service.requests.count == (fault == "latePage" ? 1 : 2))
+    }
+}
+#endif

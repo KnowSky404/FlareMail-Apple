@@ -103,6 +103,8 @@ public actor ReadOnlyClient {
         fileprivate(set) var sentDetailTarget: SentDetailTarget?
         fileprivate(set) var searchedHeaders: SentMetadata?
         fileprivate(set) var isSentSearchResult = false
+        fileprivate(set) var inboxSearchScope: ActiveSearchScope?
+        fileprivate var requiresSearchProof = false
 
         public var canShowSentMetadata: Bool {
             pageFolder == .sent && SentMetadata.eligible(self) &&
@@ -179,6 +181,7 @@ public actor ReadOnlyClient {
 
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         fileprivate(set) var typedSent: TypedSentPage?
+        fileprivate var inboxProjection: InboxSearchPage?
 
         func acceptsContinuation(_ next: Self) -> Bool {
             guard folder == .sent else { return true }
@@ -293,7 +296,7 @@ public actor ReadOnlyClient {
     public typealias AuthorizedGET = @Sendable (URL) async throws -> Response
     private let clientID = UUID()
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-    private var sentOwner: String?
+    private var typedOwner: String?
     private var receivedTypedSent = false
     #endif
     private let origin: URLComponents
@@ -332,7 +335,7 @@ public actor ReadOnlyClient {
     /// A new authorization requires a new client, even for the same Owner.
     public func invalidate() {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        sentOwner = nil
+        typedOwner = nil
         receivedTypedSent = false
         #endif
         session = .signedOut
@@ -404,13 +407,25 @@ public actor ReadOnlyClient {
             throw Failure.invalidResponse
         }
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        if folder == .inbox, let projection = page.inboxProjection,
+           projection.query.utf8.elementsEqual((query ?? "").utf8),
+           projection.filter == filter.rawValue, projection.category == filter.category.rawValue,
+           let owner = projection.owner {
+            guard typedOwner == nil || typedOwner == owner else { throw Failure.invalidResponse }
+            typedOwner = owner
+            for index in page.messages.indices {
+                let row = page.messages[index]
+                page.messages[index].inboxSearchScope = ActiveSearchScope(inbox: projection, row: row, index: index)
+            }
+        }
+        page.inboxProjection = nil
         if let proof = page.typedSent {
             let expected = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard proof.matches(query: expected, filter: filter),
-                  sentOwner == nil || proof.owner == nil || sentOwner == proof.owner
+                  typedOwner == nil || proof.owner == nil || typedOwner == proof.owner
             else { throw Failure.invalidResponse }
             receivedTypedSent = true
-            if let owner = proof.owner { sentOwner = owner }
+            if let owner = proof.owner { typedOwner = owner }
         } else if folder == .sent && receivedTypedSent {
             throw Failure.invalidResponse
         }
@@ -423,6 +438,8 @@ public actor ReadOnlyClient {
                 page.messages[index].conversation = nil
             }
             page.messages[index].isSentSearchResult = folder == .sent && query?.isEmpty == false
+            page.messages[index].requiresSearchProof = triageSession != nil && folder == .inbox &&
+                query?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             if let proof = page.typedSent, let owner = proof.owner, proof.query.isEmpty,
                SentMetadata.eligible(page.messages[index]) {
                 page.messages[index].sentDetailTarget = SentDetailTarget(owner: owner, id: page.messages[index].id)
@@ -527,7 +544,7 @@ public actor ReadOnlyClient {
 
     func replyPlan(_ row: Summary) async throws -> InternalOutboundReply {
         try require(.inboundDetail)
-        guard row.clientID == clientID, row.pageFolder == .inbox, row.source == .inbound, row.folder == .inbox,
+        guard !row.requiresSearchProof, row.clientID == clientID, row.pageFolder == .inbox, row.source == .inbound, row.folder == .inbox,
               row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
               let origin = origin.url, let session = triageSession else { throw Failure.unsupported }
         let reply = try await session.ownedReplyPlan(selection: .init(origin: origin, id: row.id, from: row.fromEmail, subject: row.subject))
@@ -539,7 +556,7 @@ public actor ReadOnlyClient {
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
     func formattedInbound(_ row: Summary) async throws -> AttributedString {
         try require(.inboundDetail)
-        guard row.clientID == clientID, row.source == .inbound, row.folder == .inbox,
+        guard !row.requiresSearchProof, row.clientID == clientID, row.source == .inbound, row.folder == .inbox,
               row.pageFolder == .inbox || row.pageFolder == .archive, let session = triageSession
         else { throw Failure.authorizationDenied }
         let text = try await session.safeInboundText(id: row.id)
@@ -549,6 +566,9 @@ public actor ReadOnlyClient {
     #endif
 
     public func inboundDetail(for message: Summary) async throws(Failure) -> InboundDetail {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        guard !message.requiresSearchProof else { throw Failure.unsupported }
+        #endif
         guard message.source == .inbound, message.folder == .inbox else { throw Failure.unsupported }
         let request = try messageRequest(message)
         let payload: DetailPayload = try await load(request, requiring: .inboundDetail)
@@ -719,6 +739,7 @@ extension ReadOnlyClient.Page {
             }
             return
         }
+        if folder == .inbox { inboxProjection = try? InboxSearchPage(decoder: decoder, page: self) }
         // Legacy or malformed optional threading fields must never block the flat reader.
         guard messages.count <= 40, let hints = try? ConversationPage(from: decoder),
               hints.messages.count == messages.count else { return }

@@ -162,14 +162,32 @@ private actor HostFixture {
     #expect(reader.page?.messages.map(\.id) == ["email:demo-inbound-second"])
     await model.open(messageID: "email:demo-inbound-second", in: .inbox, expectedSearch: "stale")
     #expect(reader.body == nil)
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    // This legacy fixture has no typed Owner or recipient mapping. The internal
+    // profile must not send a detail request even with the correct query.
+    let before = await fixture.methods.count
+    await model.open(messageID: "email:demo-inbound-second", in: .inbox, expectedSearch: "Second test")
+    let hit = try #require(reader.page?.messages.first)
+    #expect(!model.canVerifyInboundSearch(hit, pageToken: reader.fixtureTriagePageToken))
+    #expect(reader.body == nil && reader.selection == nil)
+    #expect(await fixture.methods.count == before)
+    #else
     await model.open(messageID: "email:demo-inbound-second", in: .inbox, expectedSearch: "Second test")
     #expect(reader.body == "Your second test message is ready.")
+    #endif
     await model.show(.sent)
     #expect(reader.page?.messages.isEmpty == true)
     await model.search("", in: .inbox)
     #expect(model.activeSearch == "Second test")
     await model.search("", in: .sent)
     #expect(reader.page?.messages.first?.id == "demo-sent")
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    await model.show(.inbox)
+    let cursor = try #require(reader.page?.nextCursor)
+    await model.loadMore(in: .inbox, expectedSearch: "", cursor: cursor)
+    await model.open(messageID: "email:demo-inbound-second", in: .inbox, expectedSearch: "")
+    #expect(reader.body == "Your second test message is ready.")
+    #endif
     await model.signOut()
     #expect(model.activeSearch.isEmpty)
 }

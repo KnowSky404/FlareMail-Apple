@@ -137,6 +137,8 @@
     "Save unconfirmed. Check the original receipt within 24 hours before signing out. Do not resubmit." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保存结果尚未确认。请在 24 小时内、退出登录前查询原操作回执，切勿重复提交。" } } } },
     "Check save receipt" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查询保存回执" } } } },
     "Receipt expired. Save remains unconfirmed. Check the server before making further changes." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回执已过期，保存结果仍不确定。继续修改前，请先核对服务器上的草稿。" } } } },
+    "Review search result" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看搜索结果" } } } },
+    "Reading this search result leaves its read status unchanged." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看此搜索结果不会改变邮件的已读状态。" } } } },
     "Verify and read text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核验并阅读正文" } } } },
     "Check the first 40 active matches before reading. Requires server support." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阅读前会在前 40 条有效结果中核验此邮件。需要服务器支持。" } } } },
     "Read-only summary. Active result unavailable. Refine your search or search again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅可查看摘要。无法核验当前结果，请缩小搜索范围或重新搜索。" } } } },

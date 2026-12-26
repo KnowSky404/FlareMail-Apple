@@ -16,7 +16,9 @@ struct TypedSentPage: Sendable {
     // The server removes quotes and escapes before parsing state operators.
     // Permit only literal, known non-state prefixes. Any other ASCII colon
     // (including one inside an escaped expression) leaves summaries only.
-    var supportsSearchDetails: Bool {
+    var supportsSearchDetails: Bool { Self.supportsSearch(query) }
+
+    static func supportsSearch(_ query: String) -> Bool {
         guard !query.isEmpty, query.utf16.count <= 200 else { return false }
         let remainder = query.replacingOccurrences(
             of: #"(?:^| )(?:subject|from|to|cc|label|has|attachment|status|date|after|before):"#,

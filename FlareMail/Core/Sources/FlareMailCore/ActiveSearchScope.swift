@@ -3,8 +3,9 @@ import Foundation
 
 /// One explicit read bridges a legacy summary and a separate, cursor-free active page.
 /// Neither the mailbox cursor nor the transient proof becomes navigation state.
-struct ActiveSentScope: Sendable {
-    let target: SentDetailTarget
+struct ActiveSearchScope: Sendable {
+    let nonce = UUID()
+    let owner, id, folder, kind, category: String
     let query, filter, subject, sentAt, address: String
     let status, delivery: SentMetadata.Status?
     let read, starred: Bool
@@ -15,7 +16,11 @@ struct ActiveSentScope: Sendable {
               let row = page.messages.first(where: { $0.sentDetailTarget == target }),
               let address = row.senderAddressId, Self.identifier(address),
               let starred = row.starred, let headers = row.searchedHeaders else { return nil }
-        self.target = target
+        owner = target.owner
+        id = target.id
+        folder = "sent"
+        kind = "message"
+        category = "all"
         self.address = address
         self.starred = starred
         read = row.read
@@ -27,6 +32,32 @@ struct ActiveSentScope: Sendable {
         status = typed.status
     }
 
+    init?(inbox page: InboxSearchPage, row: ReadOnlyClient.Summary, index: Int) {
+        guard row.source == .inbound, row.folder == .inbox,
+              row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+              let starred = row.starred, page.messages.indices.contains(index),
+              let address = page.messages[index].recipientAddressId, Self.identifier(address),
+              let owner = page.owner, Self.identifier(owner), row.archivedAt == nil,
+              page.category == "all" || page.messages[index].inboxCategory == page.category,
+              page.filter != "starred" || starred, page.filter != "unread" || !row.read,
+              row.subject.utf8.count <= 4096, MailSummaryTimestamp.parse(row.sentAt) != nil
+        else { return nil }
+        self.owner = owner
+        id = row.id
+        folder = "inbox"
+        kind = "inbound"
+        category = page.category
+        self.address = address
+        self.starred = starred
+        read = row.read
+        subject = row.subject
+        sentAt = row.sentAt
+        delivery = nil
+        query = page.query
+        filter = page.filter
+        status = nil
+    }
+
     private static func identifier(_ value: String) -> Bool {
         value.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil
     }
@@ -34,13 +65,14 @@ struct ActiveSentScope: Sendable {
     func url(_ origin: URL, selection: Selection? = nil) throws -> URL {
         guard var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false)
         else { throw PREPasswordSession.Failure.invalidOrigin }
-        var fields = [URLQueryItem(name: "folder", value: "sent"),
+        var fields = [URLQueryItem(name: "folder", value: folder),
                       URLQueryItem(name: "query", value: query), URLQueryItem(name: "filter", value: filter)]
+        if category != "all" { fields.append(.init(name: "category", value: category)) }
         if let status { fields.append(.init(name: "status", value: status.rawValue)) }
         parts.path = "/api/workspace/mailbox/search"
         if let selection {
             parts.path += "/body"
-            fields += [.init(name: "id", value: target.id), .init(name: "entityKind", value: "message"),
+            fields += [.init(name: "id", value: id), .init(name: "entityKind", value: kind),
                        .init(name: "domainId", value: selection.domain), .init(name: "addressId", value: address)]
         } else {
             fields.append(.init(name: "limit", value: "40"))
@@ -87,7 +119,7 @@ struct ActiveSentScope: Sendable {
     }
 
     private func matchesScope(_ input: Fields) -> Bool {
-        guard input["folder"] as? String == "sent", input["category"] as? String == "all",
+        guard input["folder"] as? String == folder, input["category"] as? String == category,
               input["filter"] as? String == filter, input["identityFilter"] is NSNull,
               let echo = input["query"] as? String, echo.utf8.elementsEqual(query.utf8) else { return false }
         if let status { return input["deliveryStatus"] as? String == status.rawValue }
@@ -102,15 +134,15 @@ struct ActiveSentScope: Sendable {
         let encoded = cursor.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard let bytes = Data(base64Encoded: encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)),
               let data = try? JSONSerialization.jsonObject(with: bytes) as? Fields,
-              matchesScope(data), data["version"] as? Int == 3, data["section"] as? String == "sent",
-              data["labelId"] is NSNull, data["id"] as? String == last.id, data["entityKind"] as? String == "message",
+              matchesScope(data), data["version"] as? Int == 3, data["section"] as? String == folder,
+              data["labelId"] is NSNull, data["id"] as? String == last.id, data["entityKind"] as? String == last.entityKind,
               data["timestamp"] as? String == last.sentAt, let mac = data["mac"] as? String,
               mac.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#) != nil else { return false }
         return true
     }
 
     struct Selection: Sendable {
-        let scope: ActiveSentScope
+        let scope: ActiveSearchScope
         let proof: String
         let session: UUID
         fileprivate let domain, revision: String
@@ -121,7 +153,7 @@ struct ActiveSentScope: Sendable {
             expires > now && expires <= now + 300 && ContinuousClock.now < deadline
         }
 
-        func verify(_ bytes: Data, now: Int) throws -> SentMessageContent {
+        func verify(_ bytes: Data, now: Int) throws -> String {
             try scope.verify(bytes, selection: self, now: now)
         }
     }
@@ -139,8 +171,10 @@ struct ActiveSentScope: Sendable {
         var proofs = Set<String>()
         for (rawRow, row) in zip(rows, page.messages) {
             guard rawRow.count == 15, rawRow["deliveryStatus"] != nil,
-                  row.entityKind == "message", row.folder == "sent", row.status == "active",
-                  row.ownerUserId == target.owner, row.id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
+                  row.folder == folder, row.status == "active",
+                  row.entityKind == "message" || (folder == "inbox" && row.entityKind == "inbound" && row.id.hasPrefix("email:")),
+                  folder != "inbox" || row.deliveryStatus == nil,
+                  row.ownerUserId == owner, row.id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   Self.identifier(row.domainId), Self.identifier(row.addressId),
                   ids.insert(row.id).inserted, proofs.insert(row.proof).inserted,
                   row.subject.utf8.count <= 4096, MailSummaryTimestamp.parse(row.sentAt) != nil,
@@ -150,25 +184,25 @@ struct ActiveSentScope: Sendable {
                   row.revision.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#) != nil,
                   row.proof.hasPrefix("sp1.\(row.expiresAt).\(row.revision).") else { throw Self.invalid }
         }
-        guard let row = page.messages.first(where: { $0.id == target.id }), row.addressId == address,
+        guard let row = page.messages.first(where: { $0.id == id }), row.entityKind == kind, row.addressId == address,
               row.sentAt == sentAt, row.subject.utf8.elementsEqual(subject.utf8),
               row.read == read, row.starred == starred, row.deliveryStatus == delivery else { throw Self.invalid }
         return Selection(scope: self, proof: row.proof, session: session, domain: row.domainId, revision: row.revision,
                          expires: row.expiresAt, deadline: started.advanced(by: .seconds(row.expiresAt - now)))
     }
 
-    private func verify(_ bytes: Data, selection: Selection, now: Int) throws -> SentMessageContent {
+    private func verify(_ bytes: Data, selection: Selection, now: Int) throws -> String {
         guard bytes.count <= 2 * 1024 * 1024, selection.valid(at: now) else { throw Self.invalid }
         let data = try payload(bytes)
         guard data.count == 12 else { throw Self.invalid }
         let item = try JSONDecoder().decode(TextResult.self, from: JSONSerialization.data(withJSONObject: data))
-        guard item.version == 1, item.ownerUserId == target.owner, item.status == "active",
-              item.id == target.id, item.entityKind == "message", item.folder == "sent",
+        guard item.version == 1, item.ownerUserId == owner, item.status == "active",
+              item.id == id, item.entityKind == kind, item.folder == folder,
               item.domainId == selection.domain, item.addressId == address,
               item.revision == selection.revision, item.expiresAt == selection.expires,
               item.body.utf8.count <= 256 * 1024, item.bodyState == (item.body.isEmpty ? "empty" : "text")
         else { throw Self.invalid }
-        return SentMessageContent(text: item.body, attachments: nil)
+        return item.body
     }
 }
 #endif
