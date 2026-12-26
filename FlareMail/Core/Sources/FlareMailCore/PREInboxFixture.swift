@@ -735,12 +735,23 @@ extension SelfHostedInbox {
                     "nextCursor":\(next),"summary":{"pendingCount":\(acknowledged ? 1 : 2),"snapshot":{"version":\(max(9, version)),"asOf":"2026-01-04T00:00:00.000Z"}}}}
                     """.utf8))
                 }
+                if url.path == "/api/workspace/trash", url.query == "limit=20&cursor=deleted_2" {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"items":[{"id":"shared","kind":"draft","originalFolder":"drafts",
+                    "deletedAt":"2026-01-01T00:00:00.000Z","message":{"id":"shared","source":"workspace",
+                    "folder":"drafts","subject":"Museum proposal","sentAt":"2025-12-30T00:00:00Z",
+                    "starred":true,"read":true,"bcc":"private@example.invalid"}}],"hasMore":false,"nextCursor":null}}
+                    """.utf8))
+                }
                 if url.path == "/api/workspace/trash", url.query == "limit=20" {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"items":[{"id":"email:11","kind":"inbound","originalFolder":"archive",
                     "deletedAt":"2026-01-03T00:00:00.000Z","message":{"id":"email:11","source":"inbound",
                     "folder":"inbox","archivedAt":"2026-01-02T00:00:00.000Z","subject":"Library return",
-                    "body":"Hidden synthetic content"}}],"hasMore":false,"nextCursor":null}}
+                    "sentAt":"2026-01-01T00:00:00Z","starred":false,"read":false,"body":"Hidden synthetic content"}},
+                    {"id":"shared","kind":"workspace","originalFolder":"sent","deletedAt":"2026-01-02T00:00:00.000Z",
+                    "message":{"id":"shared","source":"workspace","folder":"sent","subject":"Ticket order",
+                    "sentAt":"2025-12-28T00:00:00Z","starred":true,"read":true}}],"hasMore":true,"nextCursor":"deleted_2"}}
                     """.utf8))
                 }
                 if ProcessInfo.processInfo.arguments.contains("--fixture-versioned-draft"),

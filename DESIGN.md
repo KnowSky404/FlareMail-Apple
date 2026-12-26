@@ -134,3 +134,11 @@ Keep the domain or address, folder and Inbox category visible while editing
 criteria. Apply explicitly. Put the active query and Clear search above
 results. Show verified user labels as secondary text with a tag symbol.
 Search summaries offer no body or mutation controls. Clear only the query.
+
+### Loaded Trash
+
+Keep subject, original folder and deletion time easy to scan. Filter only
+loaded items and distinguish no matches from empty Trash. Keep paging
+available even with zero matches. Show one item's recorded kind, timestamps
+and flags inline. Refresh or changing a filter collapses details. Leave
+the main reader and its read delay suspended until dismissal.

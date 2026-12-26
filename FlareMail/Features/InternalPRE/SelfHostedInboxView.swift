@@ -4583,37 +4583,64 @@ private struct OwnerTrashBrowser: View {
     @State private var started = false
     @State private var request: Task<Void, Never>?
 
+    @State private var filter = TrashSummary.Filter()
+    @State private var expanded: UUID?
+    @FocusState private var searching: Bool
+
     var body: some View {
+        let results = filter.results(in: model.trashRows)
         NavigationStack {
             List {
-                Section {
-                    ForEach(model.trashRows) { row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            if row.subject.isEmpty {
-                                Text("No subject").font(.headline)
-                            } else {
-                                Text(verbatim: row.subject).font(.headline)
+                if !model.trashRows.isEmpty || filter.active {
+                    filters
+                }
+                if !results.isEmpty {
+                    Section {
+                        ForEach(results) { row in
+                            VStack(alignment: .leading, spacing: 4) {
+                                if row.subject.isEmpty {
+                                    Text("No subject").font(.headline)
+                                } else {
+                                    Text(verbatim: row.subject).font(.headline)
+                                }
+                                Text(folderLabel(row.originalFolder)).font(.subheadline)
+                                Text(row.deletedAt, format: .dateTime.year().month().day().hour().minute())
+                                    .font(.caption).foregroundStyle(.secondary)
+                                let open = expanded == row.observation
+                                Button {
+                                    searching = false
+                                    expanded = open ? nil : row.observation
+                                } label: {
+                                    Label(open ? LocalizedStringKey("Hide details") : "Show details",
+                                          systemImage: open ? "chevron.up" : "chevron.down")
+                                        .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityHint(Text(verbatim: row.subject))
+                                .accessibilityIdentifier("trash-item-details")
+                                if open { metadata(row) }
                             }
-                            Text(folderLabel(row.originalFolder)).font(.subheadline)
-                            Text(row.deletedAt, format: .dateTime.year().month().day().hour().minute())
-                                .font(.caption).foregroundStyle(.secondary)
                         }
+                    } header: {
+                        Text("Deleted mail · original folder and deletion time")
                     }
-                } header: {
-                    Text("Deleted mail · original folder and deletion time")
+                } else if !model.trashLoading && !model.trashFailure && started {
+                    if model.trashRows.isEmpty { Text("Trash is empty.") }
+                    else { Text("No matches in loaded Trash.") }
                 }
                 if model.trashLoading {
                     ProgressView()
                 } else if model.trashFailure {
                     Text("Trash unavailable. Refresh to load the latest list.")
-                } else if started && model.trashRows.isEmpty {
-                    Text("Trash is empty.")
                 } else if model.hasMoreTrash {
                     Button("Load more deleted mail") {
+                        searching = false
                         request = Task { await model.loadTrash(more: true) }
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: filter) { expanded = nil }
             .navigationTitle("Trash")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -4625,6 +4652,8 @@ private struct OwnerTrashBrowser: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Refresh Trash") {
+                        searching = false
+                        expanded = nil
                         request = Task { await model.loadTrash() }
                     }
                     .disabled(model.trashLoading)
@@ -4638,7 +4667,72 @@ private struct OwnerTrashBrowser: View {
         }
         .onDisappear {
             request?.cancel()
+            filter = TrashSummary.Filter()
+            expanded = nil
             model.clearTrash()
+        }
+    }
+
+    private var filters: some View {
+        Section {
+            TextField("Find a subject", text: $filter.subject)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .writingToolsBehavior(.disabled)
+                .focused($searching)
+                .submitLabel(.done)
+                .onSubmit { searching = false }
+                .accessibilityIdentifier("trash-subject")
+            Picker("Original folder", selection: $filter.folder) {
+                Text("All folders").tag(TrashSummary.Folder?.none)
+                ForEach(TrashSummary.Folder.allCases, id: \.self) { folder in
+                    Text(folderLabel(folder)).tag(Optional(folder))
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("trash-folder")
+            Picker("Filter messages", selection: $filter.flag) {
+                Text("All messages").tag(TrashSummary.Filter.Flag.all)
+                Text("Unread").tag(TrashSummary.Filter.Flag.unread)
+                Text("Starred").tag(TrashSummary.Filter.Flag.starred)
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("trash-flag")
+            if filter.active {
+                Button("Clear filters") {
+                    searching = false
+                    filter = TrashSummary.Filter()
+                }
+                .accessibilityIdentifier("trash-reset")
+            }
+        } header: {
+            Text("Filter loaded Trash")
+        } footer: {
+            if model.hasMoreTrash { Text("Load more to include older items in these filters.") }
+        }
+    }
+
+    @ViewBuilder private func metadata(_ row: TrashSummary) -> some View {
+        switch row.kind {
+        case .inbound: Text("Inbound message")
+        case .workspace: Text("Workspace message")
+        case .draft: Text("Draft")
+        }
+        if let time = row.messageTime {
+            LabeledContent(row.kind == .draft ? LocalizedStringKey("Draft updated") : "Message time") {
+                Text(time, format: .dateTime.year().month().day().hour().minute())
+            }
+        }
+        if let time = row.archiveTime {
+            LabeledContent("Archived") {
+                Text(time, format: .dateTime.year().month().day().hour().minute())
+            }
+        }
+        if let read = row.read {
+            Text(read ? LocalizedStringKey("Read") : "Unread")
+        }
+        if let starred = row.starred {
+            Text(starred ? LocalizedStringKey("Starred") : "Not starred")
         }
     }
 
