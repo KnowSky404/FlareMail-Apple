@@ -192,6 +192,7 @@
     "View recipients and delivery status" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看收件人和投递状态" } } } },
     "Delivery status" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "投递状态" } } } },
     "Submission attempts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "提交次数" } } } },
+    "Recipients and status are from this search." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收件人和投递状态来自本次搜索结果。" } } } },
     "Submission alone does not confirm delivery." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已提交并不表示对方已收到邮件。" } } } },
     "Show Bcc" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "显示密送地址" } } } },
     "Hide Bcc" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "隐藏密送地址" } } } },

@@ -238,6 +238,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
     }
 
+    @MainActor func testSentSearchReadsOnlyOnRequestAndRestoresResults() {
+        let app = launchReadOnlyFixture(typedSent: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let original = app.buttons["Thanks for holding the book"]
+        XCTAssertTrue(original.waitForExistence(timeout: 8))
+        let search = app.textFields["Search this mailbox"]
+        search.tap()
+        search.typeText("book")
+        app.buttons["Search"].tap()
+        let result = app.buttons["Search book result"]
+        let text = app.staticTexts["sent-plain-text"]
+        let show = app.buttons["sent-show-text"]
+        for _ in 0..<2 {
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            XCTAssertFalse(original.exists)
+            result.tap()
+            XCTAssertTrue(show.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Recipients and status are from this search."].exists)
+            XCTAssertFalse(text.exists || app.buttons["show-sent-timeline"].exists)
+            XCTAssertFalse(app.staticTexts["blind@example.invalid"].exists)
+            show.tap()
+            XCTAssertTrue(text.waitForExistence(timeout: 8))
+            XCTAssertEqual(text.label, "Typed <b>literal</b> + 旅行")
+            XCTAssertFalse(app.buttons["Review attachments"].exists || app.webViews.firstMatch.exists)
+            app.buttons["Done"].tap()
+            XCTAssertTrue(text.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertEqual(search.value as? String, "book")
+    }
+
     @MainActor func testSentFilesRequireDisclosureAndResetWithoutOpening() {
         let app = launchReadOnlyFixture(typedSent: true)
         let drawer = app.buttons["open-mailbox-drawer"]

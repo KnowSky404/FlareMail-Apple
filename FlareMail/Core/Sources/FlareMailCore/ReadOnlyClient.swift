@@ -101,9 +101,12 @@ public actor ReadOnlyClient {
         fileprivate var inboxCategory: IdentityMail.Category?
         fileprivate(set) var conversation: ConversationHint?
         fileprivate(set) var sentDetailTarget: SentDetailTarget?
+        fileprivate(set) var searchedHeaders: SentMetadata?
+        fileprivate(set) var isSentSearchResult = false
 
         public var canShowSentMetadata: Bool {
-            pageFolder == .sent && SentMetadata.eligible(self)
+            pageFolder == .sent && SentMetadata.eligible(self) &&
+                (!isSentSearchResult || searchedHeaders != nil)
         }
 
         /// Summary metadata only. Navigation must separately verify the current reader and catalog.
@@ -175,7 +178,7 @@ public actor ReadOnlyClient {
         public let hasMore: Bool
 
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        fileprivate var typedSent: TypedSentPage?
+        fileprivate(set) var typedSent: TypedSentPage?
 
         func acceptsContinuation(_ next: Self) -> Bool {
             guard folder == .sent else { return true }
@@ -403,9 +406,7 @@ public actor ReadOnlyClient {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         if let proof = page.typedSent {
             let expected = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard proof.status == filter.sentStatus,
-                  proof.filter == (filter.sentStatus == nil ? filter.rawValue : "all"),
-                  proof.query.utf8.elementsEqual(expected.utf8),
+            guard proof.matches(query: expected, filter: filter),
                   sentOwner == nil || proof.owner == nil || sentOwner == proof.owner
             else { throw Failure.invalidResponse }
             receivedTypedSent = true
@@ -421,6 +422,7 @@ public actor ReadOnlyClient {
                query?.isEmpty == false || hint.filter != filter.rawValue || hint.category != filter.category.rawValue {
                 page.messages[index].conversation = nil
             }
+            page.messages[index].isSentSearchResult = folder == .sent && query?.isEmpty == false
             if let proof = page.typedSent, let owner = proof.owner, proof.query.isEmpty,
                SentMetadata.eligible(page.messages[index]) {
                 page.messages[index].sentDetailTarget = SentDetailTarget(owner: owner, id: page.messages[index].id)
@@ -706,6 +708,15 @@ extension ReadOnlyClient.Page {
         self.init(folder: fields.folder, messages: fields.messages, nextCursor: fields.nextCursor, hasMore: fields.hasMore)
         if folder == .sent {
             typedSent = try TypedSentPage(decoder: decoder, page: self)
+            if let proof = typedSent, proof.supportsSearchDetails, let owner = proof.owner {
+                enum Key: CodingKey { case messages }
+                var rows = try decoder.container(keyedBy: Key.self).nestedUnkeyedContainer(forKey: .messages)
+                for index in messages.indices {
+                    let header = try? SentMetadata(search: rows.superDecoder(), row: messages[index], owner: owner)
+                    messages[index].searchedHeaders = header
+                    messages[index].sentDetailTarget = header?.detailTarget
+                }
+            }
             return
         }
         // Legacy or malformed optional threading fields must never block the flat reader.

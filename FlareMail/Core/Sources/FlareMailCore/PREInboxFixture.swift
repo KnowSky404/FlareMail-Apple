@@ -472,6 +472,19 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 if ProcessInfo.processInfo.arguments.contains("--fixture-typed-sent") {
+                    if url.path == "/api/workspace/mailbox", url.query == "folder=sent&q=book" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"page":{"folder":"sent","section":"sent","category":"all",
+                        "filter":"all","deliveryStatus":null,"identityFilter":null,"labelId":null,
+                        "limit":40,"query":"book","nextCursor":null,"hasMore":false,"messages":[
+                        {"id":"demo-sent","source":"workspace","folder":"sent","entityKind":"message","ownerUserId":"fixture",
+                        "fromName":"Demo","fromEmail":"reader@demo.example","toEmail":"desk@juniper.example",
+                        "read":true,"subject":"Search book result","sentAt":"2026-01-01T10:00:00Z",
+                        "body":"","preview":"Only the preview","deliveryStatus":"submitted","deliveryAttempts":1,
+                        "archivedAt":null,"senderAddressId":null,"toAddresses":[{"email":"desk@juniper.example"}],
+                        "ccAddresses":[],"bccAddresses":[{"email":"blind@example.invalid"}]}]}}}
+                        """.utf8))
+                    }
                     if url.path == "/api/workspace/mailbox", url.query == "folder=sent&status=submitted" {
                         return .init(status: 200, body: Data("""
                         {"ok":true,"data":{"page":{"folder":"sent","section":"sent","category":"all",

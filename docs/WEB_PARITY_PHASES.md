@@ -904,3 +904,30 @@ requires the active Sent entity. These reads do not form a single snapshot.
   message, file, metadata, digest and object version, required and echoed
   by download, with changes rejected. Require bounded streaming, exact
   content verification, explicit save consent and protected cleanup then.
+
+### P0-SS v1 · Read a current Sent search result · C2 / R2
+
+One Apple writer, local synthetic fixtures and independent exact review.
+[Web 69ebed5](https://github.com/KnowSky404/FlareMail/tree/69ebed590d7fceb6307ee66ae07f44c108e7c2f9)
+is a source contract only. workspace/mailbox.ts finishPage echoes scope
+and adds Owner and kind. workspace/shared.ts mapWorkspaceMessageRow
+returns address groups and status but omits deleted_at. db/mailbox.ts
+listWorkspaceMessagePage selects active rows unless the search requests
+Trash. domain/mail/search-query.ts tokenizes quotes and escapes before
+interpreting operators. Do not infer active state from an absent field.
+
+- SS1. Enable Sent search details only for an exact typed page with
+  byte-matching query, filter, status, session-bound Owner, valid row and
+  complete local metadata. Accept plain terms and reviewed field prefixes.
+  Any other colon, including escaped or quoted state operators, keeps the
+  row summary-only. Legacy search and ambiguous results never use a generic
+  message GET. Leave unsearched behavior intact.
+- SS2. Show the selected list snapshot with Bcc hidden. Only Show plain
+  text invokes the typed active message/sent body route. Check current page,
+  query, filter, row nonce and response identity. No timeline, attachment
+  disclosure, marking read, HTML, new transport or automatic read. This
+  validates the current local result and an active body at read time.
+  The server does not re-evaluate search membership or bind a list revision.
+- SS3. Cover Unicode, continuation, wrong scope, missing fields, deletion,
+  same-ID refresh, session expiry, late responses and repeated disclosure.
+  Preserve P0-ST, timeline and file review outside search.
