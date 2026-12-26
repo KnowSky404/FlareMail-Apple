@@ -1258,13 +1258,21 @@ extension PREPasswordSession {
         return try SentMetadata(result.data, row: row)
     }
 
-    func countIdentities() async throws -> [IdentityCounts.Option] {
+    private func savedIdentityData() async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         let url = serviceOrigin.url.appending(path: "/api/workspace/mail-identities")
         let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard reply.status == 200, reply.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
-        return try IdentityCounts.catalog(reply.data)
+        return reply.data
+    }
+
+    func countIdentities() async throws -> [IdentityCounts.Option] {
+        try await IdentityCounts.catalog(savedIdentityData())
+    }
+
+    func savedRoutingStatus() async throws -> RoutingStatus {
+        try await RoutingStatus.parse(savedIdentityData())
     }
 
     func scopedMetrics(for option: IdentityCounts.Option) async throws -> IdentityCounts.Totals {

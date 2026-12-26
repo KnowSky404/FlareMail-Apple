@@ -450,6 +450,31 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var routingStatus: RoutingStatus?
+    public private(set) var routingLoading = false
+    private var routingGeneration = UUID()
+
+    public func clearRoutingStatus() {
+        routingGeneration = UUID()
+        routingStatus = nil
+        routingLoading = false
+    }
+
+    public func loadRoutingStatus() async {
+        guard !retired, status == .ready, !routingLoading, !Task.isCancelled else { return }
+        clearRoutingStatus()
+        let stamp = routingGeneration
+        routingLoading = true
+        defer { if stamp == routingGeneration { routingLoading = false } }
+        do {
+            let value = try await session.savedRoutingStatus()
+            guard !retired, stamp == routingGeneration, !Task.isCancelled else { return }
+            routingStatus = value
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+        }
+    }
+
     public private(set) var identityCounts = IdentityCounts()
 
     public func sentHeaders(rowID: String, pageToken: UUID) async -> SentMetadata? {
@@ -1188,6 +1213,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearRoutingStatus()
         clearIdentityCounts()
         clearCollection()
         clearNotices()

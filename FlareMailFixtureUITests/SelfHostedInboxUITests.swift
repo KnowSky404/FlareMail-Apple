@@ -347,7 +347,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Refresh messages"].tap()
         XCTAssertTrue(update.waitForExistence(timeout: 8))
         category.tap()
-        app.buttons["All categories"].tap()
+        // On iPad the Inbox control can remain in the hierarchy underneath this menu.
+        let all = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "All categories", "inbox-category"
+        ))
+        XCTAssertTrue(all.element.waitForExistence(timeout: 5))
+        XCTAssertEqual(all.count, 1)
+        XCTAssertTrue(all.element.isHittable)
+        all.element.tap()
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         XCTAssertFalse(update.exists || second.exists)
         app.buttons["Back to counts"].tap()
@@ -454,6 +461,52 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(drawer.waitForExistence(timeout: 8))
         drawer.tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
+    @MainActor func testSavedRoutingFiltersAndRefreshWithoutMailboxChanges() throws {
+        let app = launchReadOnlyFixture()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        selectWorkspaceTab(app, "Settings")
+        let link = app.buttons["routing-status"]
+        _ = try XCTUnwrap(revealFormElement(app, link) ? link : nil)
+        link.tap()
+        func status(_ title: String, _ value: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@ AND value == %@", title, value)
+            ).firstMatch
+        }
+        XCTAssertTrue(app.staticTexts["books.invalid"].waitForExistence(timeout: 8))
+        XCTAssertTrue(status("Catch-all target", "External").exists)
+        XCTAssertTrue(status("Resend sending", "Disabled").exists)
+        app.buttons["Refresh saved status"].tap()
+        XCTAssertTrue(status("Resend sending", "Enabled").waitForExistence(timeout: 8))
+        XCTAssertFalse(status("Resend sending", "Disabled").exists)
+        app.buttons["Addresses"].tap()
+        let desk = app.staticTexts["desk@books.invalid"]
+        let old = app.staticTexts["old@books.invalid"]
+        XCTAssertTrue(desk.waitForExistence(timeout: 5))
+        XCTAssertFalse(old.exists)
+        XCTAssertTrue(status("Route", "Imported").exists)
+        XCTAssertTrue(status("Sending switch", "Disabled").exists)
+        app.buttons["address-state-filter"].tap()
+        app.buttons["Deleted"].tap()
+        XCTAssertTrue(old.waitForExistence(timeout: 5))
+        XCTAssertFalse(desk.exists)
+        XCTAssertTrue(status("Route", "Deleted").exists)
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists || app.buttons["Delete"].exists)
+        let find = app.textFields["Find a domain or email"]
+        find.tap()
+        find.typeText("desk")
+        XCTAssertTrue(app.staticTexts["No matching addresses."].waitForExistence(timeout: 5))
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(old.waitForExistence(timeout: 5))
+        find.tap()
+        find.typeText("\n")
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        app.buttons["open-mailbox-drawer"].tap()
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
