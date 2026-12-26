@@ -21,7 +21,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings, P6-L confirmed label creation, P6-R saved routing status and local filters | profile, mail-identities address/domain management, check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
-| P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
+| P6 optional | No native provider credentials. P6-M Owner grant and activity summaries | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
 
 ## P1-D v1 · C2 / R2
@@ -730,3 +730,36 @@ The Owner, source kind and message ID join supplies userLabels on summaries.
 - ML4. Exercise the synthetic read-only jump, stale selection, catalog drift,
   expiry, invalid memberships and search return. Keep existing creation
   preflight, ambiguity blocks and server contract limitations in force.
+
+## P6-M · Owner MCP audit summaries · C2 / R2
+
+Single writer, serial local validation, separate security and source review.
+Web c655e89, docs/API.md:7–17, docs/MCP.md, hooks.server.ts:180–182,
+routes/api/workspace/integrations/mcp/+server.ts:11–18 and 31–63,
+lib/server/workspace-api.ts, mcp/config.ts:79, mcp/store.ts:272–294,
+lib/domain/mail/mcp.ts and migration 0043. The route checks the D1 session,
+configured Owner and workspace_owner. The server may read its own KV health
+key. Native calls only the authenticated workspace GET, never the MCP transport.
+
+- MA1. Internal Settings only. Explicit entry, latest and older pages use
+  GET with no parameters or the validated time and UUID pair. No MCP calls,
+  configuration, OAuth, registration, grant changes or retries.
+- MA2. Present counts by grant status for at most 100 returned grants and
+  the configured read scopes. Active counts refer only to returned grants.
+  Unknown or inconsistent data fails closed. Do not infer effective access.
+  Distinguish disabled, incomplete, unavailable and access denied. Suppress
+  placeholder counts and scopes when storage or configuration is unavailable.
+- MA3. Summarize outcomes and local calendar dates for one page at a time.
+  Validate at most 20 items in strict descending (time, id) order, including
+  ties and page boundaries. Verify next against the final item. Keep only the
+  opaque pagination pair in volatile state. No client names, endpoints,
+  credentials, tools, request IDs, durations, subjects or message data in
+  presentation, persistent storage or logs. No joins to mail tables.
+- MA4. Clear on refresh, dismissal, inactivity, permission failure and logout.
+  Reject stale results and retire late 401s. Do not change mailbox state.
+  Synthetic tests cover privacy, role denial, pagination and session expiry.
+
+The API returns no signed or versioned pagination snapshot. Concurrent
+changes can alter the returned grant window. Show the current page only.
+Per-grant control, client identification, raw activity detail and Telegram
+notifications are outside this read-only scope.

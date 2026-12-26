@@ -747,6 +747,12 @@ struct SelfHostedInboxView: View {
                         Label("Routing status", systemImage: "point.3.connected.trianglepath.dotted")
                     }
                     .accessibilityIdentifier("routing-status")
+                    NavigationLink {
+                        OwnerAuditView(model: model)
+                    } label: {
+                        Label("MCP access and activity", systemImage: "list.clipboard")
+                    }
+                    .accessibilityIdentifier("owner-audit")
                 }
                 .disabled(editorPresentationBusy || model.status != .ready)
                 .listRowBackground(FlareMailDesign.surface)
@@ -2878,6 +2884,115 @@ private func categoryTitle(_ category: IdentityMail.Category) -> LocalizedString
     case .updates: "Updates"
     case .subscriptions: "Subscriptions"
     case .promotions: "Promotions"
+    }
+}
+
+private struct OwnerAuditView: View {
+    let model: SelfHostedInbox
+    @Environment(\.scenePhase) private var phase
+    @State private var request: Task<Void, Never>?
+    @State private var needsReload = false
+
+    var body: some View {
+        Form {
+            if phase != .active || needsReload {
+                Text("Refresh to view the latest audit.")
+            } else if model.mcpLoading {
+                ProgressView()
+            } else if model.mcpDenied {
+                Text("Owner access required.")
+            } else if let page = model.mcpAudit {
+                Section {
+                    switch page.status {
+                    case .enabled: Text("MCP enabled")
+                    case .disabled: Text("MCP disabled")
+                    case .unavailable: Text("MCP service unavailable.")
+                    case .incomplete: Text("MCP configuration incomplete.")
+                    }
+                }
+                if let summary = page.summary {
+                    activity(summary, hasMore: page.hasMore)
+                    Section {
+                        LabeledContent("Active grants", value: summary.active.formatted())
+                        LabeledContent("Pending grants", value: summary.pending.formatted())
+                        LabeledContent("Expired grants", value: summary.expired.formatted())
+                        LabeledContent("Revoked grants", value: summary.revoked.formatted())
+                    } header: {
+                        Text("Returned grants")
+                    } footer: {
+                        Text("Counts cover up to 100 returned grants. Client names and identifiers are hidden.")
+                    }
+                    Section("Configured read scopes") {
+                        if summary.scopes.isEmpty { Text("No scopes configured.") }
+                        ForEach(summary.scopes, id: \.self) { scope in
+                            switch scope {
+                            case .mail: Text("Mail content")
+                            case .metadata: Text("Mail metadata")
+                            case .attachments: Text("Attachment metadata")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("Audit unavailable. Refresh to try again.")
+            }
+        }
+        .privacySensitive()
+        .navigationTitle("MCP access and activity")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Latest activity", systemImage: "arrow.clockwise") { load(older: false) }
+                .disabled(model.mcpLoading || phase != .active || model.status != .ready)
+        }
+        .task {
+            guard phase == .active, !Task.isCancelled else { return }
+            await model.loadMCPAudit()
+        }
+        .onChange(of: phase) {
+            if phase != .active {
+                clear()
+                needsReload = true
+            }
+        }
+        .onDisappear { clear() }
+    }
+
+    private func activity(_ value: MCPAudit.Summary, hasMore: Bool) -> some View {
+        Section {
+            if let newest = value.newestDay, let oldest = value.oldestDay {
+                LabeledContent("Most recent day") { Text(newest, style: .date) }
+                if newest != oldest {
+                    LabeledContent("Earliest day") { Text(oldest, style: .date) }
+                }
+                LabeledContent("Successful calls", value: value.count(.ok).formatted())
+                LabeledContent("Access denied", value: value.count(.denied).formatted())
+                LabeledContent("Invalid input", value: value.count(.invalid).formatted())
+                LabeledContent("Not found", value: value.count(.missing).formatted())
+                LabeledContent("Rate limited", value: value.count(.limited).formatted())
+                LabeledContent("Service unavailable", value: value.count(.unavailable).formatted())
+                if hasMore {
+                    Button("Older activity") { load(older: true) }
+                }
+            } else {
+                Text("No activity on this page.")
+            }
+        } header: {
+            Text("Activity on this page")
+        } footer: {
+            Text("Up to 20 results per page. Refresh to return to the latest activity.")
+        }
+    }
+
+    private func load(older: Bool) {
+        guard phase == .active, !model.mcpLoading else { return }
+        needsReload = false
+        request = Task { await model.loadMCPAudit(older: older) }
+    }
+
+    private func clear() {
+        request?.cancel()
+        request = nil
+        model.clearMCPAudit()
     }
 }
 

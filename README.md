@@ -43,6 +43,8 @@ In the internal feature profile, regular mailbox rows show the first user label 
 
 In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session. Rename and deletion remain unavailable.
 
+In the internal feature profile, open Settings → MCP access and activity as the Owner. Review configured read scopes, counts for up to 100 returned grants and activity outcomes for up to 20 calls per page. Older activity replaces the page. Refresh returns to the latest page. The view hides client names, tools and request IDs. It cannot connect a client or change access.
+
 In the internal feature profile, open Settings → Routing status to search saved domains or email addresses and filter their states. Current addresses exclude deleted entries. Refresh reads the saved directory only. Catch-all targets and sending switches do not prove delivery or permission to send.
 
 In the internal feature profile, open Settings → Delivery statistics for a snapshot of active Sent mail across all identities. Refresh statistics updates the counts without changing your mailbox view. Queued includes submitting. Failed includes suppressed. Stale submissions are already in the queue group. Unavailable counts are never shown as zero.

@@ -78,6 +78,31 @@ private actor FixtureService {
     private var statisticsReads = 0
     private var directoryReads = 0
 
+    func auditPage(_ url: URL) throws -> PREPasswordSession.Reply {
+        guard active else { return .init(status: 401, body: Data()) }
+        func id(_ index: Int) -> String {
+            "00000000-0000-4000-8000-" + String(format: "%012d", index)
+        }
+        let older = url.query != nil
+        guard !older || url.query == "time=1780000000&id=\(id(2))" else {
+            return .init(status: 400, body: Data())
+        }
+        let hidden = "Hidden synthetic content"
+        let items: [[String: Any]] = (older ? [1] : Array((2...21).reversed())).map { index in
+            ["id": id(index), "time": 1780000000, "outcome": older ? "denied" : "ok",
+             "tool": hidden, "client": hidden, "durationMs": 222, "subject": hidden]
+        }
+        let cursor: Any = older ? NSNull() : ["time": 1780000000, "id": id(2)]
+        let data: [String: Any] = [
+            "status": "enabled", "enabled": true, "endpoint": hidden,
+            "scopes": ["mail.metadata.read"], "activeCount": 1,
+            "clients": [["id": id(42), "name": hidden, "clientId": hidden, "status": "active",
+                         "scopes": ["mail.metadata.read"]]],
+            "activity": ["items": items, "next": cursor]
+        ]
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": data]))
+    }
+
     func savedDirectory() -> PREPasswordSession.Reply {
         guard active else { return .init(status: 401, body: Data()) }
         directoryReads += 1
@@ -414,6 +439,7 @@ extension SelfHostedInbox {
                     </html>
                     """.utf8), htmlUTF8: true)
                 }
+                if url.path == "/api/workspace/integrations/mcp" { return try await fixture.auditPage(url) }
                 if url.path == "/api/workspace/mail-identities", url.query == nil {
                     return await fixture.savedDirectory()
                 }

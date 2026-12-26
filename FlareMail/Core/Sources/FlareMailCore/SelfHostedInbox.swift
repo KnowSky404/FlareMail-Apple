@@ -450,6 +450,36 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var mcpAudit: MCPAudit?
+    public private(set) var mcpLoading = false
+    public private(set) var mcpDenied = false
+    private var auditGeneration = UUID()
+
+    public func clearMCPAudit() {
+        auditGeneration = UUID()
+        mcpAudit = nil
+        mcpLoading = false
+        mcpDenied = false
+    }
+
+    public func loadMCPAudit(older: Bool = false) async {
+        guard !retired, status == .ready, !mcpLoading, !Task.isCancelled else { return }
+        let cursor = older ? mcpAudit?.next : nil
+        guard !older || cursor != nil else { return }
+        clearMCPAudit()
+        let stamp = auditGeneration
+        mcpLoading = true
+        defer { if stamp == auditGeneration { mcpLoading = false } }
+        do {
+            let page = try await session.ownerAudit(after: cursor)
+            guard !retired, stamp == auditGeneration, !Task.isCancelled else { return }
+            mcpDenied = page == nil
+            mcpAudit = page
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+        }
+    }
+
     public private(set) var routingStatus: RoutingStatus?
     public private(set) var routingLoading = false
     private var routingGeneration = UUID()
@@ -1267,6 +1297,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearMCPAudit()
         clearRoutingStatus()
         clearIdentityCounts()
         clearCollection()
