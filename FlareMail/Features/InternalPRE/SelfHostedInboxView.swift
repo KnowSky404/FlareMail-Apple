@@ -3569,6 +3569,9 @@ private struct OwnerAuditView: View {
 }
 
 private struct SavedRoutingView: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var senderTask: Task<Void, Never>?
+    @State private var signatureFor: UUID?
     let model: SelfHostedInbox
     @State private var addresses = false
     @State private var domainFilter: RoutingStatus.DomainFilter = .all
@@ -3630,6 +3633,9 @@ private struct SavedRoutingView: View {
                                 statusRow("Route", route(address.route))
                                 statusRow("Receiving switch", flag(address.receive))
                                 statusRow("Sending switch", flag(address.send))
+                                if saved.supportsSender(address) && phase == .active {
+                                    senderDetails(address)
+                                }
                             }
                         }
                     } else {
@@ -3656,10 +3662,17 @@ private struct SavedRoutingView: View {
                 Text("Saved routing status unavailable.")
             }
         }
+        .onChange(of: search) { closeSender() }
+        .onChange(of: addresses) { closeSender() }
+        .onChange(of: addressFilter) { closeSender() }
+        .onChange(of: phase) { _, value in
+            if value != .active { closeSender() }
+        }
         .navigationTitle("Routing status")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button("Refresh saved status", systemImage: "arrow.clockwise") {
+                closeSender()
                 reload = Task { await model.loadRoutingStatus() }
             }
             .disabled(model.routingLoading || model.status != .ready)
@@ -3667,6 +3680,7 @@ private struct SavedRoutingView: View {
         .task { await model.loadRoutingStatus() }
         .onDisappear {
             reload?.cancel()
+            closeSender()
             model.clearRoutingStatus()
             search = ""
         }
@@ -3677,6 +3691,64 @@ private struct SavedRoutingView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(name))
             .accessibilityValue(Text(value))
+    }
+
+    private func closeSender() {
+        senderTask?.cancel()
+        senderTask = nil
+        signatureFor = nil
+        model.clearSavedSender()
+    }
+
+    @ViewBuilder private func senderDetails(_ address: RoutingStatus.Address) -> some View {
+        let selected = model.senderSelection == address.observation
+        Button {
+            closeSender()
+            if !selected {
+                senderTask = Task { await model.loadSavedSender(address) }
+            }
+        } label: {
+            Label(selected ? LocalizedStringKey("Close sender details") : "Saved sender details",
+                  systemImage: selected ? "chevron.up" : "person.text.rectangle")
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityHint(Text(verbatim: address.email))
+        .accessibilityIdentifier("saved-sender-details")
+        if selected {
+            if model.senderLoading {
+                ProgressView()
+            } else if let sender = model.savedSender {
+                Text("Saved display name").font(.subheadline).foregroundStyle(.secondary)
+                if sender.displayName.isEmpty {
+                    Text("No display name")
+                } else {
+                    Text(verbatim: sender.displayName).fixedSize(horizontal: false, vertical: true).privacySensitive()
+                }
+                statusRow("Default sender", sender.isDefault ? "Yes" : "No")
+                Text("Address updated").font(.subheadline).foregroundStyle(.secondary)
+                Text(sender.updated, format: .dateTime.year().month().day().hour().minute().second())
+                if sender.signature.isEmpty {
+                    Text("No saved signature")
+                } else {
+                    let visible = signatureFor == address.observation
+                    Button {
+                        signatureFor = visible ? nil : address.observation
+                    } label: {
+                        Label(visible ? LocalizedStringKey("Hide saved signature") : "Show saved signature",
+                              systemImage: visible ? "eye.slash" : "eye")
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("saved-sender-signature")
+                    if visible {
+                        Text(verbatim: sender.signature).fixedSize(horizontal: false, vertical: true).privacySensitive()
+                    }
+                }
+            } else {
+                Text("Sender details unavailable. Refresh saved status.")
+            }
+        }
     }
 
     private func flag(_ value: RoutingStatus.Flag) -> LocalizedStringKey {

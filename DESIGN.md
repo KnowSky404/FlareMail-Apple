@@ -142,3 +142,11 @@ loaded items and distinguish no matches from empty Trash. Keep paging
 available even with zero matches. Show one item's recorded kind, timestamps
 and flags inline. Refresh or changing a filter collapses details. Leave
 the main reader and its read delay suspended until dismissal.
+
+### Saved sender details
+
+Under Settings → Routing status → Addresses, keep one disclosure under the
+selected active address. Stack the saved fields vertically and wrap literal
+text at large sizes. Keep the signature out of the accessibility tree until
+revealed. Clear it when leaving the active view. A saved default flag describes
+the directory and cannot select a From address or grant permission to send.

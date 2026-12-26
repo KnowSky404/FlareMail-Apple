@@ -134,7 +134,10 @@ private actor FixtureService {
         "resend_sending_status":"\(directoryReads == 1 ? "disabled" : "enabled")","worker_name":"Hidden synthetic content"}],
         "addresses":[{"id":"same","domain_id":"same","owner_user_id":"fixture","email":"desk@books.invalid",
         "receive_enabled":1,"send_enabled":0,"lifecycle_status":"active","routing_state":"imported",
-        "signature":"Hidden synthetic content"},{"id":"former","domain_id":"same","owner_user_id":"fixture","email":"old@books.invalid",
+        "updated_at":"2026-02-01T10:00:00.000Z","deleted_at":null,"is_default_sender":0,
+        "display_name":"Library team","signature":"<b>Library hours</b>","operation_token":"Hidden synthetic content"},
+        {"is_default_sender":0,"updated_at":"2026-02-02T10:00:00.000Z","deleted_at":"2026-02-02T10:00:00.000Z",
+        "display_name":"Former team","signature":"Hidden synthetic content","id":"former","domain_id":"same","owner_user_id":"fixture","email":"old@books.invalid",
         "receive_enabled":0,"send_enabled":0,"lifecycle_status":"deleted","routing_state":"deleted"}]}}
         """.utf8))
     }
