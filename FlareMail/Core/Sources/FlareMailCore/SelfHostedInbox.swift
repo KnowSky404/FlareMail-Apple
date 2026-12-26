@@ -771,7 +771,8 @@ public final class SelfHostedInbox {
     public func backToCounts() { identityCounts.mail = nil }
 
     public func showIdentityMail(_ scope: IdentityMail.Scope, category: IdentityMail.Category = .all) async {
-        guard category == .all || scope.folder == "inbox" else { return }
+        guard category == .all || scope.folder == "inbox",
+              scope != .starred || identityCounts.selected?.supportsSearch == true else { return }
         guard !retired, status == .ready, !Task.isCancelled, identityCounts.selected != nil,
               identityCounts.totals != nil, !identityCounts.loading else { return }
         identityCounts.mail = IdentityMail(scope: scope, category: category)
@@ -863,8 +864,9 @@ public final class SelfHostedInbox {
             if identityCounts.mail?.stamp == page.stamp { identityCounts.mail?.loading = false }
         }
         do {
-            if page.criteria != nil {
-                guard option.supportsSearch, !page.query.isEmpty else { throw PREPasswordSession.Failure.invalidResponse }
+            if page.requiresTypedPage {
+                guard option.supportsSearch, page.criteria == nil || !page.query.isEmpty
+                else { throw PREPasswordSession.Failure.invalidResponse }
                 let directory = try await session.countIdentities()
                 guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
                 guard directory == identityCounts.options, directory.contains(option)
@@ -878,9 +880,9 @@ public final class SelfHostedInbox {
         } catch {
             if !(await session.authenticated) { await signOut(); return }
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
-            if let criteria = page.criteria {
+            if page.requiresTypedPage {
                 // A failed recheck also invalidates results from preceding pages.
-                identityCounts.mail = IdentityMail(scope: page.scope, category: page.category, criteria: criteria)
+                identityCounts.mail = IdentityMail(scope: page.scope, category: page.category, criteria: page.criteria)
             }
             identityCounts.mail?.failed = true
         }

@@ -101,7 +101,7 @@ struct ActiveSearchScope: Sendable {
               TypedSentPage.supportsSearch(page.query), !page.query.contains("\u{fffd}")
         else { return nil }
         switch page.scope {
-        case .archive: return nil
+        case .archive, .starred: return nil
         case .unread, .inbox:
             guard let kind = Self.inboxKind(source: source, id: id), deliveryStatus == nil else { return nil }
             self.kind = kind

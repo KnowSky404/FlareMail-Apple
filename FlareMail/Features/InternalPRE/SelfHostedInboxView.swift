@@ -4209,6 +4209,10 @@ private struct IdentityCountBrowser: View {
                                 }
                             }
                         }
+                        if page.scope == .starred && page.criteria == nil {
+                            Text("Starred messages across folders. Summaries only.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         messages(page)
                     }
                 } else if let selected = state.selected {
@@ -4228,7 +4232,11 @@ private struct IdentityCountBrowser: View {
                             count("Archive", totals.archiveCount, scope: .archive)
                             count("Sent", totals.sentCount, scope: .sent)
                             count("Drafts", totals.draftsCount, scope: .drafts)
-                            count("Starred", totals.starredCount, id: "starred")
+                            if selected.supportsSearch {
+                                count("Starred", totals.starredCount, scope: .starred)
+                            } else {
+                                count("Starred", totals.starredCount, id: "starred")
+                            }
                             count("Trash", totals.trashCount, id: "trash")
                         }
                     }
@@ -4370,11 +4378,25 @@ private struct IdentityCountBrowser: View {
         case .archive: "Archive"
         case .sent: "Sent"
         case .drafts: "Drafts"
+        case .starred: "Starred"
         case nil: "Mail by identity"
         }
     }
 
     @ViewBuilder private func summary(_ row: IdentityMail.Row) -> some View {
+        if let origin = row.origin {
+            Group {
+                switch origin {
+                case .inbox: Text("Inbox")
+                case .archive: Text("Archive")
+                case .sent: Text("Sent")
+                case .drafts: Text("Drafts")
+                }
+            }
+            .font(.caption.bold())
+            .foregroundStyle(FlareMailDesign.secondaryText)
+            .accessibilityIdentifier("starred-origin")
+        }
         if !row.read { Text("Unread").font(.caption.bold()).foregroundStyle(FlareMailDesign.action) }
         if row.subject.isEmpty {
             Text("No subject").font(.headline)

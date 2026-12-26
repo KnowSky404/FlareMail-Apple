@@ -8,7 +8,7 @@ public struct IdentityMail: Sendable {
     }
 
     public enum Scope: String, CaseIterable, Sendable {
-        case inbox, unread, archive, sent, drafts
+        case inbox, unread, archive, sent, drafts, starred
         var folder: String { self == .unread ? "inbox" : rawValue }
         var filter: String { self == .unread ? "unread" : "all" }
     }
@@ -18,6 +18,7 @@ public struct IdentityMail: Sendable {
         public let date: Date
         public let labels: [MailCollection.Label]
         public let read: Bool
+        public let origin: MailCollection.Row.Folder?
         let token = UUID()
         let pageStamp: UUID
         let target: MailCollection.Target?
@@ -48,6 +49,7 @@ public struct IdentityMail: Sendable {
         return !query.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
     }
 
+    var requiresTypedPage: Bool { criteria != nil || scope == .starred }
     public let criteria: MailboxSearchForm?
     public var query: String { criteria?.query ?? "" }
     public let scope: Scope
@@ -119,7 +121,7 @@ public struct IdentityMail: Sendable {
         func searchScope(_ page: IdentityMail, option: IdentityCounts.Option,
                          names: [String: String], addresses: Set<String>) -> ActiveSearchScope? {
             let inbox = page.scope.folder == "inbox"
-            guard page.criteria != nil, page.scope != .archive,
+            guard page.criteria != nil, page.scope != .archive, page.scope != .starred,
                   let address = inbox ? recipientAddressId : senderAddressId,
                   let saved = names[address],
                   let mailbox = (inbox ? toEmail : fromEmail)?.value,
@@ -133,7 +135,34 @@ public struct IdentityMail: Sendable {
                                      read: read, starred: starred, deliveryStatus: deliveryStatus)
         }
 
-        func project(_ page: IdentityMail, addresses: Set<String>, searchOwner: String?,
+        // Cross-folder Starred rows never carry a text, proof or action target.
+        private func starredOrigin(names: [String: String]) throws -> MailCollection.Row.Folder {
+            let invalid = PREPasswordSession.Failure.invalidResponse
+            guard starred?.value == true else { throw invalid }
+            if source == "inbound" {
+                guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil else { throw invalid }
+            } else {
+                guard source == "workspace", id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil,
+                      envelopeRecipient == nil else { throw invalid }
+            }
+            if folder == "inbox" {
+                guard senderAddressId == nil, deliveryStatus == nil, let recipientAddressId,
+                      let saved = names[recipientAddressId], toEmail?.value?.utf8.elementsEqual(saved.utf8) == true,
+                      source != "inbound" || envelopeRecipient?.utf8.elementsEqual(saved.utf8) == true
+                else { throw invalid }
+                guard let archivedAt else { return .inbox }
+                guard MailSummaryTimestamp.parse(archivedAt) != nil else { throw invalid }
+                return .archive
+            }
+            guard source == "workspace", recipientAddressId == nil, archivedAt == nil,
+                  let senderAddressId, let saved = names[senderAddressId],
+                  fromEmail?.value?.utf8.elementsEqual(saved.utf8) == true else { throw invalid }
+            if folder == "drafts", deliveryStatus == "draft", read { return .drafts }
+            guard folder == "sent", deliveryStatus != "draft" else { throw invalid }
+            return .sent
+        }
+
+        func project(_ page: IdentityMail, addresses: Set<String>, names: [String: String], typedOwner: String?,
                      proof: ActiveSearchScope?) throws -> Row {
             let scope = page.scope
             let invalid = PREPasswordSession.Failure.invalidResponse
@@ -141,7 +170,12 @@ public struct IdentityMail: Sendable {
                   subject.utf8.count <= 4096, let date = MailSummaryTimestamp.parse(sentAt),
                   deletedAt == nil, quarantinedAt == nil else { throw invalid }
             let target: MailCollection.Target?
+            var origin: MailCollection.Row.Folder?
             switch scope {
+            case .starred:
+                guard typedOwner != nil, proof == nil else { throw invalid }
+                origin = try starredOrigin(names: names)
+                target = nil
             case .inbox, .archive, .unread:
                 guard folder == "inbox", let recipientAddressId, recipientAddressId.utf8.allSatisfy({ $0 < 128 }),
                       addresses.contains(recipientAddressId),
@@ -164,15 +198,18 @@ public struct IdentityMail: Sendable {
                 } else { target = nil }
             }
             var labels: [MailCollection.Label] = []
-            if let searchOwner {
-                let kind = source == "inbound" ? "inbound" : scope == .drafts ? "draft" : "message"
-                guard ownerUserId == searchOwner, entityKind == kind, body == "",
+            if let typedOwner {
+                let kind = source == "inbound" ? "inbound" : folder == "drafts" ? "draft" : "message"
+                guard ownerUserId == typedOwner, entityKind == kind, body == "",
                       let userLabels, MailCollection.Label.validSet(userLabels)
                 else { throw invalid }
                 labels = userLabels
             }
-            return .init(id: source + ":" + id, subject: subject, date: date, labels: labels,
-                         read: read, pageStamp: page.stamp, target: searchOwner == nil ? target : nil, proofScope: proof)
+            // A draft and a workspace message can share the same public ID.
+            let namespace = origin == .drafts ? "draft" : source
+            return .init(id: namespace + ":" + id, subject: subject, date: date, labels: labels,
+                         read: read, origin: origin, pageStamp: page.stamp,
+                         target: typedOwner == nil ? target : nil, proofScope: proof)
         }
     }
 
@@ -185,9 +222,10 @@ public struct IdentityMail: Sendable {
         })
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
         let page = envelope.data.page
-        if criteria != nil {
+        if requiresTypedPage {
             let typed = try JSONDecoder().decode(Typed.self, from: data)
-            guard option.owner != nil, !query.isEmpty, typed.data.page.section == scope.folder
+            guard option.owner != nil, directory.options.contains(option), criteria == nil || !query.isEmpty,
+                  typed.data.page.section == scope.folder
             else { throw PREPasswordSession.Failure.invalidResponse }
         }
         guard envelope.ok, page.identityFilter.kind == option.kind, page.identityFilter.id == option.key,
@@ -198,10 +236,10 @@ public struct IdentityMail: Sendable {
               page.nextCursor.map({ !cursors.contains($0) && $0.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil }) ?? true
         else { throw PREPasswordSession.Failure.invalidResponse }
         let combined = rows + (try page.messages.map {
-            try $0.project(self, addresses: addresses, searchOwner: criteria == nil ? nil : option.owner,
+            try $0.project(self, addresses: addresses, names: names, typedOwner: requiresTypedPage ? option.owner : nil,
                            proof: $0.searchScope(self, option: option, names: names, addresses: addresses))
         })
-        if criteria != nil {
+        if requiresTypedPage {
             var labels: [String: MailCollection.Label] = [:]
             for label in combined.flatMap(\.labels) {
                 guard labels[label.id]?.name.utf8.elementsEqual(label.name.utf8) ?? true
