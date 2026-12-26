@@ -3250,7 +3250,7 @@ private struct SentTextSection: View {
                 } else if failed {
                     Text("Could not verify this message. Refresh Sent and try again.")
                 } else if details.isSearchResult {
-                    Text("Check the first 40 active matches before reading. Requires server support.")
+                    Text("Check up to 120 active matches before reading. Requires server support.")
                         .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
                     Button("Verify and read text") { request = UUID() }
                         .buttonStyle(.borderless)
@@ -3509,7 +3509,7 @@ private struct InboxSearchSheet: View {
                         } else if request != nil && !failed {
                             ProgressView()
                         } else if !failed && model.canVerifyInboundSearch(row, pageToken: pageToken) {
-                            Text("Check the first 40 active matches before reading. Requires server support.")
+                            Text("Check up to 120 active matches before reading. Requires server support.")
                                 .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
                             Button("Verify and read text") { request = UUID() }
                                 .buttonStyle(.borderless)

@@ -17,7 +17,12 @@ private actor SentHeaderFixture {
         let query = try #require(params.first(where: { $0.name == "query" })?.value)
         let status = params.first(where: { $0.name == "status" })?.value
         let signature: String
+        let paging = mode == "typed-paging"
+        let pageCursor = "eyJ2ZXJzaW9uIjozLCJmb2xkZXIiOiJzZW50Iiwic2VjdGlvbiI6InNlbnQiLCJxdWVyeSI6IuaXheihjCvwn5qGZcyBIiwiZmlsdGVyIjoiYWxsIiwiY2F0ZWdvcnkiOiJhbGwiLCJpZGVudGl0eUZpbHRlciI6bnVsbCwiZGVsaXZlcnlTdGF0dXMiOm51bGwsImxhYmVsSWQiOm51bGwsInRpbWVzdGFtcCI6IjIwMjYtMDItMDFUMTA6MDA6MDBaIiwiaWQiOiJoaXQtMDEiLCJlbnRpdHlLaW5kIjoibWVzc2FnZSIsIm1hYyI6InA0Um1LVjJFWnJFd1JiOWx4TVFXZ0lzNXJSSGx6cEVFbTBleFh5OUJ1RHMifQ"
+        let continuing = paging && !body && paths.count > 1
         switch (query, status) {
+        case ("旅行+🚆e\u{301}", nil) where paging:
+            signature = "sp1.1700000300.LNYrqRszTaHilLJHPmcYDDHuo2yl6LUgVbQfxG8BaAE.ZxfzuREIeLahgAd9hSoMxQiniIjRcnzQNWwt8Hvtfa8"
         case ("books", nil): signature = "sp1.1700000300.fXBWrTedO-WC2jE01aJWD5JJVakQsgsWJ0fHYc83Rgw.Zcm1uinrs9ETNgmIT1FbZeX0_FEI7r0jJZxcWASI3gk"
         case ("旅行+🚆é", nil): signature = "sp1.1700000300.XvZOjbIWZB248WF6xUQEY1vm30RZEtEEqT9lWzzpkPw.h1Fmo3-9FIImKBsThnnkvMFlmjAC7v46srDZy1yy_lk"
         case ("subject:\"book\" to:\"desk\" has:attachment", nil): signature = "sp1.1700000300.Mzd6a9k0yW2xQs0_BgGw-dd17lsQnArATcQf-lKsD7U.3vBwgf_jjnkJCPu99AVagMkd9CXDP9ILldehZa6b7hs"
@@ -29,10 +34,12 @@ private actor SentHeaderFixture {
         #expect(pin == (body ? signature : nil))
         #expect(!url.absoluteString.contains("sp1."))
         let criteria = ["folder","query","filter"] + (status == nil ? [] : ["status"])
-        #expect(params.map(\.name) == criteria + (body ? ["id","entityKind","domainId","addressId"] : ["limit"]))
+        let pagingFields = continuing ? ["limit","cursor"] : ["limit"]
+        #expect(params.map(\.name) == criteria + (body ? ["id","entityKind","domainId","addressId"] : pagingFields))
+        if continuing { #expect(params.last?.value == pageCursor) }
         #expect(params.first?.value == "sent" && params[2].value == "all")
         if body { #expect(params.suffix(4).compactMap(\.value) == ["demo-sent","message","zone","addr"]) }
-        else { #expect(params.last?.value == "40") }
+        else { #expect(params.first(where: { $0.name == "limit" })?.value == "40") }
         var item: [String: Any] = [
             "ownerUserId":"owner-1", "id":"demo-sent", "entityKind":"message", "folder":"sent",
             "addressId":"addr", "domainId":"zone", "status":"active",
@@ -86,6 +93,20 @@ private actor SentHeaderFixture {
             default: break
             }
             page["messages"] = mode == "typed-duplicate" ? [item,item] : [item]
+            if paging && !continuing {
+                // Only the original selected proof can be submitted. These unselected
+                // rows exercise the scoped Unicode continuation and byte ordering.
+                page["messages"] = (1...40).reversed().map { n -> [String: Any] in
+                    var earlier = item
+                    earlier["id"] = String(format: "hit-%02d", n)
+                    earlier["sentAt"] = "2026-02-01T10:00:00Z"
+                    earlier["deliveryStatus"] = NSNull()
+                    earlier["proof"] = String(signature.dropLast(2)) + String(format: "%02d", n)
+                    return earlier
+                }
+                page["hasMore"] = true
+                page["nextCursor"] = pageCursor
+            }
             item = ["page":page]
         }
         return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok":true,"data":item]))
@@ -522,6 +543,19 @@ private func timelineFixture(_ mode: String) throws -> Data {
     }
 }
 
+@Test @MainActor func searchedSentPagesWithLiteralPlusAndDecomposedUnicode() async throws {
+    let fixture = SentHeaderFixture("typed-paging")
+    let model = try await sentHeaderSession(fixture)
+    await model.show(.sent)
+    await model.search("旅行+🚆e\u{301}", in: .sent)
+    let token = try #require(model.reader?.fixtureTriagePageToken)
+    let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+    #expect(await fixture.paths.isEmpty)
+    let content = try #require(await model.sentContent(details, pageToken: token))
+    #expect(content.text == "<b>原文</b>\n+" && content.attachments == nil)
+    #expect(await fixture.paths.count == 3)
+}
+
 @Test @MainActor func searchedSentHeadersAreLocalAndRequireAnExplicitTypedRead() async throws {
     for query in ["旅行+🚆e\u{301}", #"subject:"book" to:"desk" has:attachment"#] {
         let fixture = SentHeaderFixture("typed-files")
@@ -601,7 +635,7 @@ private func timelineFixture(_ mode: String) throws -> Data {
     let page = try #require(model.reader?.page)
     let target = try #require(page.messages.first?.sentDetailTarget)
     let scope = try #require(ActiveSearchScope(page, target: target))
-    let selection = try await session.selectActiveSearch(scope)
+    let selection = try await session.selectActiveSearch(scope) { true }
     #expect(selection.valid(at: 1_700_000_299))
     #expect(!selection.valid(at: 1_700_000_300))
     #expect(!selection.valid(at: 1_699_999_999))

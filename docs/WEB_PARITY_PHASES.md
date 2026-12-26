@@ -1190,3 +1190,27 @@ workspace/active-search.ts and db/active-search.ts. Source only.
 - AI3. Changed page, late cancellation, expiry, mixed identity, status drift,
   503 or unavailable key stops the flow. Require a fresh search after failure.
   Clear on dismissal or scene exit and retire late 401. Synthetic fixtures only.
+
+### P1-AP v1 · Bounded active search pages · C3 / R3
+
+One Apple writer and independent exact review. Supersedes the first-page
+limit of AS and AI. Web 758d8f820f59c90417e6c452a302727c07bd36f6,
+API.md 1006–1070, workspace/active-search, db/active-search and
+workspace/mailbox-query. Source-only synthetic verification.
+
+- AP1. Only Verify and read text on a current Inbox inbound or Sent search
+  result starts a fresh active lookup. Explain the 120-hit limit. Read at
+  most three pages of 40 in order. Never reuse a mailbox cursor. Forward
+  only the preceding active page's scoped v3 cursor to the search page GET.
+  The server validates the MAC. Stop at the exact typed match, a passed
+  position, a conflict, an exhausted page or the cap.
+- AP2. Validate every Owner, filter, category, query byte, delivery filter,
+  active row, tail and order. Reject ambiguous public IDs. Recheck session,
+  selection, cancellation and the earliest proof deadline across pages.
+  Only the matched proof goes to search/body, without paging parameters.
+  Revalidate the returned domain, address, revision and expiry. No body for
+  any other row, retry, legacy fallback, mark-read, attachment or write.
+- AP3. Preserve summaries on unsupported, expired, late or conflicting results.
+  Require a fresh search after failure. Never persist or log active cursors
+  or proofs. Active membership is verified at read time. Page positions are
+  observations across requests and can shift during concurrent changes.

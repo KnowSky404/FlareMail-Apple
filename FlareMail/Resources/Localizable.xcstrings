@@ -140,7 +140,7 @@
     "Review search result" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看搜索结果" } } } },
     "Reading this search result leaves its read status unchanged." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看此搜索结果不会改变邮件的已读状态。" } } } },
     "Verify and read text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核验并阅读正文" } } } },
-    "Check the first 40 active matches before reading. Requires server support." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阅读前会在前 40 条有效结果中核验此邮件。需要服务器支持。" } } } },
+    "Check up to 120 active matches before reading. Requires server support." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阅读前会在前 120 条有效结果中核验此邮件。需要服务器支持。" } } } },
     "Read-only summary. Active result unavailable. Refine your search or search again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅可查看摘要。无法核验当前结果，请缩小搜索范围或重新搜索。" } } } },
     "Check text attachment" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核对文本附件" } } } },
     "Download and read text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "下载并阅读文本" } } } },
