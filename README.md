@@ -39,6 +39,8 @@ The authenticated Mail workspace opens Inbox, Archive and Sent from its leading 
 
 In the internal feature profile, open Settings → Mail protection to inspect blocked addresses or page through quarantined mail. Refresh returns to the latest page. Sender headers can be forged. Both lists stay read-only even with mailbox changes enabled.
 
+In the internal feature profile, regular mailbox rows show the first user label and the number of additional labels. Expand Message labels in an inbound reader to browse a label without enabling edits. Close the collection to return to the same message. If a label changed, refresh the directory and choose it again.
+
 In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session. Rename and deletion remain unavailable.
 
 In the internal feature profile, open Settings → Routing status to search saved domains or email addresses and filter their states. Current addresses exclude deleted entries. Refresh reads the saved directory only. Catch-all targets and sending switches do not prove delivery or permission to send.

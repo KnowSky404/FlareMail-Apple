@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Message labels" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件标签" } } } },
+    "View messages with this label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看带有此标签的邮件" } } } },
+    "Could not verify this label. Refresh to view the label directory." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法核实此标签。刷新可查看标签目录。" } } } },
     "Routing status" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "路由状态" } } } },
     "Identity type" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "身份类型" } } } },
     "Address status" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "地址状态" } } } },

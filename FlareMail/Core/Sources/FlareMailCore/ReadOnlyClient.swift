@@ -104,6 +104,24 @@ public actor ReadOnlyClient {
             pageFolder == .sent && SentMetadata.eligible(self)
         }
 
+        /// Summary metadata only. Navigation must separately verify the current reader and catalog.
+        public var messageLabels: [MailCollection.Label] {
+            guard clientID != nil, let pageFolder, let userLabels, MailCollection.Label.validSet(userLabels),
+                  userLabels.allSatisfy({ MailCollection.Label.proposedName($0.name)?.utf8.elementsEqual($0.name.utf8) == true })
+            else { return [] }
+            switch (source, folder, pageFolder) {
+            case (.inbound, .inbox, .inbox), (.inbound, .inbox, .archive):
+                guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                      pageFolder == .inbox ? archivedAt == nil : archivedAt.flatMap(MailSummaryTimestamp.parse) != nil
+                else { return [] }
+            case (.workspace, .sent, .sent):
+                guard archivedAt == nil, !id.hasPrefix("email:"),
+                      id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil else { return [] }
+            default: return []
+            }
+            return userLabels
+        }
+
         var editableLabels: [MailCollection.Label]? {
             guard source == .inbound, folder == .inbox,
                   id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,

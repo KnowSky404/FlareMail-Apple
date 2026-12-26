@@ -45,6 +45,30 @@ private actor CollectionFixture {
             {"message":{"id":"shared","source":"workspace","folder":"drafts","deliveryStatus":"draft",
              "subject":"Hotel","sentAt":"2026-02-28T00:00:00.000Z","body":"<i>Room</i>","bcc":"hidden"}}
             """.replacingOccurrences(of: "Hotel", with: mode == "changedDraft" ? "Changed" : "Hotel")
+        case "/api/workspace/mailbox?folder=inbox" where mode.hasPrefix("link"):
+            let original = try BundledReadDemo.response(for: url, paginated: true)
+            var json = try #require(JSONSerialization.jsonObject(with: original.data) as? [String: Any])
+            var data = try #require(json["data"] as? [String: Any])
+            var page = try #require(data["page"] as? [String: Any])
+            var rows = try #require(page["messages"] as? [[String: Any]])
+            let tag = ["id": "label-1", "name": "Travel"]
+            rows[0]["userLabels"] = [
+                tag, ["id": mode == "linkDuplicate" ? "label-1" : "other",
+                      "name": mode == "linkUnsafe" ? "Bad\u{202E}" : "Reading"]
+            ]
+            page["messages"] = rows
+            data["page"] = page
+            json["data"] = data
+            return .init(status: 200, body: try JSONSerialization.data(withJSONObject: json))
+        case "/api/workspace/labels" where mode.hasPrefix("link"):
+            paths.append(route)
+            if mode == "linkLate" { await withCheckedContinuation { release = $0 } }
+            if mode == "linkExpired" { return .init(status: 401, body: Data()) }
+            let current = mode == "linkRename" ? label.replacingOccurrences(of: "Travel", with: "Other")
+                : mode == "linkReplace" ? label.replacingOccurrences(of: "label-1", with: "label-2") : label
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"labels":[\(current),{"id":"other","name":"Reading"}]}}
+            """.utf8))
         case "/api/workspace/labels":
             payload = mode == "badCatalog" ? "{\"labels\":[\(label),\(label)]}" : "{\"labels\":[\(label)]}"
         case "/api/workspace/mailbox?folder=label&limit=20&label=label-1&q=A%2BB%20%26%20%E6%97%85%E8%A1%8C&filter=unread",
@@ -119,6 +143,85 @@ private actor CollectionFixture {
     await model.signIn(username: "fixture", password: "synthetic-only")
     try #require(model.status == .ready)
     return (model, fixture)
+}
+
+@Test @MainActor func messageLabelsRequireAcceptedCurrentInboundAndExplicitSelection() async throws {
+    let (model, fixture) = try await collections("link")
+    let reader = try #require(model.reader)
+    let row = try #require(reader.page?.messages.first)
+    #expect(row.messageLabels.map(\.name) == ["Travel", "Reading"])
+    #expect(model.messageLabelLink("label-1", rowID: row.id, pageToken: reader.fixtureTriagePageToken) == nil)
+    await reader.open(row: 0)
+    let token = reader.fixtureTriagePageToken
+    #expect(model.messageLabelLink("Travel", rowID: row.id, pageToken: token) == nil)
+    #expect(model.messageLabelLink("label-1", rowID: "email:other", pageToken: token) == nil)
+    let link = try #require(model.messageLabelLink("label-1", rowID: row.id, pageToken: token))
+    #expect(await fixture.paths.isEmpty)
+    let body = reader.body
+    await model.browseMessageLabel(link)
+    #expect(model.collection.selected?.id == "label-1")
+    #expect(model.collection.rows.map(\.subject) == ["Taxi"])
+    #expect(!model.mailboxEditsEnabled && !model.canCreateLabel)
+    #expect(await fixture.paths == ["/api/workspace/labels", "/api/workspace/mailbox?folder=label&limit=20&label=label-1"])
+    model.clearCollection()
+    #expect(reader.body == body && reader.fixtureTriagePageToken == token)
+    await reader.open(row: 0)
+    await model.browseMessageLabel(link)
+    #expect(await fixture.paths.count == 2)
+    #expect(model.collection.rows.isEmpty)
+}
+
+@Test @MainActor func messageLabelsRejectMalformedMembershipAndChangedCatalog() async throws {
+    for mode in ["linkDuplicate", "linkUnsafe", "linkRename", "linkReplace", "linkExpired"] {
+        let (model, fixture) = try await collections(mode)
+        let reader = try #require(model.reader)
+        let row = try #require(reader.page?.messages.first)
+        await reader.open(row: 0)
+        let link = model.messageLabelLink("label-1", rowID: row.id, pageToken: reader.fixtureTriagePageToken)
+        if mode == "linkDuplicate" || mode == "linkUnsafe" {
+            #expect(row.messageLabels.isEmpty && link == nil)
+            #expect(await fixture.paths.isEmpty)
+        } else {
+            await model.browseMessageLabel(try #require(link))
+            #expect(await fixture.paths == ["/api/workspace/labels"])
+            #expect(model.collection.rows.isEmpty && model.collection.selected == nil)
+            #expect(mode == "linkExpired" ? model.reader == nil : model.collection.failed)
+        }
+    }
+}
+
+@Test @MainActor func messageLabelsInvalidateDelayedCatalogWhenLeavingReader() async throws {
+    let (model, fixture) = try await collections("linkLate")
+    let reader = try #require(model.reader)
+    await reader.open(row: 0)
+    let row = try #require(reader.page?.messages.first)
+    let link = try #require(model.messageLabelLink("label-1", rowID: row.id, pageToken: reader.fixtureTriagePageToken))
+    let task = Task { await model.browseMessageLabel(link) }
+    for _ in 0..<1000 {
+        if await fixture.waiting { break }
+        await Task.yield()
+    }
+    try #require(await fixture.waiting)
+    await reader.open(row: 0)
+    await fixture.resume()
+    await task.value
+    #expect(await fixture.paths == ["/api/workspace/labels"])
+    #expect(model.collection.selected == nil && model.collection.rows.isEmpty && !model.collection.loading)
+}
+
+@Test @MainActor func messageLabelsPreserveCreationEligibilityAfterSearchWithoutReusingReview() async throws {
+    let (model, fixture) = try await collections()
+    model.setMailboxEditsEnabled(true)
+    await model.browseCollection(.labels)
+    let review = try #require(model.reviewNewLabel("Reading"))
+    await model.chooseLabel("label-1")
+    await model.searchCollection("A+B & 旅行", filter: .unread, in: model.collection)
+    #expect(!model.collection.failed && !model.canCreateLabel)
+    model.backToLabels()
+    #expect(model.canCreateLabel)
+    await model.createLabel(review)
+    #expect(await fixture.paths.count == 3)
+    #expect(model.reviewNewLabel("Reading") != nil)
 }
 
 @Test @MainActor func explicitCollectionsPreserveSourceAndScope() async throws {
