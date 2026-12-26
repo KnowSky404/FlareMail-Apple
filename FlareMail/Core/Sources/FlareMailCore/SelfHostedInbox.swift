@@ -596,12 +596,15 @@ public final class SelfHostedInbox {
         let content: SentMessageContent?
         if target.isSearch {
             guard let page = reader?.page, let scope = ActiveSearchScope(page, target: target) else { return nil }
-            if checkedPage != pageToken {
-                checkedPage = pageToken
+            guard let load = reader?.latestMailboxLoadID else { return nil }
+            if sentSearchLoad != load {
+                sentSearchLoad = load
                 failedSearchReads.removeAll()
             }
             guard failedSearchReads.insert(target.nonce).inserted else { return nil }
-            let selection = try? await session.selectActiveSearch(scope)
+            let selection = try? await session.selectActiveSearch(scope) {
+                self.sentBodyObservation?.id == stamp && self.currentSentTarget(details, pageToken: pageToken) == target
+            }
             guard await session.authenticated else { await signOut(); return nil }
             guard let selection, sentBodyObservation?.id == stamp,
                   currentSentTarget(details, pageToken: pageToken) == target else { return nil }
@@ -649,7 +652,10 @@ public final class SelfHostedInbox {
         let request = UUID()
         inboundSearchRequest = request
         defer { if inboundSearchRequest == request { inboundSearchRequest = nil } }
-        let selection = try? await session.selectActiveSearch(scope)
+        let selection = try? await session.selectActiveSearch(scope) {
+            self.inboundSearchRequest == request &&
+                self.currentInboundSearch(row, pageToken: pageToken)?.nonce == scope.nonce
+        }
         guard await session.authenticated else { await signOut(); return nil }
         guard let selection, inboundSearchRequest == request,
               currentInboundSearch(row, pageToken: pageToken)?.nonce == scope.nonce else { return nil }
@@ -661,12 +667,12 @@ public final class SelfHostedInbox {
         return text
     }
 
-    private var checkedPage: UUID?
+    private var sentSearchLoad: UUID?
     private var failedSearchReads = Set<UUID>()
 
     public func canVerifySentSearch(_ details: SentMetadata, pageToken: UUID) -> Bool {
         guard let target = currentSentTarget(details, pageToken: pageToken), let page = reader?.page,
-              checkedPage != pageToken || !failedSearchReads.contains(target.nonce) else { return false }
+              sentSearchLoad != reader?.latestMailboxLoadID || !failedSearchReads.contains(target.nonce) else { return false }
         return ActiveSearchScope(page, target: target) != nil
     }
 
@@ -1694,7 +1700,7 @@ public final class SelfHostedInbox {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         sentBodyObservation = nil
         discardSentDownload()
-        checkedPage = nil
+        sentSearchLoad = nil
         failedSearchReads.removeAll()
         inboundSearchRequest = nil
         inboundSearchLoad = nil

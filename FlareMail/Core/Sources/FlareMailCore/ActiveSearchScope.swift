@@ -1,7 +1,7 @@
 #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
 import Foundation
 
-/// One explicit read bridges a legacy summary and a separate, cursor-free active page.
+/// One explicit read bridges a legacy summary and a bounded sequence of active pages.
 /// Neither the mailbox cursor nor the transient proof becomes navigation state.
 struct ActiveSearchScope: Sendable {
     let nonce = UUID()
@@ -62,7 +62,8 @@ struct ActiveSearchScope: Sendable {
         value.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil
     }
 
-    func url(_ origin: URL, selection: Selection? = nil) throws -> URL {
+    func url(_ origin: URL, selection: Selection? = nil, cursor: String? = nil) throws -> URL {
+        guard selection == nil || cursor == nil else { throw Self.invalid }
         guard var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false)
         else { throw PREPasswordSession.Failure.invalidOrigin }
         var fields = [URLQueryItem(name: "folder", value: folder),
@@ -76,6 +77,7 @@ struct ActiveSearchScope: Sendable {
                        .init(name: "domainId", value: selection.domain), .init(name: "addressId", value: address)]
         } else {
             fields.append(.init(name: "limit", value: "40"))
+            if let cursor { fields.append(.init(name: "cursor", value: cursor)) }
         }
         parts.queryItems = fields
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
@@ -126,14 +128,15 @@ struct ActiveSearchScope: Sendable {
         return input["deliveryStatus"] is NSNull
     }
 
-    // The server alone authenticates cursor MACs. Check the tail and scope but never forward it.
+    // The server alone authenticates cursor MACs. Check the tail and scope before forwarding.
     private func matchesTail(_ page: Page) -> Bool {
         guard let cursor = page.nextCursor else { return !page.hasMore }
         guard page.hasMore, page.messages.count == page.limit, let last = page.messages.last,
               ReadOnlyClient.validScopedCursor(cursor) else { return false }
         let encoded = cursor.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard let bytes = Data(base64Encoded: encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)),
-              let data = try? JSONSerialization.jsonObject(with: bytes) as? Fields,
+              String(bytes.base64EncodedString().prefix(while: { $0 != "=" })) == encoded,
+              let data = try? JSONSerialization.jsonObject(with: bytes) as? Fields, data.count == 13,
               matchesScope(data), data["version"] as? Int == 3, data["section"] as? String == folder,
               data["labelId"] is NSNull, data["id"] as? String == last.id, data["entityKind"] as? String == last.entityKind,
               data["timestamp"] as? String == last.sentAt, let mac = data["mac"] as? String,
@@ -148,9 +151,10 @@ struct ActiveSearchScope: Sendable {
         fileprivate let domain, revision: String
         fileprivate let expires: Int
         fileprivate let deadline: ContinuousClock.Instant
+        fileprivate let validUntil: Int
 
         func valid(at now: Int) -> Bool {
-            expires > now && expires <= now + 300 && ContinuousClock.now < deadline
+            validUntil > now && expires <= now + 300 && ContinuousClock.now < deadline
         }
 
         func verify(_ bytes: Data, now: Int) throws -> String {
@@ -158,7 +162,30 @@ struct ActiveSearchScope: Sendable {
         }
     }
 
-    func select(_ bytes: Data, session: UUID, now: Int, started: ContinuousClock.Instant) throws -> Selection {
+    /// Local to one tap. Keep only the cursor, public IDs and position across pages.
+    /// The server sorts stored timestamps and public IDs as text descending.
+    struct Walk: Sendable {
+        let session: UUID
+        fileprivate var seen = Set<String>()
+        fileprivate var last: (date: String, id: String)?
+        fileprivate var expires: Int?
+        fileprivate var deadline: ContinuousClock.Instant?
+        fileprivate(set) var cursor: String?
+
+        init(session: UUID) { self.session = session }
+
+        func valid(at now: Int) -> Bool {
+            guard let expires, let deadline else { return cursor == nil }
+            return expires > now && expires <= now + 300 && ContinuousClock.now < deadline
+        }
+
+        fileprivate func precedes(_ date: String, _ id: String) -> Bool {
+            guard let last else { return true }
+            return last.date == date ? last.id > id : last.date > date
+        }
+    }
+
+    func select(_ bytes: Data, walk: inout Walk, now: Int, started: ContinuousClock.Instant) throws -> Selection? {
         guard bytes.count <= 512 * 1024 else { throw Self.invalid }
         let data = try payload(bytes)
         guard data.count == 1, let raw = data["page"] as? Fields, matchesScope(raw),
@@ -167,7 +194,11 @@ struct ActiveSearchScope: Sendable {
               let rows = raw["messages"] as? [Fields], (1...40).contains(rows.count) else { throw Self.invalid }
         let page = try JSONDecoder().decode(Page.self, from: JSONSerialization.data(withJSONObject: raw))
         guard page.version == 1, page.limit == 40, matchesTail(page) else { throw Self.invalid }
-        var ids = Set<String>()
+        guard walk.valid(at: now), let expiry = page.messages.first?.expiresAt,
+              expiry > now, expiry <= now + 300 else { throw Self.invalid }
+        walk.expires = min(walk.expires ?? expiry, expiry)
+        let deadline = started.advanced(by: .seconds(expiry - now))
+        walk.deadline = min(walk.deadline ?? deadline, deadline)
         var proofs = Set<String>()
         for (rawRow, row) in zip(rows, page.messages) {
             guard rawRow.count == 15, rawRow["deliveryStatus"] != nil,
@@ -176,19 +207,29 @@ struct ActiveSearchScope: Sendable {
                   folder != "inbox" || row.deliveryStatus == nil,
                   row.ownerUserId == owner, row.id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   Self.identifier(row.domainId), Self.identifier(row.addressId),
-                  ids.insert(row.id).inserted, proofs.insert(row.proof).inserted,
+                  walk.seen.insert(row.id).inserted, proofs.insert(row.proof).inserted,
+                  row.sentAt.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z/#) != nil,
+                  walk.precedes(row.sentAt, row.id),
+                  filter != "starred" || row.starred, filter != "unread" || !row.read,
                   row.subject.utf8.count <= 4096, MailSummaryTimestamp.parse(row.sentAt) != nil,
                   status == nil || row.deliveryStatus == status,
                   row.expiresAt == page.messages.first?.expiresAt, row.expiresAt > now, row.expiresAt <= now + 300,
                   row.proof.wholeMatch(of: #/sp1\.[1-9][0-9]{9}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}/#) != nil,
                   row.revision.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#) != nil,
                   row.proof.hasPrefix("sp1.\(row.expiresAt).\(row.revision).") else { throw Self.invalid }
+            walk.last = (row.sentAt, row.id)
         }
-        guard let row = page.messages.first(where: { $0.id == id }), row.entityKind == kind, row.addressId == address,
+        guard walk.valid(at: now) else { throw Self.invalid }
+        guard let row = page.messages.first(where: { $0.id == id }) else {
+            guard let next = page.nextCursor, walk.precedes(sentAt, id) else { throw Self.invalid }
+            walk.cursor = next
+            return nil
+        }
+        guard row.entityKind == kind, row.addressId == address,
               row.sentAt == sentAt, row.subject.utf8.elementsEqual(subject.utf8),
               row.read == read, row.starred == starred, row.deliveryStatus == delivery else { throw Self.invalid }
-        return Selection(scope: self, proof: row.proof, session: session, domain: row.domainId, revision: row.revision,
-                         expires: row.expiresAt, deadline: started.advanced(by: .seconds(row.expiresAt - now)))
+        return Selection(scope: self, proof: row.proof, session: walk.session, domain: row.domainId, revision: row.revision,
+                         expires: row.expiresAt, deadline: walk.deadline ?? deadline, validUntil: walk.expires ?? expiry)
     }
 
     private func verify(_ bytes: Data, selection: Selection, now: Int) throws -> String {

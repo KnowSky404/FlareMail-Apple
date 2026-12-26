@@ -248,8 +248,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         try checkInboxProof(missingKey: true)
     }
 
-    @MainActor private func checkInboxProof(missingKey: Bool) throws {
-        let app = try launchEditableFixture(audit: true, inboxSearch: true, missingKey: missingKey)
+    @MainActor func testInboundSearchChecksSecondActivePage() throws {
+        try checkInboxProof(missingKey: false, paging: true)
+    }
+
+    @MainActor private func checkInboxProof(missingKey: Bool, paging: Bool = false) throws {
+        let app = try launchEditableFixture(audit: true, inboxSearch: true, missingKey: missingKey, paging: paging)
         selectWorkspaceTab(app, "Mail")
         let search = app.textFields["Search this mailbox"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
@@ -267,6 +271,9 @@ final class SelfHostedInboxUITests: XCTestCase {
             row.tap()
             XCTAssertTrue(app.navigationBars["Review search result"].waitForExistence(timeout: 8))
             XCTAssertFalse(text.exists || app.staticTexts["mail-reader-body"].exists)
+            if paging && visit == 0 {
+                XCTAssertTrue(app.staticTexts["Check up to 120 active matches before reading. Requires server support."].exists)
+            }
             if visit == 0 {
                 XCTAssertTrue(show.waitForExistence(timeout: 8))
                 show.tap()
@@ -1359,11 +1366,13 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["New plain-text draft"].exists)
     }
 
-    @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false) throws -> XCUIApplication {
+    @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
+                                                  paging: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if audit { app.launchArguments.append("--fixture-read-audit") }
         if inboxSearch { app.launchArguments.append("--fixture-inbound-search") }
+        if paging { app.launchArguments.append("--fixture-search-page-two") }
         if missingKey { app.launchArguments.append("--fixture-search-unavailable") }
         app.launch()
         let address = app.textFields["HTTPS service address"]

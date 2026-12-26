@@ -1395,10 +1395,11 @@ extension PREPasswordSession {
         return selection.verifiedText(result.body, headers: result.fileHeaders)
     }
 
-    private func searchGET(_ scope: ActiveSearchScope, selection: ActiveSearchScope.Selection? = nil) async throws -> Data {
+    private func searchGET(_ scope: ActiveSearchScope, selection: ActiveSearchScope.Selection? = nil,
+                           cursor: String? = nil) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
-        let url = try scope.url(serviceOrigin.url, selection: selection)
+        let url = try scope.url(serviceOrigin.url, selection: selection, cursor: cursor)
         guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1421,10 +1422,20 @@ extension PREPasswordSession {
         return response.body
     }
 
-    func selectActiveSearch(_ scope: ActiveSearchScope) async throws -> ActiveSearchScope.Selection {
-        let started = ContinuousClock.now
-        let data = try await searchGET(scope)
-        return try scope.select(data, session: generation, now: searchNow(), started: started)
+    func selectActiveSearch(
+        _ scope: ActiveSearchScope, isCurrent: @MainActor @Sendable () -> Bool
+    ) async throws -> ActiveSearchScope.Selection {
+        var walk = ActiveSearchScope.Walk(session: generation)
+        for _ in 0..<3 {
+            guard await isCurrent(), generation == walk.session, walk.valid(at: searchNow())
+            else { throw Failure.denied }
+            let started = ContinuousClock.now
+            let data = try await searchGET(scope, cursor: walk.cursor)
+            if let selection = try scope.select(data, walk: &walk, now: searchNow(), started: started) {
+                return selection
+            }
+        }
+        throw Failure.invalidResponse
     }
 
     func readActiveSearch(_ selection: ActiveSearchScope.Selection) async throws -> String {

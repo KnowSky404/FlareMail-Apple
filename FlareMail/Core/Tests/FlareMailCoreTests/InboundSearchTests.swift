@@ -5,6 +5,12 @@ import Testing
 
 // Frozen synthetic #71 exchange. No signing secret or actual session.
 private actor InboxProofService {
+    // Opaque v3 cursors captured from isolated Web #71, never a mailbox cursor.
+    private static let cursors = [
+        "eyJ2ZXJzaW9uIjozLCJmb2xkZXIiOiJpbmJveCIsInNlY3Rpb24iOiJpbmJveCIsInF1ZXJ5IjoiYWxlcnQiLCJmaWx0ZXIiOiJhbGwiLCJjYXRlZ29yeSI6ImFsbCIsImlkZW50aXR5RmlsdGVyIjpudWxsLCJkZWxpdmVyeVN0YXR1cyI6bnVsbCwibGFiZWxJZCI6bnVsbCwidGltZXN0YW1wIjoiMjAyNi0wOC0xNFQxMzowMDowMC4wMDBaIiwiaWQiOiJlbWFpbDpyZWNlbnQtMDgxIiwiZW50aXR5S2luZCI6ImluYm91bmQiLCJtYWMiOiJUUTlBc243d1NzM0VpUlRlQkdhTjYyZm9NWjdabjd4WnJhUmtwNXV5S0FRIn0",
+        "eyJ2ZXJzaW9uIjozLCJmb2xkZXIiOiJpbmJveCIsInNlY3Rpb24iOiJpbmJveCIsInF1ZXJ5IjoiYWxlcnQiLCJmaWx0ZXIiOiJhbGwiLCJjYXRlZ29yeSI6ImFsbCIsImlkZW50aXR5RmlsdGVyIjpudWxsLCJkZWxpdmVyeVN0YXR1cyI6bnVsbCwibGFiZWxJZCI6bnVsbCwidGltZXN0YW1wIjoiMjAyNi0wOC0xNFQxMzowMDowMC4wMDBaIiwiaWQiOiJlbWFpbDpyZWNlbnQtMDQxIiwiZW50aXR5S2luZCI6ImluYm91bmQiLCJtYWMiOiJIRGVPeVZORjdxTWZ1X2I0MExzT0MydXJUWDNaMzRoZ1d3N29UYWJqdDJZIn0",
+        "eyJ2ZXJzaW9uIjozLCJmb2xkZXIiOiJpbmJveCIsInNlY3Rpb24iOiJpbmJveCIsInF1ZXJ5IjoiYWxlcnQiLCJmaWx0ZXIiOiJhbGwiLCJjYXRlZ29yeSI6ImFsbCIsImlkZW50aXR5RmlsdGVyIjpudWxsLCJkZWxpdmVyeVN0YXR1cyI6bnVsbCwibGFiZWxJZCI6bnVsbCwidGltZXN0YW1wIjoiMjAyNi0wOC0xNFQxMzowMDowMC4wMDBaIiwiaWQiOiJlbWFpbDpyZWNlbnQtMDAxIiwiZW50aXR5S2luZCI6ImluYm91bmQiLCJtYWMiOiJsa0hYak85M0docEdMLVZuQlNUY1E0SFNOS3EtQTVvWHJQWDBHT20tTkFBIn0"
+    ]
     let fault: String
     init(_ fault: String) { self.fault = fault }
     private var signedIn = false
@@ -27,6 +33,8 @@ private actor InboxProofService {
         if url.path == "/api/workspace/mailbox/metrics" { return .init(status: 404, body: Data()) }
         let proof = request.value(forHTTPHeaderField: "X-Search-Proof")
         let mailbox = "/api/workspace/mailbox"
+        let pageIndex = requests.filter { $0 == mailbox + "/search" }.count
+        let paging = fault.hasPrefix("pages")
         let unread = fault == "unread"
         let filter = unread ? "unread" : "all"
         if url.path == mailbox, url.query != (unread ? "folder=inbox&filter=unread&q=alert" : "folder=inbox&q=alert") {
@@ -46,7 +54,15 @@ private actor InboxProofService {
             #expect(proof == nil)
             let legacy = url.path == mailbox
             if !legacy {
-                #expect(url.query == "folder=inbox&query=alert&filter=\(filter)&limit=40")
+                let base = "folder=inbox&query=alert&filter=\(filter)&limit=40"
+                if paging { try #require(Self.cursors.indices.contains(pageIndex)) }
+                let extra = paging && pageIndex > 0 ? "&cursor=" + Self.cursors[pageIndex - 1] : ""
+                #expect(url.query == base + extra)
+                if pageIndex == 1 && ["pagesStale","pagesCancel","pages401"].contains(fault) {
+                    await withCheckedContinuation { gate = $0 }
+                    if fault == "pages401" { return .init(status: 401, body: Data()) }
+                }
+                if pageIndex == 1 && fault == "pages409" { return .init(status: 409, body: Data()) }
                 if fault == "503" { return .init(status: 503, body: Data()) }
                 if fault == "latePage" { await withCheckedContinuation { gate = $0 } }
             }
@@ -61,6 +77,7 @@ private actor InboxProofService {
             }
             if legacy {
                 switch fault {
+                case "pagesPassed": row["sentAt"] = "2026-08-15T13:00:00.000Z"
                 case "noOwner": row["ownerUserId"] = nil
                 case "wrongKind": row["entityKind"] = "message"
                 case "noRecipient": row["recipientAddressId"] = NSNull()
@@ -90,6 +107,47 @@ private actor InboxProofService {
                 other["entityKind"] = "message"
                 page["messages"] = [row,other]
             } else { page["messages"] = [row] }
+            if paging && !legacy {
+                if pageIndex == 0 || fault.hasPrefix("pagesThree") || fault == "pagesCap" ||
+                    ["pagesStale","pagesCancel","pages401"].contains(fault) {
+                    if pageIndex < (fault == "pagesCap" ? 3 : 2) {
+                        // Unselectable synthetic rows exercise ordering and cursor validation.
+                        // Only the Web-issued selected proof may ever reach /body.
+                        var block = (0..<40).map { offset -> JSON in
+                            var item = row
+                            let n = 120 - pageIndex * 40 - offset
+                            item["id"] = String(format: "email:recent-%03d", n)
+                            item["sentAt"] = "2026-08-14T13:00:00.000Z"
+                            item["proof"] = String(signature.dropLast(3)) + String(format: "%03d", n)
+                            return item
+                        }
+                        page["hasMore"] = true
+                        page["nextCursor"] = Self.cursors[pageIndex]
+                        switch fault {
+                        case "pagesTail": block[39]["id"] = "email:recent-000"
+                        case "pagesOrder": block.swapAt(1,2)
+                        case "pagesMixed": block[2]["ownerUserId"] = "another"
+                        case "pagesBroken": page["nextCursor"] = "old-cursor"
+                        case "pagesThreeOverlap" where pageIndex == 1: block[0]["id"] = "email:recent-120"
+                        case "pagesThreeOrder" where pageIndex == 1: block[0]["id"] = "email:recent-999"
+                        case "pagesThreeLoop" where pageIndex == 1: page["nextCursor"] = Self.cursors[0]
+                        default: break
+                        }
+                        page["messages"] = block
+                    }
+                } else {
+                    switch fault {
+                    case "pagesQuery": page["query"] = "other"
+                    case "pagesScope": page["identityFilter"] = ["kind":"domain","id":"zone"]
+                    case "pagesOwner": row["ownerUserId"] = "other"
+                    case "pagesAddress": row["addressId"] = "other"
+                    case "pagesExpired": row["expiresAt"] = 1_700_000_000
+                    case "pagesKind": row["entityKind"] = "message"
+                    default: break
+                    }
+                    page["messages"] = [row]
+                }
+            }
             data = ["page":page]
         } else {
             #expect(url.path == mailbox + "/search/body")
@@ -195,6 +253,60 @@ private actor InboxProofService {
         #expect(await task.value == nil)
         #expect((model.reader == nil) == (fault == "401"))
         #expect(await service.requests.count == (fault == "latePage" ? 1 : 2))
+    }
+}
+
+@Test @MainActor func inboundSearchPagesOnlyToTheSelectedHit() async throws {
+    for (fault, count) in [("pagesTwo",2),("pagesThree",3)] {
+        let service = InboxProofService(fault)
+        let model = try await inboundSearch(service)
+        let reader = try #require(model.reader)
+        let row = try #require(reader.page?.messages.first)
+        #expect(await service.requests.isEmpty)
+        let value = await model.inboundSearchText(row, pageToken: reader.fixtureTriagePageToken)
+        #expect(value == "incoming body")
+        #expect(await service.requests == Array(repeating: "/api/workspace/mailbox/search", count: count)
+                 + ["/api/workspace/mailbox/search/body"])
+        #expect(reader.body == nil && reader.selection == nil && reader.page?.messages.first?.read == false)
+    }
+}
+
+@Test @MainActor func inboundSearchPagingStopsWithoutReadingOrRetrying() async throws {
+    let first = ["pagesTail","pagesOrder","pagesMixed","pagesPassed","pagesBroken"]
+    let next = ["pagesThreeOverlap","pagesThreeOrder","pagesThreeLoop","pages409","pagesQuery","pagesScope",
+                "pagesOwner","pagesAddress","pagesExpired","pagesKind"]
+    for fault in first + next + ["pagesCap"] {
+        let service = InboxProofService(fault)
+        let model = try await inboundSearch(service)
+        let reader = try #require(model.reader)
+        let row = try #require(reader.page?.messages.first)
+        let stamp = reader.fixtureTriagePageToken
+        #expect(await model.inboundSearchText(row, pageToken: stamp) == nil, "\(fault)")
+        #expect(!model.canVerifyInboundSearch(row, pageToken: stamp))
+        #expect(await model.inboundSearchText(row, pageToken: stamp) == nil)
+        let count = first.contains(fault) ? 1 : (fault == "pagesCap" ? 3 : 2)
+        #expect(await service.requests == Array(repeating: "/api/workspace/mailbox/search", count: count), "\(fault)")
+    }
+}
+
+@Test @MainActor func inboundSearchPagingRechecksBeforeEveryContinuation() async throws {
+    for fault in ["pagesStale","pagesCancel","pages401"] {
+        let service = InboxProofService(fault)
+        let model = try await inboundSearch(service)
+        let reader = try #require(model.reader)
+        let row = try #require(reader.page?.messages.first)
+        let task = Task { await model.inboundSearchText(row, pageToken: reader.fixtureTriagePageToken) }
+        for _ in 0..<5000 {
+            if await service.waiting { break }
+            await Task.yield()
+        }
+        try #require(await service.waiting)
+        if fault == "pagesStale" { await model.search("alert", in: .inbox) }
+        else { task.cancel() }
+        await service.release()
+        #expect(await task.value == nil)
+        #expect(await service.requests == Array(repeating: "/api/workspace/mailbox/search", count: 2))
+        #expect((model.reader == nil) == (fault == "pages401"))
     }
 }
 #endif

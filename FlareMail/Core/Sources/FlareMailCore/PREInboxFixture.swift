@@ -518,6 +518,80 @@ private actor DraftVersionFixture {
 }
 
 extension SelfHostedInbox {
+    // Frozen Web #71 synthetic responses, valid only in the disposable fixture session
+    // at its original clock. Forty newer active rows arrive after the summary loads.
+    nonisolated private static func pagedInboxProof(_ request: URLRequest, url: URL) throws -> PREPasswordSession.Reply {
+        let query = "folder=inbox&query=alert&filter=all"
+        let search = "/api/workspace/mailbox/search"
+        let header = request.value(forHTTPHeaderField: "X-Search-Proof")
+        let cursor = "eyJ2ZXJzaW9uIjozLCJmb2xkZXIiOiJpbmJveCIsInNlY3Rpb24iOiJpbmJveCIsInF1ZXJ5IjoiYWxlcnQiLCJmaWx0ZXIiOiJhbGwiLCJjYXRlZ29yeSI6ImFsbCIsImlkZW50aXR5RmlsdGVyIjpudWxsLCJkZWxpdmVyeVN0YXR1cyI6bnVsbCwibGFiZWxJZCI6bnVsbCwidGltZXN0YW1wIjoiMjAyNi0wOC0xNFQxMzowMDowMC4wMDBaIiwiaWQiOiJlbWFpbDpyZWNlbnQtMDAxIiwiZW50aXR5S2luZCI6ImluYm91bmQiLCJtYWMiOiJsa0hYak85M0docEdMLVZuQlNUY1E0SFNOS3EtQTVvWHJQWDBHT20tTkFBIn0"
+        if url.path == search, header == nil {
+            if url.query == query + "&limit=40&cursor=" + cursor {
+                return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"version":1,"folder":"inbox","query":"alert","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"limit":40,"messages":[{"id":"email:incoming-1","entityKind":"inbound","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Inbound alert","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"deliveryStatus":null,"revision":"hEH3cc9q1ApxgTi1XFOHhPToVe7PdMxaZFC1jXlsm20","expiresAt":1700000300,"proof":"sp1.1700000300.hEH3cc9q1ApxgTi1XFOHhPToVe7PdMxaZFC1jXlsm20.mTvoofdvjKq-OOQ7rTEHuXPFmMUU7rLPBpQ_1ADR0XM"}],"nextCursor":null,"hasMore":false}}}"#.utf8))
+            }
+            guard url.query == query + "&limit=40" else { return .init(status: 400, body: Data()) }
+            let proofs = [
+                "sp1.1700000300.X-AEbuTp0nhYFSnzurVZvl-uXwl77bqGrLGOHXxxG4k.YRJZLjghcWMfs1844F5dENUAPCmqkPxM1E1YMofqkxo",
+                "sp1.1700000300.z7911v70nhg_nknGp_64XQVKbI4jxk2u18jFNd2fscc.z_pclkolM2enM1Vw6oRWVEeitmaVNO01TXcPXqtjqh4",
+                "sp1.1700000300.j_VIiGLIAdqyo3dm0ht1lxzi7nzWBhBqvX6R24hOFxA.c6hDsYsdSLdVJgr6WQdMACqlNownOh9Jck4XS9C6q1I",
+                "sp1.1700000300.fU_6UHvdVNpPGYARn-7WqFbj5BiMURQpUvl6bXc0p6g.IgboFTPjA-AVpZiAfIrN1zCykbLSvJ5ZwL2lDSr2I_w",
+                "sp1.1700000300.-pE4XcKmWHJ0h2eFdwNoo5OYIdfcGlOAAeiolXPlGwI.IDzNsmLbRYzTx3EDkHxEone1akYM4HzaGgrItsKPYw4",
+                "sp1.1700000300.ympsmPWKBlwG4vkywcs80w0KIOQXoDTwF6lyXJdW7RY.ARyHy22tnX0YjidwcfN0euq89uWAjp8_IeMNJGtT73s",
+                "sp1.1700000300.FZlFGuqhZlrw3EJPMwFf5620OAgsCh9hfCvjrm8ZkIY._ni0oBIOwPI6mAMngzxs_k0dPLq3BxeR1Mc8UZdc590",
+                "sp1.1700000300.ybKN2Hy_yOIjE4qVxGDLjLbqpzvzTnhtSnEDw5-y5Rw.6FjPEGe9YOm0KyZ6zu8pzti24uw2jco98xsc_DBkPJo",
+                "sp1.1700000300.ACIc7b2FEbrEw8fF-FB5wYq3RJpDNp_0Cpr6VP2q10Q.bU2w9WeB_DzgbkvoaO1PVPTrSSFSschg-BosDkUBJwI",
+                "sp1.1700000300.B1Fa_4TAzfOx5LBFw9UGhxEJ_Fik6w7XHIIAJb4YRBA.9EX2CiG9WKR0dfTmBZeY_4iMMjXzrOnB60rYbl4DnQw",
+                "sp1.1700000300.DroSdGBuHrpmvK2feb09G916whkxivvOuNUiBion5K4.gr-SfBhsOka4sZUxpp6QeSFK6yK78wKr-kqtfUj4_3A",
+                "sp1.1700000300.7ATWnsmVuyPgqhd42hekLQwJj2XT1ietzeLHAe5plHM.TzHUsEM-E_4tC8wXaOYY6Nxqhq-QM-bu5edkdpBt1_k",
+                "sp1.1700000300.U0ynrhDk2TGm_8TX13PPCRHX2d8P4-j--2eDkwOs7WA.dFV_zfPQxoRt-4xQepSH-btwjOeXF3DWbd0Rkfdk7fk",
+                "sp1.1700000300.ORM-TEaXFR43BB9L72xqKEbLivAFC7VZ9GS-AeHD70k.bbmRKbq0Z-ckm7x8w_l3FU10NdZWT7CL0thPzKKTmJ0",
+                "sp1.1700000300.Cwe5UWdTj-oxPsCuxFbXY04ffoFOJQc3wWLRuZ140os.Va1tGCI64qMzCvXDFPfpEuYK_dSO8DneLpmGrT3OLrM",
+                "sp1.1700000300.HweCV2PCMrgx0ZrRzmDpyp8269XS7FdyPRKGnXUOVlY.b29xYBuvZMz4MdEhhRMg-JGzoSN7BompHYhFWJSmOik",
+                "sp1.1700000300.DFWOP53Ge7ZXIcM9Gl_uCjrFu_jsSm1AMkuSXR6z8vU.ioTA3ikau7WpPZ_OD51RL0bCP2cKOc3Mexzbw2k7s8A",
+                "sp1.1700000300.4cNryxu-VM_8_aaHonRH98PbqlX5DoJqqNXlKF63BiA.fYQwaWO8DlnCK2BjSLRjOnQVfIdQRhFA3qkDxCL54nA",
+                "sp1.1700000300.8XXprz5_bHhpqjKdQThEddcY23ZJWtyokxYvjtantFQ.RGOTxdEPETvgstyY4qoWtTG-Kn24DSdaWabv559GTfo",
+                "sp1.1700000300.2OlyGY51jlB8M71ZnBxftAFwEi0YZZfi69Y2uiIDcuI.nwprFUoXEE9QwSAzwWit_5ddsTHCOt0LP5unD0mTFTU",
+                "sp1.1700000300.SwB4ecDotGLo1HzBnGv7U7QNY_2l_tkCod17NDbwQSA.DVF8LhTfzs9cQkbyPTu0FSjBVjAaTzPooSshMyEtzfw",
+                "sp1.1700000300.2Z6pGglrK_BdOuIcdh5VYGbEBJkihwc4dHcoANCExyc.ql6oa7_BbrB7siuNoPROKkG_E4A4ia-QAlJoUZR1DDQ",
+                "sp1.1700000300.pHIdOe8vBZN9WWnIkKC_Kd-bhSPiZMxLw4zZh5m1gBY.wJdVBmD0PUV5wtjZTVrelbGoREH2c-ZV51Uc2Tpwvuo",
+                "sp1.1700000300.LNdUAnTTUC_oTH5tozFQO-S7UsQSY00hgvHz90MjmOo.Yq3Ym_jz2uU8QYCUTRxsD1GtgAz_zs4DUFylNAXbxzw",
+                "sp1.1700000300.hqb13c3vby5XLdfrG8NpuMrfY1mM5SWi8DAN0CL8ezQ.1czGiyVYhTCVoVEA6d5GubdLaB8reunYsuy5E0m0y4g",
+                "sp1.1700000300.FW9jkR-ff7W5bcp5Qi31OoLMF_vdYDv1dR9oHDGZeak.Lwg7BMEeUGDi3Iz_Voj-KwoXMc9yQC8mRLexMHJY4CM",
+                "sp1.1700000300.T_Etmt_NrxlStGbTpOHnMuv0pObKr07Qwdjf2vw1NzA.rHE0ZYYyYOqRPdoZYPilB4LkXQ8s6VEobSvVO6Aw5MQ",
+                "sp1.1700000300.wrTZhym1BUSvFFKqptyMD9Un6Yv4_raYZamW6KX4zJs.kUT5jhHBjeTlhuHj3UkgQej9Rp6PC3uhk0Wk-eKQ5-U",
+                "sp1.1700000300.b_aKiz7rf55cvl_Eeuc4Yf9GZilkG_zv8Hcmok6CoyU.V7JvSw22XPa5BynW7DHcxJMXay2wwtdEb8nz5oq9yXw",
+                "sp1.1700000300.6-MsKuD9yf_sKN4qbDN7j9MsbiPsqk01NOAMEJrcykA.TVxJPXTn2Dnwx2vqKDZfo-gQnfPNdhpXtAkAXsjd27g",
+                "sp1.1700000300.a_wfKQgwxCvr_DaetWiAd4xwO7jpftFxP-dtl_p-Gic.7VV4xPrAW2iQECabshLpawBIbJKIQVJjz6-rXuzbgmE",
+                "sp1.1700000300.7jLMD-XCCRHoCiQT6oqWAFtbRpJAtuFuCn8BFrAKr_0.rouxKGnrCGJ73llW3FtgLMiQp-J2L2C8jR3JrWvfNPM",
+                "sp1.1700000300.Bj-xtHT9-0oVCAvcmrmTUNQw8zszMIXTwmG2_hPw8dA.wPqvVArWgfARvqcRwEq_rOYMj9nxxZBkVVP1DFIxwvs",
+                "sp1.1700000300.IxnaD5EZIhSOHa3KDKnXaPpev48rXLXnmQKUjG9TVZU.MDXVtKARRpaGkz7ODlGgG5AYmVk0kuu3qeMquGTk8FQ",
+                "sp1.1700000300.W8auNHIEyv53e2FGlXC8QZ8IIIige8EJTed0XT98k2Y.jK1lvWV6nDauSZf-XZrgAuTJ1LcmSaRh9Aqy3ICUo4s",
+                "sp1.1700000300.4CEvgyAd3GpWsyWBcmx6W_sHp9xmrFuXHlbjjjPRGxk.NQpmJli9pTxyGgzelgmlGc5rCHidVFaZLM-gKum7a6o",
+                "sp1.1700000300.1Opj0ZqHUiRk0EBEae1gRjPKT0sCj-yL-6ikUH7Pqpo.xALb686PN05naY4b-J5M6FyShENmmBb2xC_qFm6bZJQ",
+                "sp1.1700000300.4B1q6Roi7dgjRwZtlDdso3YH4kW_nmXmScgTRH7jNGk.rEDYYVkJVOM4iPhWWDKRgyji69U2MMxe4Q-lBWrOzSI",
+                "sp1.1700000300.3F8sCXdzsjp2N8OMfBMBlqL7rk_wn61E16WWH4B2Qk0.lI1Ka3wSkgbh2xCw6Q7eTxQGVUvcWinvf9Tk96SonME",
+                "sp1.1700000300.ceVZh9YYziDGhhbBKT5MmKvYsUSgAFJyFKIVGaJKNyY.FejcCqp_TSa3lRW9Vf0eyXiy9ZzIVxmu6u0WZiPmcG4"
+            ]
+            let rows: [[String: Any]] = proofs.enumerated().map { index, proof in
+                ["id": String(format: "email:recent-%03d", 40 - index), "entityKind": "inbound",
+                 "folder": "inbox", "ownerUserId": "user-1", "domainId": "zone", "addressId": "addr",
+                 "status": "active", "subject": "Inbound alert", "sentAt": "2026-08-14T13:00:00.000Z",
+                 "read": false, "starred": false, "deliveryStatus": NSNull(), "expiresAt": 1_700_000_300,
+                 "revision": String(proof.split(separator: ".")[2]), "proof": proof]
+            }
+            let page: [String: Any] = [
+                "version": 1, "folder": "inbox", "query": "alert", "filter": "all", "category": "all",
+                "identityFilter": NSNull(), "deliveryStatus": NSNull(), "limit": 40, "messages": rows,
+                "hasMore": true, "nextCursor": cursor
+            ]
+            return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok":true,"data":["page":page]]))
+        }
+        guard url.path == search + "/body",
+              url.query == query + "&id=email:incoming-1&entityKind=inbound&domainId=zone&addressId=addr",
+              header == "sp1.1700000300.hEH3cc9q1ApxgTi1XFOHhPToVe7PdMxaZFC1jXlsm20.mTvoofdvjKq-OOQ7rTEHuXPFmMUU7rLPBpQ_1ADR0XM" else { return .init(status: 409, body: Data()) }
+        return .init(status: 200, body: Data(#"{"ok":true,"data":{"version":1,"id":"email:incoming-1","entityKind":"inbound","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"hEH3cc9q1ApxgTi1XFOHhPToVe7PdMxaZFC1jXlsm20","expiresAt":1700000300,"body":"incoming body","bodyState":"text"}}"#.utf8))
+    }
+
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         let versions = DraftVersionFixture()
         let issue = IssueUIFixture()
@@ -545,6 +619,10 @@ extension SelfHostedInbox {
                 }
                 // Synthetic Web #71 Inbox responses at their original fixture clock.
                 if ProcessInfo.processInfo.arguments.contains("--fixture-inbound-search") {
+                    if ProcessInfo.processInfo.arguments.contains("--fixture-search-page-two"),
+                       url.path.hasPrefix("/api/workspace/mailbox/search") {
+                        return try pagedInboxProof(request, url: url)
+                    }
                     if url.path == "/api/workspace/mailbox", url.query == "folder=inbox&q=alert" {
                         return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","inboxCategory":"primary","inboxCategoryOverride":null,"fromName":"Carol","fromEmail":"carol@example.test","toName":"ada","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","preview":"incoming preview","body":"","sentAt":"2026-08-13T13:00:00.000Z","labels":["Inbound","Cloudflare"],"hasAttachments":false,"read":false,"starred":false,"messageId":null,"inReplyTo":null,"references":null,"threadKey":null,"archivedAt":null,"searchSnippet":"Inbound \ue000alert\ue001","searchHitFields":["all"],"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"alert","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["all"],"metrics":{"inboxCount":3,"sentCount":1,"archiveCount":0,"draftsCount":1,"trashCount":0,"unreadCount":2,"starredCount":2,"queuedCount":0,"delayedCount":0,"failedCount":0,"bouncedCount":0,"complainedCount":0,"staleDeliveryCount":0}}}}"#.utf8))
                     }
