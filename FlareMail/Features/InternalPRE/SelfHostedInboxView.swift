@@ -2971,6 +2971,84 @@ private struct SentTextSection: View {
     }
 }
 
+private struct SentTimelineSection: View {
+    let model: SelfHostedInbox
+    let details: SentMetadata
+    let pageToken: UUID
+    @State private var request: UUID?
+    @State private var timeline: SentDeliveryTimeline?
+    @State private var failed = false
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+                if let timeline {
+                    Button("Hide delivery timeline") { clear() }
+                        .buttonStyle(.borderless)
+                    if timeline.events.isEmpty {
+                        Text("No delivery events reported.")
+                    } else {
+                        ForEach(timeline.events.indices, id: \.self) { index in
+                            let event = timeline.events[index]
+                            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                                Text(label(event.kind)).font(.headline)
+                                if let date = event.date {
+                                    Text(date, format: .dateTime.year().month().day().hour().minute().second())
+                                        .foregroundStyle(FlareMailDesign.secondaryText)
+                                }
+                            }
+                        }
+                        if timeline.events.count == 1 {
+                            Text("A single event may come from a receipt. Its time is hidden.")
+                                .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                        }
+                        Text("Reported events do not confirm that a person read the message.")
+                            .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                    }
+                } else if failed {
+                    Text("Timeline unavailable. Refresh Sent and try again.")
+                } else if request != nil {
+                    ProgressView()
+                } else {
+                    Button("Show delivery timeline") { request = UUID() }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("show-sent-timeline")
+                }
+            }
+            .task(id: request) {
+                guard let stamp = request else { return }
+                let result = await model.sentTimeline(details, pageToken: pageToken)
+                guard !Task.isCancelled, request == stamp else { return }
+                timeline = result
+                failed = result == nil
+            }
+            .onDisappear { clear() }
+        }
+        .listRowBackground(FlareMailDesign.surface)
+    }
+
+    private func clear() {
+        request = nil
+        timeline = nil
+        failed = false
+    }
+
+    private func label(_ kind: SentDeliveryTimeline.Kind) -> LocalizedStringKey {
+        switch kind {
+        case .submission: "Submission recorded"
+        case .sent: "Sent by provider"
+        case .delivered: "Delivered"
+        case .delayed: "Delayed"
+        case .bounced: "Bounced"
+        case .failed: "Failed"
+        case .complained: "Complaint reported"
+        case .suppressed: "Suppressed"
+        case .opened: "Open reported"
+        case .clicked: "Click reported"
+        }
+    }
+}
+
 private struct SentMetadataSheet: View {
     let model: SelfHostedInbox
     let pageToken: UUID
@@ -3000,6 +3078,9 @@ private struct SentMetadataSheet: View {
                     .listRowBackground(FlareMailDesign.surface)
                     if value.canReadPlainText && scenePhase == .active {
                         SentTextSection(model: model, details: value, pageToken: pageToken)
+                    }
+                    if value.canReadTimeline && scenePhase == .active {
+                        SentTimelineSection(model: model, details: value, pageToken: pageToken)
                     }
                     addresses("From", [value.from])
                     addresses("To", value.to)

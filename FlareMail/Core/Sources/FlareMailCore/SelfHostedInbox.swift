@@ -535,18 +535,27 @@ public final class SelfHostedInbox {
 
     public private(set) var identityCounts = IdentityCounts()
 
+    private func currentSentTarget(_ details: SentMetadata, pageToken: UUID) -> SentDetailTarget? {
+        guard let target = details.detailTarget, !retired, !Task.isCancelled, status == .ready,
+              folder == .sent, activeSearch.isEmpty, let reader, reader.fixtureTriagePageToken == pageToken,
+              case .ready = reader.state, let page = reader.page, page.folder == .sent,
+              page.messages.contains(where: { $0.sentDetailTarget == target && $0.canShowSentMetadata })
+        else { return nil }
+        return target
+    }
+
     public func sentPlainText(_ details: SentMetadata, pageToken: UUID) async -> String? {
-        guard let target = details.textTarget, let reader else { return nil }
-        func current() -> Bool {
-            guard !retired, !Task.isCancelled, status == .ready, folder == .sent, activeSearch.isEmpty,
-                  self.reader === reader, reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,
-                  let page = reader.page, page.folder == .sent else { return false }
-            return page.messages.contains { $0.sentTextTarget == target && $0.canShowSentMetadata }
-        }
-        guard current() else { return nil }
+        guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
         let text = try? await session.typedSentText(target)
         guard await session.authenticated else { await signOut(); return nil }
-        return current() ? text : nil
+        return currentSentTarget(details, pageToken: pageToken) == target ? text : nil
+    }
+
+    public func sentTimeline(_ details: SentMetadata, pageToken: UUID) async -> SentDeliveryTimeline? {
+        guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
+        let timeline = try? await session.typedSentTimeline(target, status: details.status)
+        guard await session.authenticated else { await signOut(); return nil }
+        return currentSentTarget(details, pageToken: pageToken) == target ? timeline : nil
     }
 
     public func sentHeaders(rowID: String, pageToken: UUID) async -> SentMetadata? {
