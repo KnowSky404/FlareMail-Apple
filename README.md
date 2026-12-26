@@ -49,6 +49,8 @@ In View server drafts, opening an active draft shows its saved To and Cc address
 
 For a supported unfiltered plain-text draft, choose Edit locally to try changes to the subject and body. Preview changes keeps the original headers and hides Bcc again. Close confirms discard when needed. Changes stay in memory and cannot be saved or sent. Drafts with files, HTML, a Reply-To address or unsupported headers remain read-only.
 
+In Preview changes, choose Check for conflicts to compare the subject and body with the current server draft without losing your edits. If the draft matches, the app checks the selected sender against saved addresses. This check reads only and cannot guarantee a later save.
+
 In the internal feature profile, the Owner can open Settings → AI overview to inspect saved AI and automatic classification switches, provider counts, routing strategy and the largest configured input limit. Refresh reads the workspace configuration without sending messages to an AI provider, testing connectivity or changing settings.
 
 In the internal feature profile, open Settings → MCP access and activity as the Owner. Review configured read scopes, counts for up to 100 returned grants and activity outcomes for up to 20 calls per page. Older activity replaces the page. Refresh returns to the latest page. The view hides client names, tools and request IDs. It cannot connect a client or change access.

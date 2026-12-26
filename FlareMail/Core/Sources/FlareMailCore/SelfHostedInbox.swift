@@ -1135,6 +1135,35 @@ public final class SelfHostedInbox {
     private var draftCursor: String?
     private var draftCursors: Set<String> = []
     private var draftReadStamp = UUID()
+    private var draftChangeStamp = UUID()
+
+    /// Explicit read only. Do not reuse a preview result as consent to write.
+    public func checkDraftChanges(_ preview: LocalDraftStage.Preview) async -> LocalDraftStage.Check? {
+        guard !Task.isCancelled, let source = localDraftStage, source.id == preview.openingID,
+              let original = visibleDraft, let owner = draftOwner else { return nil }
+        let scope = fixtureTriageScope
+        let read = draftReadStamp
+        let stamp = UUID()
+        draftChangeStamp = stamp
+        func current() -> Bool {
+            !Task.isCancelled && draftChangeStamp == stamp && fixtureTriageScope == scope &&
+                draftReadStamp == read && localDraftStage?.id == source.id
+        }
+        do {
+            let data = try await session.readServerDrafts(.active(id: original.row.id))
+            guard current() else { return nil }
+            let fresh = try original.row.snapshot(data, owner: owner, requireStar: false, comparing: original)
+            guard let stage = fresh.localStage else { return .unverified }
+            guard fresh.version == original.version else { return preview.changes(from: stage) }
+            guard preview.hasSender else { return .noSender }
+            let matches = try await session.matchesDraftSender(preview, source: source, fresh: stage)
+            guard current() else { return nil }
+            return matches ? .match : .senderMismatch
+        } catch {
+            if !(await session.authenticated) { await signOut(); return nil }
+            return current() ? .unverified : nil
+        }
+    }
 
     public func clearServerDrafts() {
         draftSearch = ActiveDraft.Search()
@@ -1161,6 +1190,7 @@ public final class SelfHostedInbox {
 
     public func switchDraftVersion(token: UUID) {
         guard !retired, status == .ready, !serverDraftLoading, token == draftCheckToken, newerDraft != nil else { return }
+        draftChangeStamp = UUID()
         draftComparison = draftComparison == .newer ? .available : .newer
     }
 

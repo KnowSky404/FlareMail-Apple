@@ -24,7 +24,55 @@ public struct LocalDraftStage: Identifiable, Sendable {
         return Preview(frozen: self)
     }
 
+    public enum Check: Equatable, Sendable {
+        public enum Field: Equatable, Sendable { case unchanged, serverOnly, sameEdit, diverged }
+        case changed(subject: Field, body: Field)
+        case match, noSender, senderMismatch, unverified
+    }
+
     public struct Preview: Sendable {
+        public let id = UUID()
+        var openingID: UUID { frozen.id }
+        var hasSender: Bool { frozen.headers.senderAddressId != nil }
+
+        func changes(from current: LocalDraftStage) -> Check {
+            func compare(_ initial: String, _ edit: String, _ remote: String) -> Check.Field {
+                if remote.utf8.elementsEqual(initial.utf8) { return .unchanged }
+                if edit.utf8.elementsEqual(initial.utf8) { return .serverOnly }
+                return remote.utf8.elementsEqual(edit.utf8) ? .sameEdit : .diverged
+            }
+            return .changed(subject: compare(frozen.originalSubject, subject, current.subject),
+                            body: compare(frozen.originalBody, body, current.body))
+        }
+
+        // Construct a replacement only for an exact fresh observation. No
+        // session, request or write capability escapes this in-memory check.
+        func checkedReplacement(source: LocalDraftStage, fresh: LocalDraftStage, catalog: Data) throws -> Data? {
+            guard source.id == openingID, !source.isDirty, source.agrees(with: fresh),
+                  let sender = frozen.headers.senderAddressId else { return nil }
+            struct Directory: Decodable {
+                struct Domain: Decodable { let id, owner_user_id: String }
+                struct Address: Decodable {
+                    let id, domain_id, owner_user_id, email, display_name, local_part, lifecycle_status: String
+                }
+                let domains: [Domain]
+                let addresses: [Address]
+            }
+            struct Envelope: Decodable { let data: Directory }
+            _ = try IdentityCounts.catalog(catalog)
+            let directory = try JSONDecoder().decode(Envelope.self, from: catalog).data
+            let owner = frozen.version.ownerUserId
+            guard let address = directory.addresses.first(where: { $0.id == sender }),
+                  address.owner_user_id.utf8.elementsEqual(owner.utf8),
+                  directory.domains.contains(where: {
+                      $0.id == address.domain_id && $0.owner_user_id.utf8.elementsEqual(owner.utf8)
+                  }), address.lifecycle_status == "active", address.email == frozen.fromEmail,
+                  address.local_part == address.email.split(separator: "@").first.map(String.init),
+                  (address.display_name.isEmpty ? address.local_part : address.display_name)
+                    .utf8.elementsEqual(frozen.fromName.utf8) else { return nil }
+            return try replacementJSON()
+        }
+
         fileprivate let frozen: LocalDraftStage
         public var subject: String { frozen.subject }
         public var body: String { frozen.body }

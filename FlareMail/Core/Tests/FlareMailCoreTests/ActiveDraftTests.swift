@@ -27,6 +27,20 @@ private actor DraftServer {
         #expect(method == "GET" && request.httpBody == nil)
         let route = url.path + "?" + (url.query ?? "")
         let row = #"{"id":"draft-a","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Alpha","bcc":"hidden@example.invalid"}"#
+        let checking = mode.hasPrefix("version-review")
+        if checking, url.path == "/api/workspace/mail-identities" {
+            #expect(url.query == nil)
+            requests.append(route)
+            if mode == "version-review-expire" { return .init(status: 401, body: Data()) }
+            let owner = mode == "version-review-foreign" ? "other" : "owner"
+            let name = mode == "version-review-renamed" ? "Changed" : "Library"
+            let state = mode == "version-review-deleted" ? "deleted" : "active"
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"domains":[{"id":"d","owner_user_id":"owner","domain_name":"example.invalid"}],
+            "addresses":[{"id":"sender","domain_id":"d","owner_user_id":"\(owner)","local_part":"library",
+            "email":"library@example.invalid","display_name":"\(name)","lifecycle_status":"\(state)"}]}}
+            """.utf8))
+        }
         if mode.hasPrefix("version-"), url.path == "/api/workspace/mailbox",
            url.query?.hasPrefix("folder=drafts") == true {
             requests.append(route)
@@ -44,11 +58,15 @@ private actor DraftServer {
             #expect(url.query == "active=1")
             let later = requests.contains(route)
             requests.append(route)
+            if mode == "version-review-late", requests.count == 3 {
+                await withCheckedContinuation { release = $0 }
+            }
             if later && ["version-late", "version-401"].contains(mode) {
                 await withCheckedContinuation { release = $0 }
             }
             if later, let code = Int(mode.dropFirst(8)) { return .init(status: code, body: Data()) }
-            let different = later && mode != "version-same"
+            if later && mode == "version-review-conflict" { return .init(status: 409, body: Data()) }
+            let different = later && mode != "version-same" && (!checking || mode == "version-review-new")
             let time = different && mode != "version-sameTime" ? "2026-01-01T00:00:00.001Z" : "2026-01-01T00:00:00.000Z"
             let body: Any = different && mode != "version-sameTime" ? "object-2" as Any : NSNull()
             let counter = different && mode != "version-sameTime" ? 2 : 1
@@ -56,10 +74,17 @@ private actor DraftServer {
                 "ownerUserId": "owner", "status": "active", "updatedAt": time, "bodyRevision": body, "attachmentRevision": counter]
             var message: [String: Any] = ["id": "draft-a", "folder": "drafts", "source": "workspace", "deliveryStatus": "draft",
                 "subject": different ? "Beta" : "Alpha", "sentAt": time, "body": different ? "second" : "first", "starred": true]
-            if mode == "version-stage" {
+            if mode == "version-stage" || checking {
                 message.merge(["senderAddressId": NSNull(), "fromName": "", "fromEmail": "", "html": "",
                                "hasAttachments": false, "replyToAddresses": [], "toEmail": "", "cc": "", "bcc": "",
                                "toAddresses": [], "ccAddresses": [], "bccAddresses": []]) { _, new in new }
+            }
+            if checking && mode != "version-review-none" {
+                message["senderAddressId"] = "sender"
+                message["fromName"] = "Library"
+                message["fromEmail"] = "library@example.invalid"
+                if later && mode == "version-review-missing" { message["replyToAddresses"] = nil }
+                if later && mode == "version-review-drift" { message["fromName"] = "Changed" }
             }
             if mode == "version-deleted" { message["deletedAt"] = time }
             if mode == "version-ambiguous" { message["ownerUserId"] = "other" }
@@ -77,7 +102,7 @@ private actor DraftServer {
             default: break
             }
             var data: [String: Any] = ["message": message, "receipt": receipt, "bodyRevision": body, "attachmentRevision": counter]
-            if mode == "version-stage" { data["html"] = ""; data["attachments"] = [] }
+            if mode == "version-stage" || checking { data["html"] = ""; data["attachments"] = [] }
             if mode == "version-missing" && later { data["receipt"] = nil }
             if mode == "version-mirror" { data["bodyRevision"] = nil }
             if mode == "version-invalid" { data["receipt"] = NSNull() }
@@ -181,6 +206,87 @@ private actor DraftServer {
     await model.signIn(username: "fixture", password: "synthetic-only")
     try #require(model.status == .ready)
     return (model, server)
+}
+
+@MainActor private func localReview(_ mode: String) async throws -> (SelfHostedInbox, DraftServer, LocalDraftStage) {
+    let (model, server) = try await draftBrowser("version-review" + mode)
+    await model.loadServerDrafts()
+    await model.openServerDraft(id: "draft-a")
+    var draft = try #require(model.localDraftStage)
+    draft.subject = "My edit"
+    return (model, server, draft)
+}
+
+@Test @MainActor func draftChangeCheckUsesOnlyExplicitReadsAndNeverSaves() async throws {
+    for (mode, expected) in [("", LocalDraftStage.Check.match), ("-none", .noSender),
+                             ("-renamed", .senderMismatch), ("-deleted", .senderMismatch),
+                             ("-foreign", .senderMismatch), ("-expire", .unverified),
+                             ("-conflict", .unverified), ("-missing", .unverified), ("-drift", .unverified)] {
+        let (model, server, draft) = try await localReview(mode)
+        let preview = try #require(draft.preview)
+        #expect(!model.mailboxEditsEnabled && model.localDraftStage?.id == draft.id)
+        let result = await model.checkDraftChanges(preview)
+        if mode == "-expire" {
+            #expect(result == nil && model.reader == nil && model.localDraftStage == nil)
+        } else {
+            #expect(result == expected)
+            #expect(model.localDraftStage?.id == draft.id && model.serverDraftText == "first")
+        }
+        let lookup = !["-none", "-missing", "-conflict", "-drift"].contains(mode)
+        let routes = await server.requests
+        #expect(routes.count == (lookup ? 4 : 3))
+        #expect(routes.last == (lookup ? "/api/workspace/mail-identities?" : "/api/workspace/drafts/draft-a?active=1"))
+        #expect(preview.subject == "My edit")
+    }
+}
+
+@Test @MainActor func draftChangeCheckDistinguishesThreeWayTextWithoutReplacingEdits() async throws {
+    let (model, server, draft) = try await localReview("-new")
+    var editing = draft
+    let preview = try #require(editing.preview)
+    editing.body = "More typing"
+    #expect(await model.checkDraftChanges(preview) == .changed(subject: .diverged, body: .serverOnly))
+    editing.subject = "Beta"
+    editing.body = "second"
+    let matching = try #require(editing.preview)
+    #expect(await model.checkDraftChanges(matching) == .changed(subject: .sameEdit, body: .sameEdit))
+    #expect(model.selectedServerDraft?.subject == "Alpha" && model.serverDraftText == "first")
+    #expect(preview.body == "first" && preview.subject == "My edit")
+    #expect(await server.requests.count == 4)
+}
+
+@Test @MainActor func draftChangeCheckFencesLaterEditorsRevocationCancellationAndReopen() async throws {
+    for action in ["supersede", "revoke", "cancel", "reopen"] {
+        let (model, server, draft) = try await localReview("-late")
+        model.setMailboxEditsEnabled(true)
+        let old = try #require(draft.preview)
+        let check = Task { await model.checkDraftChanges(old) }
+        for _ in 0..<10000 {
+            if await server.pending { break }
+            await Task.yield()
+        }
+        try #require(await server.pending)
+        var second = draft
+        second.body = "Later typing"
+        if action == "supersede" {
+            let current = try #require(second.preview)
+            #expect(await model.checkDraftChanges(current) == .match)
+        } else if action == "revoke" {
+            model.setMailboxEditsEnabled(false)
+            model.setMailboxEditsEnabled(true)
+        } else if action == "cancel" {
+            check.cancel()
+        } else {
+            model.closeServerDraft()
+            await model.openServerDraft(id: "draft-a")
+            #expect(model.localDraftStage?.id != draft.id)
+            #expect(await model.checkDraftChanges(old) == nil)
+        }
+        await server.resumeDetail()
+        #expect(await check.value == nil)
+        #expect(second.body == "Later typing" && model.serverDraftText == "first")
+        #expect(await server.requests.count == (action == "supersede" ? 5 : action == "reopen" ? 4 : 3))
+    }
 }
 
 @Test @MainActor func localDraftIsBoundToOneOpeningWithoutExtraRequests() async throws {

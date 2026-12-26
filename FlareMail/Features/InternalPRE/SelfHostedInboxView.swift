@@ -2764,7 +2764,10 @@ private struct DraftRecipientReview: View {
 }
 
 private struct LocalDraftStageView: View {
+    let model: SelfHostedInbox
     @State var draft: LocalDraftStage
+    @State private var check: LocalDraftStage.Check?
+    @State private var checking: Task<Void, Never>?
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var preview: LocalDraftStage.Preview?
@@ -2791,6 +2794,24 @@ private struct LocalDraftStageView: View {
                                 Text("Check text limits, leading or trailing spaces, and the subject. The subject must be named and fit 998 bytes. The body must fit 256 KiB.")
                                     .font(.footnote).foregroundStyle(FlareMailDesign.warning)
                             }
+                        }
+                    }
+                    if let preview {
+                        Section {
+                            Button("Check for conflicts") {
+                                check = nil
+                                checking = Task {
+                                    let result = await model.checkDraftChanges(preview)
+                                    guard !Task.isCancelled, self.preview?.id == preview.id else { return }
+                                    checking = nil
+                                    check = result ?? .unverified
+                                }
+                            }
+                            .disabled(checking != nil)
+                            if checking != nil { ProgressView("Checking draft…") }
+                            if let check { resultRows(check) }
+                        } footer: {
+                            Text("Reads the current draft and, if unchanged, checks the saved sender. Nothing is submitted.")
                         }
                     }
                     Section("Saved headers") {
@@ -2825,9 +2846,46 @@ private struct LocalDraftStageView: View {
                 Color.clear.accessibilityHidden(true)
             }
         }
+        .onChange(of: preview?.id) { clearCheck() }
+        .onChange(of: phase) { clearCheck() }
+        .onChange(of: model.mailboxEditsEnabled) { clearCheck() }
+        .onDisappear { clearCheck() }
         .alert("Discard local changes?", isPresented: $discarding) {
             Button("Keep editing", role: .cancel) {}
             Button("Discard local changes", role: .destructive) { close() }
+        }
+    }
+
+    private func clearCheck() {
+        checking?.cancel()
+        checking = nil
+        check = nil
+    }
+
+    @ViewBuilder private func resultRows(_ result: LocalDraftStage.Check) -> some View {
+        switch result {
+        case .match:
+            Text("The draft and saved sender matched when checked.")
+        case .noSender:
+            Text("The draft matched when checked. No sender was selected.")
+        case .senderMismatch:
+            Text("The saved sender has changed or is unavailable.")
+        case .unverified:
+            Text("Couldn’t verify this draft. Your local changes are still here.")
+        case .changed(let subject, let body):
+            Text("A newer draft was found.").foregroundStyle(FlareMailDesign.warning)
+            switch subject {
+            case .unchanged: Text("The server subject is unchanged.")
+            case .serverOnly: Text("Only the server subject changed.")
+            case .sameEdit: Text("The newer subject matches your edit.")
+            case .diverged: Text("Both versions changed the subject differently.")
+            }
+            switch body {
+            case .unchanged: Text("The server body is unchanged.")
+            case .serverOnly: Text("Only the server body changed.")
+            case .sameEdit: Text("The newer body matches your edit.")
+            case .diverged: Text("Both versions changed the body differently.")
+            }
         }
     }
 
@@ -2928,7 +2986,7 @@ private struct ServerDraftBrowser: View {
         NavigationStack {
             Group {
                 if let localID, let stage = model.localDraftStage, stage.id == localID {
-                    LocalDraftStageView(draft: stage) { self.localID = nil }.id(localID)
+                    LocalDraftStageView(model: model, draft: stage) { self.localID = nil }.id(localID)
                 } else if editingSearch {
                     searchForm
                 } else if let row = model.selectedServerDraft, let text = model.serverDraftText {

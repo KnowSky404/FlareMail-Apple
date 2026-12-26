@@ -1311,6 +1311,13 @@ extension PREPasswordSession {
         return try MCPAudit.parse(reply.data, after: cursor)
     }
 
+    func matchesDraftSender(_ preview: LocalDraftStage.Preview, source: LocalDraftStage,
+                            fresh: LocalDraftStage) async throws -> Bool {
+        let catalog = try await savedIdentityData()
+        try Task.checkCancellation()
+        return try preview.checkedReplacement(source: source, fresh: fresh, catalog: catalog) != nil
+    }
+
     private func savedIdentityData() async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
