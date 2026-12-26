@@ -15,7 +15,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent text outside the main list. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-L message labels and reader navigation, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts, P1-D3 explicit recipient review, P0-DT confirmed text update on compatible servers | No full replacement, rich content, delete, restoration, attachments or send from list |
-| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent), P0-ST explicit plain text and P4-S attachment metadata on typed unsearched pages | Legacy generic body lookup can resolve a draft. Keep it disabled. Search, identity and collection Sent text remain separate |
+| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent), P0-ST explicit plain text and P4-S metadata and P4-V verified text attachments on typed unsearched pages | Legacy generic body lookup can resolve a draft. Keep it disabled. Search, identity and collection Sent text remain separate |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
@@ -1121,3 +1121,28 @@ migration or live acceptance. Supersedes the P0-DC write dependency for this sub
 - DT4. Test grant changes, review cancellation, stale scope, version conflicts,
   concurrent confirmations, unknown results, expiry, late 401 and the synthetic UI.
   Clearing a preview or leaving the active scene cancels unconfirmed consent.
+
+### P4-V v1 · Verify a Sent text attachment · C3 / R3
+
+One Apple writer, serial local tests, independent exact review. Web source
+cc0cff24609a5111b70ed36b88c7f547cbaff341, docs/API.md 820–862, hooks.server.ts,
+workspace-api.ts, messages/[id]/body and attachments/[attachmentId]/export,
+workspace/attachment-export.ts and db/attachments.ts. Source only. Supersedes
+the P4-S download restriction solely for this subset. No deployment assumed.
+
+- AV1. Only a current unsearched typed Sent body and an explicitly selected
+  non-inline ready text/plain .txt entry with null contentId, safe filename
+  and at most 256 KiB can start a metadata GET. Keep the existing Owner
+  session and exact public IDs. Ignore downloadUrl. No CID, v1, search,
+  draft, inbound, archived or deleted fallback.
+- AV2. Require the complete v2 Owner, kind, folder, file and digest match.
+  Freeze the returned revision. A separate download action consumes that
+  selection once. Send the revision and digest in headers only. Stream
+  bounded bytes without URL cache, range, redirect or temporary file.
+  Require exact status, revision, type, attachment disposition with matching
+  filename, length and Content-Digest. Verify SHA-256 against both metadata
+  and response before decoding UTF-8. Never render markup or follow links.
+- AV3. Discard stale or canceled results, including after a row, page,
+  body, selection, scene or session change. Retire late 401. Failure needs
+  fresh manual selection and confirmation. No save, export, Quick Look,
+  external file or real account. Other files remain metadata only.

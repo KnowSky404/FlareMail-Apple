@@ -3211,7 +3211,10 @@ private struct SentTextSection: View {
                     }
                     if !details.isSearchResult {
                         if let files = content.attachments {
-                            if !files.isEmpty { SentAttachmentReview(files: files) }
+                            if !files.isEmpty {
+                                SentAttachmentReview(model: model, details: details, pageToken: pageToken,
+                                                     content: content, files: files)
+                            }
                         } else {
                             Text("Attachment details unavailable.").foregroundStyle(FlareMailDesign.secondaryText)
                         }
@@ -3244,19 +3247,34 @@ private struct SentTextSection: View {
 }
 
 private struct SentAttachmentReview: View {
+    let model: SelfHostedInbox
+    let details: SentMetadata
+    let pageToken: UUID
+    let content: SentMessageContent
     let files: [SentAttachmentSummary]
+    @Environment(\.scenePhase) private var phase
+    @State private var selection: SentFileSelection?
+    @State private var selectedIndex: Int?
+    @State private var request: Task<Void, Never>?
+    @State private var verified: String?
+    @State private var failed = false
     @State private var showing = false
 
     var body: some View {
         Button {
+            reset()
             showing.toggle()
         } label: {
             if showing { Text("Hide attachment details") } else { Text("Review attachments") }
         }
         .buttonStyle(.borderless)
         .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-        if showing {
-            Text("Server metadata only. File contents have not been verified.")
+        .onDisappear { reset() }
+        .onChange(of: phase) { _, value in
+            if value != .active { reset(); showing = false }
+        }
+        if showing && phase == .active {
+            Text("Reported details alone do not verify file contents.")
                 .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
             ForEach(files.indices, id: \.self) { index in
                 let file = files[index]
@@ -3269,8 +3287,77 @@ private struct SentAttachmentReview: View {
                 Text(verbatim: file.sha256)
                     .font(.system(.footnote, design: .monospaced))
                     .fixedSize(horizontal: false, vertical: true)
+                if file.supportsTextDownload { controls(index, file) }
             }
         }
+    }
+
+    @ViewBuilder private func controls(_ index: Int, _ file: SentAttachmentSummary) -> some View {
+        if selectedIndex != index {
+            Button("Check text attachment") {
+                reset()
+                selectedIndex = index
+                request = Task {
+                    let result = await model.prepareSentDownload(details, pageToken: pageToken, content: content, index: index)
+                    guard !Task.isCancelled, phase == .active, selectedIndex == index else { return }
+                    selection = result
+                    failed = result == nil
+                    request = nil
+                }
+            }
+            .accessibilityHint(Text(verbatim: file.filename))
+            .buttonStyle(.borderless)
+            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        } else if let verified {
+            Button("Hide attachment text") { reset() }
+                .buttonStyle(.borderless)
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            Text("SHA-256 verified").font(.subheadline)
+            if verified.isEmpty {
+                Text("Empty text file")
+            } else {
+                ScrollView {
+                    Text(verbatim: verified).frame(maxWidth: .infinity, alignment: .leading)
+                        .privacySensitive()
+                        .accessibilityIdentifier("sent-verified-file")
+                }
+                .frame(height: 220)
+            }
+        } else if failed {
+            Text("Could not verify this attachment. Reopen the message to check for changes.")
+                .foregroundStyle(FlareMailDesign.warning)
+        } else {
+            if let selection {
+                Button("Download and read text") {
+                    self.selection = nil
+                    request = Task {
+                        let result = await model.readSentDownload(selection, details: details, pageToken: pageToken)
+                        guard !Task.isCancelled, phase == .active, selectedIndex == index else { return }
+                        verified = result
+                        failed = result == nil
+                        request = nil
+                    }
+                }
+                .accessibilityHint(Text(verbatim: file.filename))
+                .buttonStyle(.borderless)
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            } else {
+                ProgressView()
+            }
+            Button("Cancel", role: .cancel) { reset() }
+                .buttonStyle(.borderless)
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        }
+    }
+
+    private func reset() {
+        request?.cancel()
+        request = nil
+        model.discardSentDownload()
+        selection = nil
+        selectedIndex = nil
+        verified = nil
+        failed = false
     }
 }
 

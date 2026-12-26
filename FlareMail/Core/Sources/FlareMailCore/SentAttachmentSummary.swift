@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 
 public struct SentMessageContent: Sendable {
+    let observation = UUID()
     public let text: String
     /// Nil means the available metadata could not be validated as a complete set.
     public let attachments: [SentAttachmentSummary]?
@@ -13,10 +14,19 @@ public struct SentAttachmentSummary: Sendable {
     public let filename, mediaType, sha256: String
     public let byteCount: Int
     public let inline: Bool
-    private let id: String
+    let id: String
+    private let noContentID: Bool
+
+    /// A local eligibility hint only. The server must attest the exact selection again.
+    public var supportsTextDownload: Bool {
+        !inline && noContentID && mediaType == "text/plain" && byteCount <= SentFileSelection.maximum &&
+            filename.utf8.elementsEqual(filename.precomposedStringWithCompatibilityMapping.utf8) &&
+            filename.lowercased().hasSuffix(".txt") && !filename.hasPrefix("_") &&
+            filename.rangeOfCharacter(from: CharacterSet(charactersIn: "<>\"|?*")) == nil
+    }
 
     private enum Field: String, CodingKey {
-        case id, filename, contentType, size, inline, disposition, state, sha256
+        case id, filename, contentType, size, inline, disposition, state, sha256, contentId
     }
 
     private struct Key: CodingKey {
@@ -34,9 +44,10 @@ public struct SentAttachmentSummary: Sendable {
         mediaType = try fields.decode(String.self, forKey: .contentType)
         byteCount = try fields.decode(Int.self, forKey: .size)
         inline = try fields.decode(Bool.self, forKey: .inline)
+        noContentID = try fields.contains(.contentId) && fields.decodeNil(forKey: .contentId)
         sha256 = try fields.decode(String.self, forKey: .sha256)
         guard keys.allKeys.allSatisfy({
-            Field(rawValue: $0.stringValue) != nil || $0.stringValue == "contentId" || $0.stringValue == "downloadUrl"
+            Field(rawValue: $0.stringValue) != nil || $0.stringValue == "downloadUrl"
         }), id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil,
             try fields.decode(String.self, forKey: .state) == "ready",
             try fields.decode(String.self, forKey: .disposition) == (inline ? "inline" : "attachment"),
@@ -73,8 +84,7 @@ public struct SentAttachmentSummary: Sendable {
         }
     }
 
-    /// Pure integrity comparison for contract tests. This cannot establish revision
-    /// continuity or authorize a download. There is no attachment transport here.
+    /// Verify both the service digest and independently reviewed metadata against the bytes.
     func matchesContent(_ bytes: Data, mediaType: String, length: String, digest: String) -> Bool {
         guard mediaType == "application/octet-stream", length == String(byteCount),
               bytes.count == byteCount, digest.utf8.count == 54 else { return false }

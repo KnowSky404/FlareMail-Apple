@@ -584,9 +584,48 @@ public final class SelfHostedInbox {
 
     public func sentContent(_ details: SentMetadata, pageToken: UUID) async -> SentMessageContent? {
         guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
+        let stamp = UUID()
+        sentBodyObservation = (stamp, target, pageToken)
+        discardSentDownload()
         let content = try? await session.typedSentContent(target)
         guard await session.authenticated else { await signOut(); return nil }
-        return currentSentTarget(details, pageToken: pageToken) == target ? content : nil
+        guard currentSentTarget(details, pageToken: pageToken) == target, sentBodyObservation?.id == stamp else { return nil }
+        sentBodyObservation = content.map { ($0.observation, target, pageToken) }
+        return content
+    }
+
+    private var sentBodyObservation: (id: UUID, target: SentDetailTarget, page: UUID)?
+    private var sentFileStamp = UUID()
+
+    public func discardSentDownload() { sentFileStamp = UUID() }
+
+    public func prepareSentDownload(_ details: SentMetadata, pageToken: UUID, content: SentMessageContent,
+                                    index: Int) async -> SentFileSelection? {
+        guard let target = currentSentTarget(details, pageToken: pageToken), !target.isSearch,
+              sentBodyObservation?.id == content.observation, sentBodyObservation?.target == target,
+              sentBodyObservation?.page == pageToken, let files = content.attachments,
+              files.indices.contains(index), files[index].supportsTextDownload else { return nil }
+        discardSentDownload()
+        let stamp = sentFileStamp
+        let selection = try? await session.checkSentFile(target, file: files[index])
+        guard await session.authenticated else { await signOut(); return nil }
+        guard stamp == sentFileStamp, let selection, sentBodyObservation?.id == content.observation,
+              currentSentTarget(details, pageToken: pageToken) == target else { return nil }
+        sentFileStamp = selection.token
+        return selection
+    }
+
+    public func readSentDownload(_ selection: SentFileSelection, details: SentMetadata, pageToken: UUID) async -> String? {
+        guard selection.token == sentFileStamp, sentBodyObservation?.page == pageToken,
+              currentSentTarget(details, pageToken: pageToken) == selection.target
+        else { return nil }
+        discardSentDownload()
+        let stamp = sentFileStamp
+        let value = try? await session.downloadSentText(selection)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard sentFileStamp == stamp, currentSentTarget(details, pageToken: pageToken) == selection.target
+        else { return nil }
+        return value
     }
 
     public func sentTimeline(_ details: SentMetadata, pageToken: UUID) async -> SentDeliveryTimeline? {

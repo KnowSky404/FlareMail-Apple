@@ -1,5 +1,6 @@
 #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
 import Foundation
+import CryptoKit
 import Testing
 @testable import FlareMailCore
 
@@ -39,6 +40,28 @@ private actor SentHeaderFixture {
             return .init(status: response.status, body: response.data)
         }
         paths.append(url.absoluteString)
+        if url.path.hasSuffix("/export") {
+            #expect(url.path == "/api/workspace/messages/demo-sent/attachments/file-1/export")
+            #expect(request.value(forHTTPHeaderField: "Range") == nil)
+            let revision = "v2." + String(repeating: "a", count: 64)
+            if url.query == "entityKind=message&folder=sent&mode=metadata" {
+                #expect(request.value(forHTTPHeaderField: "X-Attachment-Revision") == nil)
+                #expect(request.value(forHTTPHeaderField: "X-Attachment-SHA256") == nil)
+                if mode == "typed-export-old" { return .init(status: 404, body: Data()) }
+                if mode == "typed-export-slow" { await withCheckedContinuation { release = $0 } }
+                return .init(status: 200, body: try exportMetadata())
+            }
+            #expect(url.query == "entityKind=message&folder=sent&mode=download")
+            #expect(request.value(forHTTPHeaderField: "X-Attachment-Revision") == revision)
+            #expect(request.value(forHTTPHeaderField: "X-Attachment-SHA256") == abcHash)
+            #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
+            if mode == "typed-export-late" || mode == "typed-export-401" {
+                await withCheckedContinuation { release = $0 }
+                if mode == "typed-export-401" { return .init(status: 401, body: Data()) }
+            }
+            if mode == "typed-export-conflict" { return .init(status: 409, body: Data()) }
+            return .init(status: 200, body: Data("abc".utf8), fileHeaders: exportHeaders)
+        }
         if url.path.hasSuffix("/delivery") {
             #expect(url.absoluteString == "https://headers.synthetic.example/api/workspace/messages/demo-sent/delivery?entityKind=message&folder=sent")
             if mode == "typed-late" || mode == "typed-401" { await withCheckedContinuation { release = $0 } }
@@ -54,6 +77,8 @@ private actor SentHeaderFixture {
                 "attachments": [["downloadUrl": "https://blocked.invalid/never"]]]
             switch mode {
             case "typed-files": data["attachments"] = [sentFile()]
+            case let mode where mode.hasPrefix("typed-export"):
+                data["attachments"] = [sentFile().merging(["contentId": NSNull()]) { _, new in new }]
             case "typed-empty": data["bodyState"] = "empty"; data["body"] = ""
             case "typed-draft": data["entityKind"] = "draft"
             case "typed-folder": data["folder"] = "inbox"
@@ -538,6 +563,160 @@ private func sentProjection(_ files: [[String: Any]]) throws -> SentMessageConte
     #expect(try sentProjection(files + [sentFile()]).attachments == nil)
     #expect(try sentProjection([sentFile("a", size: 8388608), sentFile("b", size: 4194304)]).attachments?.count == 2)
     #expect(try sentProjection([sentFile("a", size: 8388608), sentFile("b", size: 4194305)]).attachments == nil)
+}
+
+private let exportHeaders = [
+    "content-type": "application/octet-stream", "content-length": "3",
+    "x-attachment-revision": "v2." + String(repeating: "a", count: 64),
+    "content-digest": "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:",
+    "content-disposition": "attachment; filename=\"__.txt\"; filename*=UTF-8''%E6%97%85%E8%A1%8C.txt"
+]
+
+private func exportMetadata(_ change: [String: Any] = [:]) throws -> Data {
+    let fields: [String: Any] = [
+        "version": 2, "id": "demo-sent", "ownerUserId": "owner-1", "entityKind": "message", "folder": "sent",
+        "attachmentId": "file-1", "filename": "旅行.txt", "contentType": "text/plain", "size": 3,
+        "state": "ready", "inline": false, "contentId": NSNull(), "disposition": "attachment",
+        "sha256": abcHash, "exportRevision": "v2." + String(repeating: "a", count: 64)
+    ]
+    return try JSONSerialization.data(withJSONObject: ["ok": true, "data": fields.merging(change) { _, new in new }])
+}
+
+@Test func pinnedSentTextBoundsStreamsBeforeDecoding() async throws {
+    func stream(_ size: Int) -> AsyncStream<UInt8> {
+        AsyncStream { sink in
+            for _ in 0..<size { sink.yield(65) }
+            sink.finish()
+        }
+    }
+    let sample = try await SentFileSelection.boundedBytes(stream(3), exactLength: 3)
+    #expect(sample == Data("AAA".utf8))
+    for (count, length) in [(3, 2 as Int?), (2, 3), (1, 262145), (16385, nil)] {
+        await #expect(throws: (any Error).self) {
+            try await SentFileSelection.boundedBytes(stream(count), exactLength: length)
+        }
+    }
+    for bad in [Data([255, 254, 253]), Data([97, 0, 98]), Data("\u{202e}".utf8)] {
+        let digest = Data(SHA256.hash(data: bad))
+        let hash = digest.map { String(format: "%02x", $0) }.joined()
+        var item = sentFile()
+        item["contentId"] = NSNull()
+        item["sha256"] = hash
+        let file = try #require(try sentProjection([item]).attachments?.first)
+        let pin = try SentFileSelection(SentDetailTarget(owner: "owner-1", id: "demo-sent"), file,
+                                        metadata: exportMetadata(["sha256": hash]))
+        var headers = exportHeaders
+        headers["content-digest"] = "sha-256=:\(digest.base64EncodedString()):"
+        #expect(pin.verifiedText(bad, headers: headers) == nil)
+    }
+}
+
+@Test func pinnedSentTextRejectsDriftBeforeAndAfterDownload() throws {
+    let target = SentDetailTarget(owner: "owner-1", id: "demo-sent")
+    var item = sentFile()
+    item["contentId"] = NSNull()
+    let file = try #require(try sentProjection([item]).attachments?.first)
+    #expect(file.supportsTextDownload)
+    for (name, bad) in [
+        ("version", 1 as Any), ("ownerUserId","other"), ("entityKind","draft"), ("id","other"), ("folder","inbox"),
+        ("attachmentId","file-2"), ("filename","other.txt"), ("contentType","text/html"), ("size",4),
+        ("state","deleted"), ("inline",true), ("contentId","cid"), ("disposition","inline"),
+        ("sha256",String(repeating:"d",count:64)), ("exportRevision","v1." + String(repeating:"a",count:64)),
+        ("deletedAt","now"), ("downloadUrl","https://blocked.invalid")
+    ] {
+        #expect(throws: (any Error).self) { try SentFileSelection(target, file, metadata: exportMetadata([name:bad])) }
+    }
+    for (name, bad) in [("contentId", "cid" as Any), ("size",262145), ("contentType","text/html"),
+                        ("filename","test.html"), ("filename","bad?.txt"), ("filename","a／b.txt")] {
+        let other = try sentProjection([item.merging([name:bad]) { _, new in new }])
+        #expect(other.attachments?.first?.supportsTextDownload != true)
+    }
+    let selection = try SentFileSelection(target, file, metadata: exportMetadata())
+    let bytes = Data("abc".utf8)
+    #expect(selection.verifiedText(bytes, headers: exportHeaders) == "abc")
+    for (name, value) in [
+        ("content-type","text/html"), ("content-length","03"), ("content-length","262145"),
+        ("content-disposition","inline"), ("content-disposition","attachment; filename=\"other.txt\""),
+        ("x-attachment-revision","v2." + String(repeating:"b",count:64)), ("content-digest","sha-256=:bad:"),
+        ("content-encoding","gzip"), ("content-range","bytes 0-2/10")
+    ] {
+        var headers = exportHeaders
+        headers[name] = value
+        #expect(selection.verifiedText(bytes, headers: headers) == nil)
+    }
+    for bad in ["ab","abcd","abd"] {
+        #expect(selection.verifiedText(Data(bad.utf8), headers: exportHeaders) == nil)
+    }
+}
+
+@Test @MainActor func pinnedSentTextRejectsRebindingAnOldBodyToTheSameRowOnANewPage() async throws {
+    let fixture = SentHeaderFixture("typed-export")
+    let model = try await sentHeaderSession(fixture)
+    await model.show(.sent)
+    await model.changeFilter(.submitted, in: .sent)
+    let token = try #require(model.reader?.fixtureTriagePageToken)
+    let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+    let content = try #require(await model.sentContent(details, pageToken: token))
+    let pin = try #require(await model.prepareSentDownload(details, pageToken: token, content: content, index: 0))
+    await model.changeFilter(.all, in: .sent)
+    await model.changeFilter(.submitted, in: .sent)
+    let fresh = try #require(model.reader?.fixtureTriagePageToken)
+    #expect(token != fresh)
+    let current = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: fresh))
+    let count = await fixture.paths.count
+    #expect(await model.readSentDownload(pin, details: current, pageToken: fresh) == nil)
+    #expect(await model.prepareSentDownload(current, pageToken: fresh, content: content, index: 0) == nil)
+    #expect(await fixture.paths.count == count)
+}
+
+@Test @MainActor func pinnedSentTextRequiresFreshExplicitSelectionAndNeverDowngrades() async throws {
+    for suffix in ["", "-old", "-conflict", "-slow", "-late", "-401"] {
+        let fixture = SentHeaderFixture("typed-export" + suffix)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.changeFilter(.submitted, in: .sent)
+        let token = try #require(model.reader?.fixtureTriagePageToken)
+        let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        let content = try #require(await model.sentContent(details, pageToken: token))
+        #expect(await fixture.paths.count == 2)
+        let checking = Task { await model.prepareSentDownload(details, pageToken: token, content: content, index: 0) }
+        if suffix == "-slow" {
+            for _ in 0..<1000 {
+                if await fixture.waiting { break }
+                await Task.yield()
+            }
+            try #require(await fixture.waiting)
+            model.discardSentDownload()
+            await fixture.resume()
+        }
+        let checked = await checking.value
+        #expect(await fixture.paths.count == 3)
+        if suffix == "-old" || suffix == "-slow" {
+            #expect(checked == nil)
+            continue
+        }
+        let pin = try #require(checked)
+        if suffix.isEmpty {
+            model.discardSentDownload()
+            #expect(await model.readSentDownload(pin, details: details, pageToken: token) == nil)
+            #expect(await fixture.paths.count == 3)
+        }
+        let current = try #require(await model.prepareSentDownload(details, pageToken: token, content: content, index: 0))
+        let transfer = Task { await model.readSentDownload(current, details: details, pageToken: token) }
+        if suffix == "-late" || suffix == "-401" {
+            for _ in 0..<1000 {
+                if await fixture.waiting { break }
+                await Task.yield()
+            }
+            try #require(await fixture.waiting)
+            if suffix == "-late" { await model.show(.inbox) } else { transfer.cancel() }
+            await fixture.resume()
+        }
+        #expect(await transfer.value == (suffix.isEmpty ? "abc" : nil))
+        #expect(await model.readSentDownload(current, details: details, pageToken: token) == nil)
+        #expect(await fixture.paths.count == 5)
+        #expect((model.reader == nil) == (suffix == "-401"))
+    }
 }
 
 @Test func sentFilesIntegrityCheckRequiresExactBytesAndDigest() throws {

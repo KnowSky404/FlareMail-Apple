@@ -578,13 +578,35 @@ extension SelfHostedInbox {
                         {"type":"submission","createdAt":"2026-01-01T10:00:00.000Z"}]}}}
                         """.utf8))
                     }
+                    if url.path == "/api/workspace/messages/demo-sent/attachments/file-1/export" {
+                        let revision = "v2." + String(repeating: "a", count: 64)
+                        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                        if url.query == "entityKind=message&folder=sent&mode=metadata" {
+                            return .init(status: 200, body: Data("""
+                            {"ok":true,"data":{"version":2,"entityKind":"message","ownerUserId":"fixture","id":"demo-sent",
+                            "folder":"sent","attachmentId":"file-1","contentType":"text/plain","filename":"旅行.txt",
+                            "size":3,"inline":false,"contentId":null,"disposition":"attachment","state":"ready",
+                            "sha256":"\(hash)","exportRevision":"\(revision)"}}
+                            """.utf8))
+                        }
+                        guard url.query == "entityKind=message&folder=sent&mode=download",
+                              request.value(forHTTPHeaderField: "X-Attachment-Revision") == revision,
+                              request.value(forHTTPHeaderField: "X-Attachment-SHA256") == hash
+                        else { return .init(status: 409, body: Data()) }
+                        return .init(status: 200, body: Data("abc".utf8), fileHeaders: [
+                            "content-type": "application/octet-stream", "content-length": "3",
+                            "content-disposition": "attachment; filename=\"__.txt\"; filename*=UTF-8''%E6%97%85%E8%A1%8C.txt",
+                            "content-digest": "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:",
+                            "x-attachment-revision": revision
+                        ])
+                    }
                     if url.path == "/api/workspace/messages/demo-sent/body",
                        url.query == "entityKind=message&folder=sent" {
                         return .init(status: 200, body: Data("""
                         {"ok":true,"data":{"id":"demo-sent","folder":"sent","ownerUserId":"fixture","entityKind":"message",
                         "body":"Typed <b>literal</b> + 旅行","bodyState":"text","attachments":[
                         {"id":"file-1","filename":"旅行.txt","size":3,"contentType":"text/plain","state":"ready",
-                        "inline":false,"disposition":"attachment","downloadUrl":"https://blocked.invalid/never",
+                        "inline":false,"contentId":null,"disposition":"attachment","downloadUrl":"https://blocked.invalid/never",
                         "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}}
                         """.utf8))
                     }

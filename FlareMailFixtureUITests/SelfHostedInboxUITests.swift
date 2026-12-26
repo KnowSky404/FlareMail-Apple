@@ -272,6 +272,51 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(search.value as? String, "book")
     }
 
+    @MainActor func testSentFileChecksBeforeExplicitDownloadAndClearsText() throws {
+        let app = launchReadOnlyFixture(typedSent: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let row = app.buttons["Thanks for holding the book"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "Message filter,", option: "Submitted")
+        XCTAssertTrue(app.buttons["Delivery needs attention"].waitForNonExistence(timeout: 8))
+        row.tap()
+        let show = app.buttons["sent-show-text"]
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        show.tap()
+        let review = app.buttons["Review attachments"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        review.tap()
+        let check = app.buttons["Check text attachment"]
+        let download = app.buttons["Download and read text"]
+        let verified = app.staticTexts["sent-verified-file"]
+        _ = try XCTUnwrap(revealFormElement(app, check) ? check : nil)
+        XCTAssertFalse(verified.exists || download.exists || app.staticTexts["abc"].exists)
+        check.tap()
+        XCTAssertTrue(download.waitForExistence(timeout: 5))
+        XCTAssertFalse(verified.exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertFalse(verified.exists || download.exists)
+        check.tap()
+        _ = try XCTUnwrap(revealFormElement(app, download) ? download : nil)
+        download.tap()
+        XCTAssertTrue(verified.waitForExistence(timeout: 8))
+        XCTAssertEqual(verified.label, "abc")
+        XCTAssertTrue(app.staticTexts["SHA-256 verified"].exists)
+        XCTAssertFalse(app.links.firstMatch.exists || app.webViews.firstMatch.exists || app.staticTexts["blind@example.invalid"].exists)
+        app.buttons["Hide attachment text"].tap()
+        XCTAssertTrue(verified.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(check.exists && !download.exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        XCTAssertFalse(verified.exists || check.exists || download.exists || review.exists)
+    }
+
     @MainActor func testSentFilesRequireDisclosureAndResetWithoutOpening() {
         let app = launchReadOnlyFixture(typedSent: true)
         let drawer = app.buttons["open-mailbox-drawer"]
