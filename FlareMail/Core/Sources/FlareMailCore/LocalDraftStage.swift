@@ -5,7 +5,7 @@ import Foundation
 public struct LocalDraftStage: Identifiable, Sendable {
     public let id = UUID()
     public let recipients: DraftRecipients
-    private let version: DraftVersion
+    let version: DraftVersion
     private let headers: Headers
     private let originalSubject, originalBody: String
     public var subject, body: String

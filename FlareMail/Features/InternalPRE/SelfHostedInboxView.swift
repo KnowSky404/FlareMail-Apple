@@ -734,7 +734,8 @@ struct SelfHostedInboxView: View {
             Form {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section {
-                    landingHeader("Plain-text drafts", description: "Browse saved drafts as read-only text.",
+                    landingHeader("Plain-text drafts", description: model.mailboxEditsEnabled
+                                  ? "Review supported draft changes before saving." : "Browse saved drafts as read-only text.",
                                   symbol: "doc.text")
                     Button("View server drafts") { browsingDrafts = true }
                         .disabled(editorPresentationBusy)
@@ -2771,6 +2772,11 @@ private struct LocalDraftStageView: View {
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var preview: LocalDraftStage.Preview?
+    @State private var review: DraftTextReview?
+    @State private var reviewOpen = false
+    @State private var reviewFailed = false
+    @State private var operation: Task<Void, Never>?
+    @State private var submittedPreview: UUID?
     @State private var discarding = false
 
     var body: some View {
@@ -2778,7 +2784,7 @@ private struct LocalDraftStageView: View {
             if phase == .active {
                 Form {
                     Section {
-                        Text("Local changes only. Closing discards them. Nothing is saved or sent.")
+                        Text("Changes stay local until a confirmed save. Saving never sends mail.")
                             .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
                         if let preview {
                             Text(verbatim: preview.subject).font(.headline)
@@ -2807,12 +2813,15 @@ private struct LocalDraftStageView: View {
                                     check = result ?? .unverified
                                 }
                             }
-                            .disabled(checking != nil)
+                            .disabled(checking != nil || operation != nil || model.textSaveStatus != .idle)
                             if checking != nil { ProgressView("Checking draft…") }
                             if let check { resultRows(check) }
                         } footer: {
                             Text("Reads the current draft and, if unchanged, checks the saved sender. Nothing is submitted.")
                         }
+                    }
+                    if model.textSaveStatus != .idle || (preview != nil && model.mailboxEditsEnabled) {
+                        Section { saveControls }
                     }
                     Section("Saved headers") {
                         field("From", draft.fromName, draft.fromEmail)
@@ -2830,12 +2839,17 @@ private struct LocalDraftStageView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") {
-                            if draft.isDirty { discarding = true } else { close() }
+                            if model.textSaveStatus == .committed, let preview, submittedPreview == preview.id {
+                                close()
+                                model.closeServerDraft()
+                            } else if draft.isDirty { discarding = true } else { close() }
                         }
+                        .disabled(model.textSaveStatus == .pending)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         if preview != nil {
-                            Button("Continue editing") { preview = nil }
+                            Button("Continue editing") { clearCheck(); preview = nil }
+                                .disabled(model.textSaveStatus == .pending || model.textSaveStatus == .committed)
                         } else {
                             Button("Preview changes") { preview = draft.preview }
                                 .disabled(draft.preview == nil)
@@ -2850,13 +2864,77 @@ private struct LocalDraftStageView: View {
         .onChange(of: phase) { clearCheck() }
         .onChange(of: model.mailboxEditsEnabled) { clearCheck() }
         .onDisappear { clearCheck() }
+        .alert("Save this draft text?", isPresented: $reviewOpen, presenting: review) { frozen in
+            Button("Cancel", role: .cancel) { clearCheck() }
+            Button("Confirm save") {
+                guard phase == .active, let preview, review?.id == frozen.id else { return }
+                submittedPreview = preview.id
+                review = nil
+                check = nil
+                operation = Task {
+                    await model.confirmTextSave(frozen)
+                    operation = nil
+                }
+            }
+        } message: { frozen in
+            Text(verbatim: model.origin.url.absoluteString + "\n" + frozen.originalSubject + "\n" +
+                String(localized: "Update only the previewed subject and body. Recipients and sender stay unchanged."))
+        }
         .alert("Discard local changes?", isPresented: $discarding) {
             Button("Keep editing", role: .cancel) {}
             Button("Discard local changes", role: .destructive) { close() }
         }
     }
 
+    @ViewBuilder private var saveControls: some View {
+        switch model.textSaveStatus {
+        case .idle:
+            if let preview {
+                Button("Review server save") {
+                    reviewFailed = false
+                    check = nil
+                    operation = Task {
+                        let frozen = await model.prepareTextSave(preview)
+                        guard !Task.isCancelled, phase == .active, self.preview?.id == preview.id else { return }
+                        operation = nil
+                        review = frozen
+                        reviewFailed = frozen == nil
+                        reviewOpen = frozen != nil
+                    }
+                }
+                .disabled(operation != nil || checking != nil)
+                if operation != nil { ProgressView() }
+                if reviewFailed {
+                    Text("This version or text could not be verified for saving. Your edits are still local.")
+                }
+            }
+        case .pending:
+            ProgressView("Checking save result…")
+        case .committed:
+            Text("The submitted version was saved. Refresh drafts before editing again.")
+        case .conflict:
+            Text("Save conflict. Keep your local changes or discard them and refresh drafts.")
+        case .unknown:
+            Text("Save unconfirmed. Check the original receipt within 24 hours before signing out. Do not resubmit.")
+            Button("Check save receipt") {
+                operation = Task {
+                    await model.lookupTextSave()
+                    operation = nil
+                }
+            }
+            .disabled(operation != nil)
+        case .expired:
+            Text("Receipt expired. Save remains unconfirmed. Check the server before making further changes.")
+        }
+    }
+
     private func clearCheck() {
+        model.cancelTextReview()
+        operation?.cancel()
+        operation = nil
+        reviewOpen = false
+        reviewFailed = false
+        review = nil
         checking?.cancel()
         checking = nil
         check = nil

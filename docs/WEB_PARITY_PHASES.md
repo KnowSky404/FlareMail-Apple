@@ -14,7 +14,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent text outside the main list. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-L message labels and reader navigation, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
-| P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts, P1-D3 explicit recipient review | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
+| P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts, P1-D3 explicit recipient review, P0-DT confirmed text update on compatible servers | No full replacement, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent), P0-ST explicit plain text and P4-S attachment metadata on typed unsearched pages | Legacy generic body lookup can resolve a draft. Keep it disabled. Search, identity and collection Sent text remain separate |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
@@ -1088,3 +1088,36 @@ operational fields. The response is sensitive even if the view is collapsed.
   sign-out. Suppress stale results and honor late 401. A saved default
   does not establish current From eligibility. PATCH lacks a required
   prior version and operation receipt. No account or mailbox writes.
+
+### P0-DT v1 · Confirm an active draft text update · C3 / R3
+
+Apple lead is the single writer. Sequential fixture and source verification
+followed by independent review. Backend 9e12707ea3195218a41c957543d4051c26ffc4a6,
+docs/API.md 671–725, routes/api/workspace/drafts/[id]/text, workspace/draft-text.ts,
+db/draft-text.ts, hooks.server.ts and migration 0045. Source only. No deployment,
+migration or live acceptance. Supersedes the P0-DC write dependency for this subset.
+
+- DT1. Keep local editing and conflict checks independent. Only the internal
+  profile, unfiltered active typed draft and existing local stage qualify.
+  Require the default-off session edit grant. Explicit review GETs the typed
+  text route. Require an active v1 receipt with the same Owner, ID, timestamp,
+  body and attachment revisions, byte-exact initial text and a SHA-256-shaped
+  editRevision. An unsupported schema, legacy reply or mismatch keeps edits
+  local. No generic lookup or whole-draft POST.
+- DT2. Freeze the scoped preview, show the instance, original subject and
+  changed text, then require separate confirmation. One PATCH, exactly eight
+  keys, including explicit null for inline text. Changed bodies must fit the
+  server inline envelope. Only text changes. Never include headers, recipients,
+  From, Bcc, HTML, attachments, overwrite, send or creation fields. The server
+  binds the saved sender and active draft in its transaction.
+- DT3. Require the exact operation proof and advanced timestamp. It proves
+  that operation only. A conflict needs a fresh opening. Retain a session-only
+  ID, digest and version context after uncertainty. Block another attempt on
+  that draft, including after sheet dismissal. Explicit lookup only, never a
+  second PATCH. Missing, conflicting or expired lookup cannot prove failure.
+  Expiry does not unlock a retry. Do not persist draft content, headers or
+  operation identifiers. Signing out ends local reconciliation. A new session
+  must independently read the active draft and review fresh edits.
+- DT4. Test grant changes, review cancellation, stale scope, version conflicts,
+  concurrent confirmations, unknown results, expiry, late 401 and the synthetic UI.
+  Clearing a preview or leaving the active scene cancels unconfirmed consent.

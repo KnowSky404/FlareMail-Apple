@@ -455,6 +455,39 @@ private actor IssueUIFixture {
 
 private actor DraftVersionFixture {
     private var opened = false
+    private var operation: String?
+
+    // Simulate a lost response. Only a subsequent GET may acknowledge this operation.
+    func text(_ request: URLRequest) -> PREPasswordSession.Reply {
+        guard request.url?.query == "entityKind=draft&folder=drafts" else { return .init(status: 400, body: Data()) }
+        if request.httpMethod == "PATCH" {
+            guard operation == nil, let body = request.httpBody,
+                  let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  fields.count == 8, let id = fields["operationId"] as? String,
+                  fields["ownerUserId"] as? String == "fixture",
+                  fields["body"] as? String == "Opened draft text",
+                  (fields["subject"] as? String)?.contains("revised") == true
+            else { return .init(status: 409, body: Data()) }
+            operation = id
+            return .init(status: 503, body: Data())
+        }
+        guard request.httpMethod == "GET" else { return .init(status: 405, body: Data()) }
+        if let id = request.value(forHTTPHeaderField: "X-Draft-Operation-Id") {
+            guard id == operation, let time = Int(id.prefix(10)),
+                  request.value(forHTTPHeaderField: "X-Draft-Request-SHA256")?.count == 64
+            else { return .init(status: 404, body: Data()) }
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"operation":{"version":1,"operationId":"\(id)","outcome":"committed",
+            "entityKind":"draft","folder":"drafts","id":"draft-sample","ownerUserId":"fixture",
+            "updatedAt":"2026-01-01T00:01:00.000Z","bodyRevision":null,"attachmentRevision":0,"expiresAt":\(time+86400)}}}
+            """.utf8))
+        }
+        return .init(status: 200, body: Data("""
+        {"ok":true,"data":{"subject":"Library request","body":"Opened draft text","editRevision":"\(String(repeating: "c", count: 64))",
+        "receipt":{"version":1,"entityKind":"draft","ownerUserId":"fixture","folder":"drafts","id":"draft-sample",
+        "updatedAt":"2026-01-01T00:00:00.000Z","status":"active","bodyRevision":null,"attachmentRevision":0}}}
+        """.utf8))
+    }
 
     func response(_ url: URL) -> PREPasswordSession.Reply? {
         if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
@@ -494,6 +527,10 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-versioned-draft"),
+               url.path == "/api/workspace/drafts/draft-sample/text" {
+                return await versions.text(request)
+            }
             if url.path == "/api/workspace/labels", url.query == nil {
                 return try await fixture.labelCatalog(request)
             }

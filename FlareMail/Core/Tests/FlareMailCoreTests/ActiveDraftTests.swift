@@ -1,5 +1,6 @@
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 import Foundation
+import CryptoKit
 import Testing
 @testable import FlareMailCore
 
@@ -13,6 +14,61 @@ private actor DraftServer {
     func resumeDetail() { release?.resume(); release = nil }
     var pending: Bool { release != nil }
 
+    private(set) var patches: [Data] = []
+    private(set) var lookups = 0
+
+    private func textRoute(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let method = request.httpMethod
+        #expect(request.url?.query == "entityKind=draft&folder=drafts")
+        if method == "GET", request.value(forHTTPHeaderField: "X-Draft-Operation-Id") == nil {
+            #expect(request.httpBody == nil)
+            if mode.hasSuffix("-old") { return .init(status: 503, body: Data()) }
+            let owner = mode.hasSuffix("-foreign") ? "other" : "owner"
+            let text = mode.hasSuffix("-different") ? "later" : "first"
+            let edit = mode.hasSuffix("-invalid") ? "abc" : String(repeating: "b", count: 64)
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"subject":"Alpha","body":"\(text)","editRevision":"\(edit)","receipt":{
+            "version":1,"entityKind":"draft","folder":"drafts","id":"draft-a","ownerUserId":"\(owner)",
+            "status":"active","updatedAt":"2026-01-01T00:00:00.000Z","bodyRevision":null,"attachmentRevision":1}}}
+            """.utf8))
+        }
+        if method == "PATCH" {
+            #expect(request.value(forHTTPHeaderField: "Origin") == "https://draft.synthetic.example")
+            #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+            patches.append(try #require(request.httpBody))
+            if mode.hasSuffix("-late") || mode.hasSuffix("-401") {
+                await withCheckedContinuation { release = $0 }
+                if mode.hasSuffix("-401") { return .init(status: 401, body: Data()) }
+            }
+            if mode.hasSuffix("-conflict") {
+                return .init(status: 409, body: Data(#"{"ok":false,"error":{"code":"DRAFT_TEXT_CONFLICT"}}"#.utf8))
+            }
+            if mode.contains("-lost") { throw URLError(.timedOut) }
+        } else {
+            #expect(method == "GET" && request.httpBody == nil)
+            lookups += 1
+        }
+        let bytes = try #require(patches.first)
+        let obj = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let operation = try #require(obj["operationId"] as? String)
+        let issued = try #require(Int(operation.prefix(10)))
+        if method == "GET" {
+            #expect(request.value(forHTTPHeaderField: "X-Draft-Operation-Id") == operation)
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            #expect(request.value(forHTTPHeaderField: "X-Draft-Request-SHA256") == digest)
+            if mode.hasSuffix("-expired") { return .init(status: 410, body: Data()) }
+            if mode.hasSuffix("-missing") { return .init(status: 404, body: Data()) }
+        }
+        let id = mode.hasSuffix("-wrong") ? "other" : "draft-a"
+        let kind = mode.hasSuffix("-kind") ? "sent" : "draft"
+        let rev = mode.hasSuffix("-revision") ? 2 : 1
+        return .init(status: 200, body: Data("""
+        {"ok":true,"data":{"operation":{"version":1,"outcome":"committed","operationId":"\(operation)",
+        "entityKind":"\(kind)","folder":"drafts","id":"\(id)","ownerUserId":"owner","updatedAt":"2026-01-02T00:00:00.000Z",
+        "bodyRevision":null,"attachmentRevision":\(rev),"expiresAt":\(issued + 86400)}}}
+        """.utf8))
+    }
+
     func serve(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
         let url = try #require(request.url)
         #expect(url.host == "draft.synthetic.example")
@@ -24,6 +80,7 @@ private actor DraftServer {
             {"ok":true,"data":{"authenticated":\(signedIn),"authMode":"local","authConfigured":true}}
             """.utf8))
         }
+        if url.path == "/api/workspace/drafts/draft-a/text" { return try await textRoute(request) }
         #expect(method == "GET" && request.httpBody == nil)
         let route = url.path + "?" + (url.query ?? "")
         let row = #"{"id":"draft-a","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Alpha","bcc":"hidden@example.invalid"}"#
@@ -215,6 +272,103 @@ private actor DraftServer {
     var draft = try #require(model.localDraftStage)
     draft.subject = "My edit"
     return (model, server, draft)
+}
+
+@Test @MainActor func textSaveNeedsConsentAndOneTypedFrozenOperation() async throws {
+    let (model, server, source) = try await localReview("-text")
+    var edit = source
+    edit.body = "Changed 旅行"
+    let preview = try #require(edit.preview)
+    #expect(await model.prepareTextSave(preview) == nil)
+    model.setMailboxEditsEnabled(true)
+    let cancelled = try #require(await model.prepareTextSave(preview))
+    model.cancelTextReview()
+    await model.confirmTextSave(cancelled)
+    let revoked = try #require(await model.prepareTextSave(preview))
+    model.setMailboxEditsEnabled(false)
+    model.setMailboxEditsEnabled(true)
+    await model.confirmTextSave(revoked)
+    #expect(await server.patches.isEmpty)
+    let review = try #require(await model.prepareTextSave(preview))
+    edit.subject = "Typing later"
+    await model.confirmTextSave(review)
+    await model.confirmTextSave(review)
+    #expect(model.textSaveStatus == .committed && edit.subject == "Typing later")
+    let writes = await server.patches
+    #expect(writes.count == 1)
+    let first = try #require(writes.first)
+    let payload = try #require(JSONSerialization.jsonObject(with: first) as? [String: Any])
+    #expect(Set(payload.keys) == ["operationId","ownerUserId","bodyRevision","attachmentRevision",
+                                   "editRevision","expectedUpdatedAt","subject","body"])
+    #expect(payload["subject"] as? String == "My edit" && payload["body"] as? String == "Changed 旅行")
+    #expect(payload["ownerUserId"] as? String == "owner" && payload["bodyRevision"] is NSNull)
+    #expect(payload["expectedUpdatedAt"] as? String == "2026-01-01T00:00:00.000Z")
+    #expect(payload["attachmentRevision"] as? Int == 1 && payload["editRevision"] as? String == String(repeating: "b", count: 64))
+    #expect(await model.prepareTextSave(preview) == nil)
+}
+
+@Test @MainActor func textSaveRejectsUnsupportedOrStaleSnapshots() async throws {
+    for mode in ["-old", "-different", "-invalid", "-foreign"] {
+        let (model, server, edit) = try await localReview("-text" + mode)
+        model.setMailboxEditsEnabled(true)
+        let preview = try #require(edit.preview)
+        #expect(await model.prepareTextSave(preview) == nil)
+        #expect(await server.patches.isEmpty)
+        #expect(model.serverDraftText == "first" && edit.isDirty)
+    }
+    let (model, server, edit) = try await localReview("-text")
+    model.setMailboxEditsEnabled(true)
+    let preview = try #require(edit.preview)
+    let review = try #require(await model.prepareTextSave(preview))
+    model.closeServerDraft()
+    await model.openServerDraft(id: "draft-a")
+    await model.confirmTextSave(review)
+    #expect(await server.patches.isEmpty)
+}
+
+@Test @MainActor func textSaveOnlyReconcilesByFrozenDigest() async throws {
+    for mode in ["-lost", "-lost-expired", "-lost-missing", "-lost-wrong", "-wrong", "-kind", "-revision", "-conflict"] {
+        let (model, server, edit) = try await localReview("-text" + mode)
+        model.setMailboxEditsEnabled(true)
+        let preview = try #require(edit.preview)
+        let review = try #require(await model.prepareTextSave(preview))
+        await model.confirmTextSave(review)
+        #expect(model.textSaveStatus == (mode == "-conflict" ? .conflict : .unknown))
+        #expect(await model.prepareTextSave(preview) == nil)
+        if mode.hasPrefix("-lost") {
+            model.closeServerDraft()
+            await model.openServerDraft(id: "draft-a")
+            #expect(model.textSaveStatus == .unknown)
+            await model.lookupTextSave()
+            #expect(model.textSaveStatus == (mode == "-lost" ? .committed : mode == "-lost-expired" ? .expired : .unknown))
+            #expect(await server.lookups == 1)
+        }
+        #expect(await server.patches.count == 1)
+    }
+}
+
+@Test @MainActor func textSaveHandlesRaceAndLateRetirement() async throws {
+    for mode in ["-late", "-401"] {
+        let (model, server, edit) = try await localReview("-text" + mode)
+        model.setMailboxEditsEnabled(true)
+        let preview = try #require(edit.preview)
+        let review = try #require(await model.prepareTextSave(preview))
+        let sending = Task { await model.confirmTextSave(review) }
+        for _ in 0..<1000 {
+            if await server.pending { break }
+            await Task.yield()
+        }
+        try #require(await server.pending)
+        await model.confirmTextSave(review)
+        #expect(await model.prepareTextSave(preview) == nil)
+        model.setMailboxEditsEnabled(false)
+        sending.cancel()
+        await server.resumeDetail()
+        await sending.value
+        #expect(await server.patches.count == 1)
+        if mode == "-401" { #expect(model.reader == nil) }
+        else { #expect(model.textSaveStatus == .unknown) }
+    }
 }
 
 @Test @MainActor func draftChangeCheckUsesOnlyExplicitReadsAndNeverSaves() async throws {

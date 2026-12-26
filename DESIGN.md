@@ -150,3 +150,11 @@ selected active address. Stack the saved fields vertically and wrap literal
 text at large sizes. Keep the signature out of the accessibility tree until
 revealed. Clear it when leaving the active view. A saved default flag describes
 the directory and cannot select a From address or grant permission to send.
+
+### Active draft text save
+
+Keep the local preview and its conflict check independent. Place the optional
+server review beside the frozen preview. Name the instance and original draft
+at confirmation. Keep Bcc hidden. Distinguish historical commit, conflict and
+unknown outcome. Offer a receipt lookup only after uncertainty. Never suggest
+retrying or imply a message was sent.
