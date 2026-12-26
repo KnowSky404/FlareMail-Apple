@@ -685,6 +685,68 @@ public final class SelfHostedInbox {
         return ActiveSearchScope(page, target: target) != nil
     }
 
+    @ObservationIgnored private var inboundFileStamp = UUID()
+
+    private func currentFile(_ index: Int, rowID: String, pageToken: UUID) -> InboundFileTarget? {
+        guard !retired, !Task.isCancelled, status == .ready, folder == .inbox, activeSearch.isEmpty,
+              let reader, case .ready = reader.state, reader.fixtureTriagePageToken == pageToken,
+              let page = reader.page, page.folder == .inbox, let selected = reader.selection,
+              page.messages.indices.contains(selected), page.messages[selected].id == rowID,
+              let file = reader.inboundFiles[index], file.id == rowID else { return nil }
+        return file
+    }
+
+    public func canCheckInboundFile(_ index: Int, rowID: String, pageToken: UUID) -> Bool {
+        currentFile(index, rowID: rowID, pageToken: pageToken) != nil
+    }
+
+    public func discardInboundFile() { inboundFileStamp = UUID() }
+
+    public func checkInboundFile(_ index: Int, rowID: String, pageToken: UUID,
+                                 visible: @MainActor () -> Bool = { true }) async -> InboundFileSelection? {
+        guard visible(), let file = currentFile(index, rowID: rowID, pageToken: pageToken) else { return nil }
+        discardInboundFile()
+        let stamp = inboundFileStamp
+        // Client-only lifetime, measured from the first explicit gesture.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(300))
+        func valid() -> Bool {
+            visible() && inboundFileStamp == stamp && .now < deadline &&
+                currentFile(index, rowID: rowID, pageToken: pageToken)?.observation == file.observation
+        }
+        let result = try? await session.reviewInboundFile(file, deadline: deadline)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard valid(), let review = result else { return nil }
+        let matches = try? await session.currentRecipient(review)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard valid(), matches == true else { return nil }
+        let pin = try? await session.checkInboundFile(review)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard valid(), let pin else { return nil }
+        let selection = InboundFileSelection(review: review, pin: pin)
+        inboundFileStamp = selection.token
+        return selection
+    }
+
+    public func readInboundFile(_ choice: InboundFileSelection, index: Int, pageToken: UUID,
+                                visible: @MainActor () -> Bool = { true }) async -> String? {
+        guard visible(), inboundFileStamp == choice.token,
+              currentFile(index, rowID: choice.file.id, pageToken: pageToken)?.observation == choice.file.observation
+        else { return nil }
+        discardInboundFile()
+        let stamp = inboundFileStamp
+        let matches = try? await session.currentRecipient(choice.review)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard visible(), matches == true, inboundFileStamp == stamp, .now < choice.deadline,
+              currentFile(index, rowID: choice.file.id, pageToken: pageToken)?.observation == choice.file.observation
+        else { return nil }
+        let text = try? await session.downloadInboundText(choice)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard visible(), inboundFileStamp == stamp, .now < choice.deadline,
+              currentFile(index, rowID: choice.file.id, pageToken: pageToken)?.observation == choice.file.observation
+        else { return nil }
+        return text
+    }
+
     private var sentBodyObservation: (id: UUID, target: SentDetailTarget, page: UUID)?
     private var sentFileStamp = UUID()
 

@@ -1344,3 +1344,24 @@ An exact label section requires folder=label and the catalog ID.
   requests and cursors on changes. Drop results on verification failure.
   Require a new selection after leaving the identity. No proof, body,
   attachment, automatic read, mailbox mutation or fallback to global mail.
+
+### P4-I v3 · Active Inbox text attachments · C3 / R3
+
+Pinned [Web #72](https://github.com/KnowSky404/FlareMail/blob/37c307dea5de43be10a6af35ce8eda80a6f8c018/docs/API.md#active-inbox-text-attachment-v3).
+The v2 inbound route cannot establish current Inbox membership after archive
+or bind the observed envelope. Keep that route disabled. No deployment assumed.
+
+- IF1. Require an unsearched, typed, active Inbox row with an Owner, exact
+  address ID, envelope and timestamp. An explicit file check requests
+  detail?attachmentScope=inbox-v3. Match the original detail, ordered
+  files and exact selected file. Reject inline, CID, alias and raw paths.
+- IF2. Verify the saved recipient and domain against the v3 scope before
+  both export/v3 requests. Require metadata to echo the complete scope,
+  message revision and file pin. Confirm size and digest separately. Send
+  the detail pin, export revision and SHA-256 as headers only. No fallback.
+- IF3. Validate response pins, disposition, length, MIME, digest and all
+  bytes before showing literal UTF-8 text up to 256 KiB. Keep one choice
+  in this reader only, capped at five minutes by the client. Invalidate on
+  cancellation, route change, background or expiry. The server rechecks
+  at request time. There is no live revocation feed after display. No file
+  store, export, automatic attachment fetch, mark-read change or mutation.

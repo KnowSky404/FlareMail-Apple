@@ -159,6 +159,10 @@ at confirmation. Keep Bcc hidden. Distinguish historical commit, conflict and
 unknown outcome. Offer a receipt lookup only after uncertainty. Never suggest
 retrying or imply a message was sent.
 
+### Internal Inbox text attachments
+
+Keep each file check beside its summary in an unsearched Inbox message. Only one file may be active. Show the expected size and digest before a separate download decision. Keep verified text literal and private, with a visible hide action. Clear on inactivity, navigation or expiry. Keep Archive and search results outside this path.
+
 ### Verified Sent text attachments
 
 Keep file metadata visible when the user checks an eligible file. Offer one
