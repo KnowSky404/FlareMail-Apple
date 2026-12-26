@@ -49,7 +49,7 @@ In View server drafts, opening an active draft shows its saved To and Cc address
 
 In Mail by identity, choose a saved domain or address and open a folder. When the server identifies the Owner, Search and filter combines sender, recipient, Cc, subject, label, attachment and UTC date criteria. Search results show summaries and user labels. Refresh keeps the search. Clear search keeps the identity, folder, unread selection and category.
 
-For a supported unfiltered plain-text draft, choose Edit locally to try changes to the subject and body. Preview changes keeps the original headers and hides Bcc again. Close confirms discard when needed. Changes stay in memory and cannot be saved or sent. Drafts with files, HTML, a Reply-To address or unsupported headers remain read-only.
+For a supported unfiltered plain-text draft, choose Edit locally to try changes to the subject and body. Preview changes keeps the original headers and hides Bcc again. Close confirms discard when needed. Changes stay in memory unless you explicitly save. With session mailbox changes enabled, review a supported text update, then separately confirm it. A compatible server with schema 45 must verify the active version. Changed bodies must fit inline storage. If the result is uncertain, check the original receipt within 24 hours before signing out. Never resubmit to check. Saving does not send mail. Drafts with files, HTML, a Reply-To address or unsupported headers remain read-only.
 
 In Preview changes, choose Check for conflicts to compare the subject and body with the current server draft without losing your edits. If the draft matches, the app checks the selected sender against saved addresses. This check reads only and cannot guarantee a later save.
 

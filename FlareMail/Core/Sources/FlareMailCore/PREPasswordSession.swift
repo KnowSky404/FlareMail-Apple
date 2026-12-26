@@ -1035,6 +1035,47 @@ extension PREPasswordSession {
         case active(id: String)
     }
 
+    private func textURL(_ id: String) throws -> URL {
+        try Task.checkCancellation()
+        guard authenticated, !closed, id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil else { throw Failure.denied }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/drafts/" + id + "/text")
+            .appending(queryItems: [.init(name: "entityKind", value: "draft"), .init(name: "folder", value: "drafts")])
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        return url
+    }
+
+    func readDraftTextVersion(_ id: String) async throws -> Data {
+        let result = try await authenticatedGET(textURL(id), retireUnauthorizedEvenIfCancelled: true)
+        guard result.status == 200, result.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
+        return result.data
+    }
+
+    func draftTextOperation(_ proof: DraftTextProof, submission: Data?) async throws -> DraftTextStatus {
+        var request = URLRequest(url: try textURL(proof.version.id))
+        guard !proof.expired else { return .expired }
+        if let submission {
+            request.httpMethod = "PATCH"
+            request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = submission
+        } else {
+            request.setValue(proof.operation, forHTTPHeaderField: "X-Draft-Operation-Id")
+            request.setValue(proof.digest, forHTTPHeaderField: "X-Draft-Request-SHA256")
+        }
+        let stamp = generation
+        let reply = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.denied }
+        if reply.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        return proof.result(reply, lookup: submission == nil)
+    }
+
     func readServerDrafts(_ operation: DraftRead) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }

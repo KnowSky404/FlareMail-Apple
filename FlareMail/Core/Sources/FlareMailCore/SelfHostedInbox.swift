@@ -431,6 +431,7 @@ public final class SelfHostedInbox {
         outboundReviewToken = nil
         #endif
         cancelNewLabel()
+        cancelTextReview()
         mailboxEditsEnabled = enabled
         fixtureTriageScope = UUID()
         fixtureTriageStatus = .idle
@@ -1200,6 +1201,77 @@ public final class SelfHostedInbox {
     private var draftReadStamp = UUID()
     private var draftChangeStamp = UUID()
 
+    private var textReviewStamp = UUID()
+    private struct TextRecord {
+        let proof: DraftTextProof
+        let opening: UUID?
+        var status: DraftTextStatus
+    }
+    private var textOperations: [String: TextRecord] = [:]
+
+    public var textSaveStatus: DraftTextStatus {
+        guard let version = localDraftStage?.version, let record = textOperations[version.id],
+              version.ownerUserId == record.proof.version.ownerUserId else { return .idle }
+        switch record.status {
+        case .conflict, .committed:
+            if localDraftStage?.id == record.opening { return record.status }
+            return version.updatedAt > record.proof.version.updatedAt ? .idle : record.status
+        default: return record.status
+        }
+    }
+
+    public func cancelTextReview() { textReviewStamp = UUID() }
+
+    private var canReviewText: Bool {
+        mailboxEditsEnabled && !retired && status == .ready && !Task.isCancelled &&
+            fixtureTriageStatus != .pending && textSaveStatus == .idle
+    }
+
+    public func prepareTextSave(_ preview: LocalDraftStage.Preview) async -> DraftTextReview? {
+        guard canReviewText, let source = localDraftStage, source.id == preview.openingID else { return nil }
+        cancelTextReview()
+        let stamp = textReviewStamp
+        let read = draftReadStamp
+        do {
+            let data = try await session.readDraftTextVersion(source.version.id)
+            guard canReviewText, stamp == textReviewStamp, read == draftReadStamp,
+                  source.id == localDraftStage?.id else { return nil }
+            let review = try DraftTextReview(source: source, preview: preview, data: data)
+            textReviewStamp = review.id
+            return review
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+            return nil
+        }
+    }
+
+    public func confirmTextSave(_ review: DraftTextReview) async {
+        guard canReviewText, textReviewStamp == review.id, let source = localDraftStage,
+              review.opening == source.id, review.version == source.version else { return }
+        cancelTextReview()
+        guard let (bytes, proof) = try? review.freeze() else { return }
+        await performTextOperation(proof, submission: bytes)
+    }
+
+    public func lookupTextSave() async {
+        guard !retired, status == .ready, !Task.isCancelled, textSaveStatus == .unknown,
+              let version = localDraftStage?.version, let record = textOperations[version.id] else { return }
+        await performTextOperation(record.proof, submission: nil)
+    }
+
+    private func performTextOperation(_ proof: DraftTextProof, submission: Data?) async {
+        let id = proof.version.id
+        let scope = fixtureTriageScope
+        let read = draftReadStamp
+        // Record before the first suspension. Dismissal cannot unlock another PATCH.
+        textOperations[id] = TextRecord(proof: proof, opening: localDraftStage?.id, status: .pending)
+        let result = try? await session.draftTextOperation(proof, submission: submission)
+        guard await session.authenticated else { await signOut(); return }
+        guard !retired, textOperations[id]?.proof.operation == proof.operation else { return }
+        let current = !Task.isCancelled && scope == fixtureTriageScope && read == draftReadStamp
+        textOperations[id]?.status = current ? (result ?? .unknown) : .unknown
+    }
+
     /// Explicit read only. Do not reuse a preview result as consent to write.
     public func checkDraftChanges(_ preview: LocalDraftStage.Preview) async -> LocalDraftStage.Check? {
         guard !Task.isCancelled, let source = localDraftStage, source.id == preview.openingID,
@@ -1244,6 +1316,7 @@ public final class SelfHostedInbox {
     }
 
     public func closeServerDraft() {
+        cancelTextReview()
         draftReadStamp = UUID()
         serverDraftLoading = false
         openedDraft = nil
@@ -1253,6 +1326,7 @@ public final class SelfHostedInbox {
 
     public func switchDraftVersion(token: UUID) {
         guard !retired, status == .ready, !serverDraftLoading, token == draftCheckToken, newerDraft != nil else { return }
+        cancelTextReview()
         draftChangeStamp = UUID()
         draftComparison = draftComparison == .newer ? .available : .newer
     }
@@ -1293,6 +1367,7 @@ public final class SelfHostedInbox {
     }
 
     private func readDraftSnapshot(_ row: ActiveDraft?, comparing: ActiveDraft.Snapshot? = nil) async {
+        cancelTextReview()
         serverDraftLoading = true
         serverDraftFailure = false
         let stamp = UUID()
@@ -1505,6 +1580,7 @@ public final class SelfHostedInbox {
         clearAIOverview()
         clearMCPAudit()
         clearRoutingStatus()
+        textOperations.removeAll()
         clearIdentityCounts()
         clearCollection()
         clearNotices()

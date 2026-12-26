@@ -979,6 +979,52 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Load more messages"].exists)
     }
 
+    @MainActor func testDraftTextSaveConfirmsAndReconcilesOnlyByLookup() throws {
+        let app = launchReadOnlyFixture(versionedDraft: true)
+        selectWorkspaceTab(app, "Settings")
+        let allow = app.switches["Allow mailbox changes for this session"]
+        _ = try XCTUnwrap(revealFormElement(app, allow) ? allow : nil)
+        XCTAssertEqual(allow.value as? String, "0")
+        allow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(app, "Drafts")
+        let browse = app.buttons["View server drafts"]
+        _ = try XCTUnwrap(revealFormElement(app, browse) ? browse : nil)
+        browse.tap()
+        let row = app.buttons["server-draft-row"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let edit = app.buttons["Edit locally"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        edit.tap()
+        let subject = app.textFields["local-draft-subject"]
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        subject.tap()
+        subject.typeText("[revised]")
+        let frozen = try XCTUnwrap(subject.value as? String)
+        XCTAssertTrue(frozen.contains("revised"))
+        app.buttons["Preview changes"].tap()
+        let review = app.buttons["Review server save"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        review.tap()
+        let confirm = app.alerts.buttons["Confirm save"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts[frozen].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Check save receipt"].exists || app.staticTexts["blind@example.invalid"].exists)
+        review.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        confirm.tap()
+        let lookup = app.buttons["Check save receipt"]
+        XCTAssertTrue(lookup.waitForExistence(timeout: 8))
+        XCTAssertFalse(review.exists || app.buttons["Send"].exists)
+        XCTAssertTrue(app.staticTexts[frozen].exists)
+        lookup.tap()
+        XCTAssertTrue(app.staticTexts["The submitted version was saved. Refresh drafts before editing again."].waitForExistence(timeout: 8))
+        XCTAssertFalse(review.exists || lookup.exists || app.staticTexts["blind@example.invalid"].exists)
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["Refresh drafts"].waitForExistence(timeout: 8))
+    }
+
     @MainActor func testStageDraftPreviewReturnsToEditsAndConfirmsDiscard() throws {
         let app = launchReadOnlyFixture(versionedDraft: true)
         selectWorkspaceTab(app, "Drafts")
@@ -1009,6 +1055,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         preview.tap()
         XCTAssertTrue(app.staticTexts[updated].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Opened draft text"].exists)
+        XCTAssertFalse(app.buttons["Review server save"].exists)
         app.buttons["Check for conflicts"].tap()
         XCTAssertTrue(app.staticTexts["A newer draft was found."].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["Both versions changed the subject differently."].exists)
