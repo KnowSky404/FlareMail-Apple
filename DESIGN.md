@@ -107,3 +107,11 @@ The active draft browser groups saved To and Cc addresses above the body.
 Conceal Bcc on each opening and on inactivity. Only an explicit reveal in the
 current detail adds blind copies to the visual and accessibility trees.
 Keep unavailable metadata distinct from an empty group.
+
+### Loaded conversations
+
+The internal Inbox and Archive start in message order. Offer grouping only
+when linked rows are visible. Use a separate disclosure with the newest
+visible subject and loaded message and unread counts. Keep each original
+row and its own actions when expanded. Group controls have no mail actions.
+Changing scope restores the flat list.

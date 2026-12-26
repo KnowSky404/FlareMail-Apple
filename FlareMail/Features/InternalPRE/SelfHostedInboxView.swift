@@ -3,6 +3,80 @@ import FlareMailCore
 import SwiftUI
 import UIKit
 
+private struct MailboxRows<Content: View>: View {
+    let reader: OfflineReadPresentation
+    let rows: [ReadOnlyClient.Summary]
+    let closeReader: () -> Void
+    @ViewBuilder let content: (ReadOnlyClient.Summary) -> Content
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    @State private var grouped = false
+    @State private var expanded = Set<String>()
+
+    var body: some View {
+        let groups = reader.loadedConversations
+        if !groups.isEmpty {
+            Button {
+                closeReader()
+                expanded.removeAll()
+                grouped.toggle()
+            } label: {
+                (grouped ? Text("Show individual messages") : Text("Group loaded conversations"))
+                    .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("conversation-mode")
+        }
+        if grouped && !groups.isEmpty {
+            ForEach(groups) { group in
+                if group.rows.count > 1, let first = group.rows.first {
+                    disclosure(group, first: first)
+                }
+                if group.rows.count == 1 || expanded.contains(group.id) {
+                    ForEach(group.rows, id: \.id, content: content)
+                }
+            }
+        } else {
+            ForEach(rows, id: \.id, content: content)
+        }
+    }
+
+    private func disclosure(_ group: LoadedConversation, first: ReadOnlyClient.Summary) -> some View {
+        let open = expanded.contains(group.id)
+        let subject = NativeMailDisplay.plain(first.subject, limit: 300)
+        return Button {
+            if open {
+                if let index = reader.selection, let page = reader.page, page.messages.indices.contains(index),
+                   group.rows.contains(where: { $0.id == page.messages[index].id }) { closeReader() }
+                expanded.remove(group.id)
+            } else {
+                expanded.insert(group.id)
+            }
+        } label: {
+            HStack {
+                Image(systemName: open ? "chevron.down" : "chevron.forward")
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                    Text(verbatim: first.fromEmail).font(.subheadline)
+                    Text(verbatim: subject.isEmpty ? String(localized: "No subject") : subject)
+                        .font(.headline).lineLimit(2)
+                    Text("Loaded: \(group.rows.count) · Unread: \(group.unread)")
+                        .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
+        .accessibilityIdentifier("conversation-disclosure")
+    }
+    #else
+    var body: some View { ForEach(rows, id: \.id, content: content) }
+    #endif
+}
+
 private struct MailSearchCriteriaFields: View {
     @Binding var form: MailboxSearchForm
 
@@ -1084,7 +1158,8 @@ struct SelfHostedInboxView: View {
                 let selectedID = reader.selection.flatMap { index in
                     page.messages.indices.contains(index) ? page.messages[index].id : nil
                 }
-                ForEach(page.messages.filter { filter.subset != .unread || !$0.read }, id: \.id) { row in
+                MailboxRows(reader: reader, rows: page.messages.filter { filter.subset != .unread || !$0.read },
+                            closeReader: closeReader) { row in
                     let selected = splitsMail
                         ? (readerRoute?.rowID == row.id && readerRoute.flatMap(scopedSummary) != nil)
                         : row.id == selectedID
@@ -1136,6 +1211,9 @@ struct SelfHostedInboxView: View {
                     .listRowBackground(selected ? FlareMailDesign.selectedSurface : FlareMailDesign.surface)
                     .id(row.id)
                 }
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                .id(reader.latestMailboxLoadID)
+                #endif
             }
             #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
             if model.showsFixtureTriage || model.showsArchiveRestore {

@@ -103,6 +103,47 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testLoadedConversationsExpandIndividualRowsAndRestoreOrder() {
+        let app = launchReadOnlyFixture()
+        let category = app.buttons["inbox-category"]
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        category.tap()
+        app.buttons["Subscriptions"].tap()
+        let toggle = app.buttons["conversation-mode"]
+        let header = app.buttons["conversation-disclosure"]
+        let reply = app.buttons["Pickup reminder"]
+        let other = app.buttons["Separate notice"]
+        let root = app.buttons["Library reservation"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertTrue(reply.exists && other.exists && root.exists)
+        toggle.tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertTrue(header.label.contains("Pickup reminder"))
+        XCTAssertTrue(header.label.contains("2") && header.label.contains("1"))
+        XCTAssertTrue(other.exists && !reply.exists && !root.exists)
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
+        header.tap()
+        XCTAssertTrue(root.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.exists && other.exists)
+        root.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "Reservation confirmed.")
+        if !header.isHittable { returnToMail(app) }
+        header.tap()
+        XCTAssertTrue(root.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(body.exists)
+        toggle.tap()
+        XCTAssertTrue(root.waitForExistence(timeout: 5))
+        XCTAssertLessThan(reply.frame.minY, other.frame.minY)
+        XCTAssertLessThan(other.frame.minY, root.frame.minY)
+        toggle.tap()
+        category.tap()
+        app.buttons["Updates"].tap()
+        XCTAssertTrue(app.buttons["Second test message"].waitForExistence(timeout: 8))
+        XCTAssertFalse(header.exists || toggle.exists || root.exists)
+    }
+
     @MainActor func testInboxCategoryCombinesWithSubsetAndClosesStaleDetail() {
         let app = launchReadOnlyFixture()
         let first = app.buttons["Your library hold is ready"]
