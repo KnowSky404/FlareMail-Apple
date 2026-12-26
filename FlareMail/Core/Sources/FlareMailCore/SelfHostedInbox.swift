@@ -659,6 +659,15 @@ public final class SelfHostedInbox {
         guard await session.authenticated else { await signOut(); return nil }
         guard let selection, inboundSearchRequest == request,
               currentInboundSearch(row, pageToken: pageToken)?.nonce == scope.nonce else { return nil }
+        if row.source == .workspace {
+            // Workspace messages use a saved To mailbox, not an inbound envelope.
+            let directory = try? await session.countIdentities()
+            guard await session.authenticated else { await signOut(); return nil }
+            guard inboundSearchRequest == request,
+                  currentInboundSearch(row, pageToken: pageToken)?.nonce == scope.nonce,
+                  let directory, selection.matchesWorkspaceRecipient(row.toEmail, in: directory)
+            else { return nil }
+        }
         let text = try? await session.readActiveSearch(selection)
         guard await session.authenticated else { await signOut(); return nil }
         guard let text, inboundSearchRequest == request,

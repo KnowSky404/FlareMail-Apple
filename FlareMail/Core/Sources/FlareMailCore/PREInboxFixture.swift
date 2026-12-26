@@ -651,6 +651,25 @@ extension SelfHostedInbox {
                        url.path.hasPrefix("/api/workspace/mailbox/search") {
                         return try pagedInboxProof(request, url: url)
                     }
+                    if url.path == "/api/workspace/mailbox", url.query == "folder=inbox&q=Alpha" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"inbox-z","folder":"inbox","source":"workspace","inboxCategory":"primary","fromName":"Zed","fromEmail":"zed@example.test","senderAddressId":null,"recipientAddressId":"addr","toEmail":"ada@example.test","subject":"Alpha incident","preview":"preview z","body":"","sentAt":"2026-08-13T12:00:00.000Z","read":false,"starred":true,"deliveryStatus":null,"entityKind":"message","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"Alpha","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["all"]}}}"#.utf8))
+                    }
+                    if url.path == "/api/workspace/mailbox/search", url.query == "folder=inbox&query=Alpha&filter=all&limit=40",
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == nil {
+                        if ProcessInfo.processInfo.arguments.contains("--fixture-search-unavailable") {
+                            return .init(status: 503, body: Data())
+                        }
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"version":1,"folder":"inbox","query":"Alpha","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"limit":40,"messages":[{"id":"inbox-z","entityKind":"message","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Alpha incident","sentAt":"2026-08-13T12:00:00.000Z","read":false,"starred":true,"deliveryStatus":null,"revision":"t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU","expiresAt":1700000300,"proof":"sp1.1700000300.t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU.QoDrxGz7OUggYZgPUxBXJeHSag4v2a15zZiTyzThLTw"}],"nextCursor":null,"hasMore":false}}}"#.utf8))
+                    }
+                    if url.path == "/api/workspace/mail-identities", url.query == nil,
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == nil {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"domains":[{"id":"zone","domain_name":"example.test","owner_user_id":"user-1","enabled":1}],"addresses":[{"id":"addr","domain_id":"zone","email":"ada@example.test","owner_user_id":"user-1","lifecycle_status":"active","deleted_at":null}]}}"#.utf8))
+                    }
+                    if url.path == "/api/workspace/mailbox/search/body",
+                       url.query == "folder=inbox&query=Alpha&filter=all&id=inbox-z&entityKind=message&domainId=zone&addressId=addr",
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == "sp1.1700000300.t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU.QoDrxGz7OUggYZgPUxBXJeHSag4v2a15zZiTyzThLTw" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"version":1,"id":"inbox-z","entityKind":"message","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"t_Eu0oT2YRdg1ISb1NWXvOCDkgOl_4nYlm3dYTZVQqU","expiresAt":1700000300,"body":"body z","bodyState":"text"}}"#.utf8))
+                    }
                     if url.path == "/api/workspace/mailbox", url.query == "folder=inbox&q=alert" {
                         return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","inboxCategory":"primary","inboxCategoryOverride":null,"fromName":"Carol","fromEmail":"carol@example.test","toName":"ada","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","preview":"incoming preview","body":"","sentAt":"2026-08-13T13:00:00.000Z","labels":["Inbound","Cloudflare"],"hasAttachments":false,"read":false,"starred":false,"messageId":null,"inReplyTo":null,"references":null,"threadKey":null,"archivedAt":null,"searchSnippet":"Inbound \ue000alert\ue001","searchHitFields":["all"],"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"alert","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["all"],"metrics":{"inboxCount":3,"sentCount":1,"archiveCount":0,"draftsCount":1,"trashCount":0,"unreadCount":2,"starredCount":2,"queuedCount":0,"delayedCount":0,"failedCount":0,"bouncedCount":0,"complainedCount":0,"staleDeliveryCount":0}}}}"#.utf8))
                     }

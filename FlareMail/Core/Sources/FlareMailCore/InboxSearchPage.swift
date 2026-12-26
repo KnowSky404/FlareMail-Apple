@@ -5,7 +5,7 @@ import Foundation
 struct InboxSearchPage: Sendable {
     struct Row: Decodable, Sendable {
         let ownerUserId, entityKind, body: String
-        let recipientAddressId, inboxCategory, deletedAt, quarantinedAt, deliveryStatus: String?
+        let recipientAddressId, envelopeRecipient, inboxCategory, deletedAt, quarantinedAt, deliveryStatus: String?
     }
     let query, filter, category: String
     let messages: [Row]

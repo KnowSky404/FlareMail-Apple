@@ -180,3 +180,13 @@ Keep the chosen identity and folder visible while reading. On supported
 results, offer Verify and read text beside the summary. Explain the limit
 once per list. Preserve the submitted search when returning. Show only a
 summary and recovery guidance if the verification fails.
+
+### Workspace Inbox search
+
+Use the existing search summary and explicit verification button for a
+workspace message. Explain the saved recipient check before it runs in
+Owner-wide search. Preserve the submitted search and unread state on
+dismissal. Leave unverified rows at their summaries.
+Show the sender and unread state for Inbox rows from either storage
+source, including archived Inbox rows. Sent rows show the recipient.
+Use the same direction for the accessibility value.

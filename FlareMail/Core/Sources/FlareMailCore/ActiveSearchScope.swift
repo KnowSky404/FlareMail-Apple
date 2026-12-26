@@ -34,10 +34,21 @@ struct ActiveSearchScope: Sendable {
         status = typed.status
     }
 
+    // Inbox has two separate storage sources. Never strip or synthesize the email: prefix.
+    private static func inboxKind(source: String, id: String) -> String? {
+        switch source {
+        case "inbound" where id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil: return "inbound"
+        case "workspace" where id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil: return "message"
+        default: return nil
+        }
+    }
+
     init?(inbox page: InboxSearchPage, row: ReadOnlyClient.Summary, index: Int) {
-        guard row.source == .inbound, row.folder == .inbox,
-              row.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+        guard row.folder == .inbox, let kind = Self.inboxKind(source: row.source.rawValue, id: row.id),
               let starred = row.starred, page.messages.indices.contains(index),
+              page.messages[index].entityKind == kind,
+              kind != "message" || (row.senderAddressId == nil && page.messages[index].envelopeRecipient == nil &&
+                  !row.toEmail.isEmpty && row.toEmail.utf8.count <= 254),
               let address = page.messages[index].recipientAddressId, Self.identifier(address),
               let owner = page.owner, Self.identifier(owner), row.archivedAt == nil,
               page.category == "all" || page.messages[index].inboxCategory == page.category,
@@ -47,7 +58,7 @@ struct ActiveSearchScope: Sendable {
         self.owner = owner
         id = row.id
         folder = "inbox"
-        kind = "inbound"
+        self.kind = kind
         category = page.category
         self.address = address
         self.starred = starred
@@ -82,7 +93,7 @@ struct ActiveSearchScope: Sendable {
     }
 
     /// Only the active search service can corroborate a scoped hit.
-    init?(identity option: IdentityCounts.Option, addresses: Set<String>, page: IdentityMail,
+    init?(identity option: IdentityCounts.Option, addresses: Set<String>, page: IdentityMail, source: String,
           id: String, address: String, subject: String, sentAt: String,
           read: Bool, starred: Bool, deliveryStatus: String?) {
         guard let owner = option.owner, Self.identifier(owner), addresses.contains(address),
@@ -92,9 +103,8 @@ struct ActiveSearchScope: Sendable {
         switch page.scope {
         case .archive: return nil
         case .unread, .inbox:
-            guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
-                  deliveryStatus == nil else { return nil }
-            kind = "inbound"
+            guard let kind = Self.inboxKind(source: source, id: id), deliveryStatus == nil else { return nil }
+            self.kind = kind
             delivery = nil
         case .drafts:
             guard id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil, read,
@@ -240,6 +250,14 @@ struct ActiveSearchScope: Sendable {
 
         func valid(at now: Int) -> Bool {
             validUntil > now && expires <= now + 300 && ContinuousClock.now < deadline
+        }
+
+        func matchesWorkspaceRecipient(_ mailbox: String, in directory: [IdentityCounts.Option]) -> Bool {
+            guard scope.folder == "inbox", scope.kind == "message" else { return false }
+            return directory.contains { option in
+                option.kind == .address && option.owner == scope.owner && option.key == scope.address &&
+                    option.domainID == domain && option.name.utf8.elementsEqual(mailbox.utf8)
+            }
         }
 
         func verify(_ bytes: Data, now: Int) throws -> String {

@@ -118,17 +118,17 @@ public struct IdentityMail: Sendable {
 
         func searchScope(_ page: IdentityMail, option: IdentityCounts.Option,
                          names: [String: String], addresses: Set<String>) -> ActiveSearchScope? {
-            let inbound = source == "inbound"
+            let inbox = page.scope.folder == "inbox"
             guard page.criteria != nil, page.scope != .archive,
-                  page.scope.folder == "inbox" ? inbound : !inbound,
-                  let address = inbound ? recipientAddressId : senderAddressId,
+                  let address = inbox ? recipientAddressId : senderAddressId,
                   let saved = names[address],
-                  let mailbox = (inbound ? toEmail : fromEmail)?.value,
+                  let mailbox = (inbox ? toEmail : fromEmail)?.value,
                   saved.utf8.elementsEqual(mailbox.utf8),
-                  !inbound || envelopeRecipient?.utf8.elementsEqual(saved.utf8) == true,
+                  source != "inbound" || envelopeRecipient?.utf8.elementsEqual(saved.utf8) == true,
+                  !inbox || source != "workspace" || (senderAddressId == nil && envelopeRecipient == nil),
                   let starred = starred?.value
             else { return nil }
-            return ActiveSearchScope(identity: option, addresses: addresses, page: page,
+            return ActiveSearchScope(identity: option, addresses: addresses, page: page, source: source,
                                      id: id, address: address, subject: subject, sentAt: sentAt,
                                      read: read, starred: starred, deliveryStatus: deliveryStatus)
         }
