@@ -1554,8 +1554,7 @@ public final class SelfHostedInbox {
                 // receipt. Do not open or mark the destination message read.
                 await refreshNavigationMetrics()
             } else if case .confirm = action, result.status == 409,
-                      let error = try? JSONDecoder().decode(RestoreConflict.self, from: result.body),
-                      !error.ok, error.error.code == "TRASH_RESTORE_CONFLICT" {
+                      RestoreConflict.isDefinitive(result.body) {
                 try ledger.finish(proof)
                 restoreState = .changed
             } else {
@@ -1567,12 +1566,6 @@ public final class SelfHostedInbox {
             restoreRows = []
             restoreState = unresolved ? .unknown : .unavailable
         }
-    }
-
-    private struct RestoreConflict: Decodable {
-        struct Detail: Decodable { let code: String }
-        let ok: Bool
-        let error: Detail
     }
 
     public private(set) var trashRows: [TrashSummary] = []

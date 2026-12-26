@@ -15,14 +15,32 @@ private func timestamp(_ value: String) -> Date? {
 }
 
 private func validTarget(_ kind: String, _ id: String, _ folder: String, _ archive: String?) -> Bool {
-    guard id.wholeMatch(of: #/[A-Za-z0-9:_-]{1,256}/#) != nil,
-          archive == nil || (folder == "inbox" && archive.flatMap(timestamp) != nil) else { return false }
+    guard id.wholeMatch(of: #/[A-Za-z0-9:_-]{1,256}/#) != nil else { return false }
+    // v1 preserves the stored folder even when a message was archived.
+    // Only drafts have no archive state. Validate the typed pair below.
+    if let archive, kind == "draft" || timestamp(archive) == nil { return false }
     if kind == "inbound" {
         return folder == "inbox" && id.hasPrefix("email:") && id.count > 6 &&
             !id.dropFirst(6).lowercased().hasPrefix("email:")
     }
     guard !id.lowercased().hasPrefix("email:") else { return false }
     return (kind == "draft" && folder == "drafts") || (kind == "message" && ["inbox", "sent"].contains(folder))
+}
+
+// Only the exact v1 POST conflict can release a reserved operation.
+// Compare the actual UTF-8 wire representation from apiFailure. A permissive
+// decode would silently discard duplicate keys and unknown error details.
+// A changed server format stays unresolved and requires a receipt check.
+enum RestoreConflict {
+    static func isDefinitive(_ data: Data) -> Bool {
+        let prefix = #"{"ok":false,"error":{"code":"TRASH_RESTORE_CONFLICT","message":"回收站项目、身份或操作已变更，请重新检查。"},"requestId":""#.utf8
+        let suffix = #""}"#.utf8
+        let length = data.count - prefix.count - suffix.count
+        guard (1...128).contains(length), data.starts(with: prefix),
+              data.suffix(suffix.count).elementsEqual(suffix) else { return false }
+        let requestID = data.dropFirst(prefix.count).prefix(length)
+        return String(decoding: requestID, as: UTF8.self).wholeMatch(of: #/[A-Za-z0-9._:-]{1,128}/#) != nil
+    }
 }
 
 // Require explicit nullable fields. Never let unknown or duplicate JSON members

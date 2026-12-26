@@ -33,6 +33,44 @@ private func envelope(_ data: String) -> Data { Data(#"{"ok":true,"data":\#(data
     }
 }
 
+// #73 Worker + D1, same page as a managed Inbox row. Receipt retains
+// the underlying Sent folder even when the visible destination is Archive.
+@Test func trashRestoreArchivedSentWorkerVector() throws {
+    let options = try IdentityCounts.catalog(Data(directory.utf8))
+    let archived = #"{"id":"sent-1","entityKind":"message","ownerUserId":"owner","addressId":"addr","domainId":"domain","email":"owner@example.test","folder":"sent","archivedAt":"2026-08-20T10:20:30.456Z","deletedAt":"2026-08-22T00:00:00Z","subject":"Archived Sent","revision":"f85e63c0d0c08d03226ce7239b3afc8c51112a8a968f91c59be987b8fb777fd3","originalFolder":"archive"}"#
+    let mixed = #"{"version":1,"items":[{"id":"sent-1","entityKind":"message","ownerUserId":"owner","addressId":"addr","domainId":"domain","email":"owner@example.test","folder":"sent","archivedAt":"2026-08-20T10:20:30.456Z","deletedAt":"2026-08-22T00:00:00Z","subject":"Archived Sent","revision":"f85e63c0d0c08d03226ce7239b3afc8c51112a8a968f91c59be987b8fb777fd3","originalFolder":"archive"},{"id":"email:mail-1","entityKind":"inbound","ownerUserId":"owner","addressId":"addr","domainId":"domain","email":"owner@example.test","folder":"inbox","archivedAt":"2026-07-01T00:00:00Z","deletedAt":"2026-08-21T00:00:00Z","subject":"Field notes","revision":"d53367c41c7d0e7314afc68ebf9f97bcbf59391255435a769250175a888608e0","originalFolder":"archive"}],"nextCursor":null}"#
+    let data = #"{"operation":{"version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"message","id":"sent-1","operationId":"1798293872.12345678-1234-4123-8123-1234567890ab","requestSha256":"55cc669bc9768b3177fab04de7fcb755a9f2c0507bb8608fb79eb673426f450f","folder":"sent","archivedAt":"2026-08-20T10:20:30.456Z","restoredAt":"2026-12-26T14:04:32.889Z","expiresAt":1798380272}}"#
+    let page = try TrashRestoreItem.page(envelope(mixed), options)
+    #expect(page.items.map(\.key) == ["message:sent-1", "inbound:email:mail-1"])
+    let sent = try #require(page.items.first)
+    #expect(sent.folder == "sent" && sent.originalFolder == "archive")
+    #expect(sent.archivedAt == "2026-08-20T10:20:30.456Z")
+    try sent.checkDetail(envelope(#"{"version":1,"item":\#(archived)}"#))
+    let proof = try RestoreProof(sent, operation: "1798293872.12345678-1234-4123-8123-1234567890ab")
+    #expect(proof.digest == "55cc669bc9768b3177fab04de7fcb755a9f2c0507bb8608fb79eb673426f450f" && proof.valid)
+    #expect(proof.confirms(envelope(data), owner: "owner", now: 1798293873))
+    for (from, to) in [(#""folder":"sent""#, #""folder":"inbox""#), (".456Z", ".457Z")] {
+        let other = archived.replacingOccurrences(of: from, with: to)
+        #expect(throws: (any Error).self) {
+            try sent.checkDetail(envelope(#"{"version":1,"item":\#(other)}"#))
+        }
+        #expect(!proof.confirms(envelope(data.replacingOccurrences(of: from, with: to)), owner: "owner", now: 1798293873))
+    }
+    let inbox = mixed.replacingOccurrences(of: #""folder":"sent""#, with: #""folder":"inbox""#)
+    _ = try TrashRestoreItem.page(envelope(inbox), options)
+    for invalid in [
+        mixed.replacingOccurrences(of: #""message""#, with: #""draft""#)
+            .replacingOccurrences(of: #""sent""#, with: #""drafts""#),
+        mixed.replacingOccurrences(of: #""inbound""#, with: #""unknown""#),
+        mixed.replacingOccurrences(of: #""folder":"inbox""#, with: #""folder":"sent""#),
+        mixed.replacingOccurrences(of: #""originalFolder":"archive""#, with: #""originalFolder":"sent""#),
+        mixed.replacingOccurrences(of: "2026-08-20T10:20:30.456Z", with: "2026-08-20"),
+        mixed.replacingOccurrences(of: ".456Z", with: ".45Z")
+    ] {
+        #expect(throws: (any Error).self) { try TrashRestoreItem.page(envelope(invalid), options) }
+    }
+}
+
 @Test func trashRestoreTypedCollisionAndStrictFields() throws {
     let options = try IdentityCounts.catalog(Data(directory.utf8))
     let base = sample.replacingOccurrences(of: "email:mail-1", with: "mail-1")
@@ -59,7 +97,11 @@ private func envelope(_ data: String) -> Data { Data(#"{"ok":true,"data":\#(data
     }
 }
 
+// Exact stale POST error from the same local Worker.
+private let conflict = #"{"ok":false,"error":{"code":"TRASH_RESTORE_CONFLICT","message":"回收站项目、身份或操作已变更，请重新检查。"},"requestId":"ef68fef3-e446-485c-a87b-7f03930a68b2"}"#
+
 private actor RestoreServer {
+    private let conflictBody: String
     private var auth = false
     private var mode: String
     private var proof: RestoreProof?
@@ -68,7 +110,10 @@ private actor RestoreServer {
     var held: Bool { gate != nil }
     func release() { gate?.resume(); gate = nil }
     func change(_ new: String) { mode = new }
-    init(_ mode: String) { self.mode = mode }
+    init(_ mode: String, conflictBody: String = conflict) {
+        self.mode = mode
+        self.conflictBody = conflictBody
+    }
 
     func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
         let url = try #require(request.url)
@@ -120,13 +165,14 @@ private actor RestoreServer {
             if mode == "lost" { throw URLError(.timedOut) }
             if mode == "holdPost" { await withCheckedContinuation { gate = $0 } }
             if mode == "409" {
-                return .init(status: 409, body: Data(#"{"ok":false,"error":{"code":"TRASH_RESTORE_CONFLICT"}}"#.utf8))
+                return .init(status: 409, body: Data(conflictBody.utf8))
             }
         } else {
             lookups += 1
             #expect(request.httpMethod == "GET" && request.httpBody == nil)
             #expect(request.value(forHTTPHeaderField: "X-Trash-Operation-Id") == proof?.operation)
             #expect(request.value(forHTTPHeaderField: "X-Trash-Request-SHA256") == proof?.digest)
+            if mode == "409" { return .init(status: 409, body: Data(conflict.utf8)) }
             if let code = Int(mode) { return .init(status: code, body: Data()) }
         }
         let marker = try #require(proof)
@@ -213,6 +259,58 @@ private actor RestoreServer {
         #expect(try ledger.load() == nil)
         await resumed.loadRestore()
         #expect(resumed.restoreRows.first?.revision != row.revision)
+        #expect(await server.posts == 1)
+    }
+}
+
+@Test @MainActor func trashRestoreOnlyDefinitivePostConflictReleasesMarker() async throws {
+    func replacing(_ from: String, _ to: String) -> String { conflict.replacingOccurrences(of: from, with: to) }
+    let request = #""requestId":"ef68fef3-e446-485c-a87b-7f03930a68b2""#
+    let message = #""message":"回收站项目、身份或操作已变更，请重新检查。""#
+    let responses = [
+        conflict, "", String(conflict.dropLast()), conflict + "{}",
+        replacing("false", "0"), replacing("false", "true"),
+        replacing("false", #"false,"ok":true"#), replacing("false", #"false,"extra":null"#),
+        replacing("false", #"false,"\u006fk":false"#),
+        replacing("TRASH_RESTORE_CONFLICT", "TRASH_RESTORE_UNKNOWN"),
+        replacing(message, #""code":"TRASH_RESTORE_UNKNOWN""#),
+        replacing(message, #""code":"TRASH_RESTORE_UNKNOWN","# + message),
+        replacing(message, #""\u0063ode":"TRASH_RESTORE_CONFLICT","# + message),
+        replacing(#""code":"TRASH_RESTORE_CONFLICT","#, ""),
+        replacing(#""code":"TRASH_RESTORE_CONFLICT""#, #""code":123"#),
+        replacing(#""ok":false,"#, ""),
+        replacing(message, message + #","message":"other""#),
+        replacing(message, message + #","retryable":false"#),
+        replacing(message, message + #","details":{"code":"other"}"#),
+        replacing(message, #""message":false"#), replacing(message, #""message":"other""#),
+        replacing("," + message, ""), replacing("," + request, ""),
+        replacing(request, #""requestId":123"#), replacing(request, #""requestId":"bad id""#),
+        replacing(request, request + "," + request), replacing(request, request + ",")
+    ]
+    for (index, body) in responses.enumerated() {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = RestoreServer("409", conflictBody: body)
+        let model = try await opened(server, root)
+        model.setMailboxEditsEnabled(true)
+        await model.loadRestore()
+        let row = try #require(model.restoreRows.first)
+        await model.reviewRestore(row)
+        let token = try #require(model.restoreReview?.token)
+        await model.confirmRestore(token)
+        let ledger = try RestoreLedger(origin: model.origin.url, owner: "owner", root: root)
+        if index == 0 {
+            #expect(model.restoreState == .changed)
+            #expect(try ledger.load() == nil)
+        } else {
+            #expect(model.restoreState == .unknown, "Case \(index)")
+            let pending = try #require(try ledger.load())
+            await model.loadRestore()
+            await model.confirmRestore(token)
+            await model.checkRestoreReceipt() // Even a well-formed lookup 409 is inconclusive.
+            #expect(model.restoreState == .unknown && model.restoreRows.isEmpty)
+            #expect(try ledger.load() == pending)
+        }
         #expect(await server.posts == 1)
     }
 }
