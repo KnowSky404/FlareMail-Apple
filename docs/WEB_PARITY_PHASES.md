@@ -1407,3 +1407,27 @@ restriction only inside the separate eligible subset. No deployment assumed.
 * TR4 Exercise collisions, re-deletion, loss, stale responses, missing schema,
   retirement and explicit lookup with synthetic fixtures. No legacy write,
   permanent deletion, bulk operation, release or read-state change.
+
+### P1-CD v1 — Full plain text in a collection (C3/R3)
+
+Apple client only. Web 0924bcbdd9285ada8a58a2fa5eb2fee0e2aea61e,
+docs/API.md and docs/specs/collection-details.md, GET /api/workspace/collections/v1
+and /detail. The server requires a current Owner, schema 46 and server-only
+proof configuration. Later source e1ea8a6 also accepts schemas 47 and 48.
+No service availability, configuration or deployment assumed.
+
+- CD1. From unfiltered Archive, All starred or one selected label, explicitly
+  open the eligible subset. Preserve the existing summary lists and searches.
+  Match Owner, current mapped address/domain, typed key, active membership,
+  scope, dates, label name, proof expiry and signed cursor continuity.
+- CD2. On explicit selection only, send the short-lived proof in the header.
+  Compare the detail echo to that exact list observation. The server checks
+  membership and session before and after reading. Verify the current directory
+  and label on the client and reject stale navigation. Never fall back.
+- CD3. Render only visible headers, managed identity and literal complete
+  text up to 1 MiB or verified empty. No Bcc, HTML, raw data, attachment,
+  mutation, automatic read or persistent cache. Retire on 401. Clear on
+  background, dismissal, scope change, failure or expiry.
+- CD4. Exercise mixed typed IDs, paging, missing configuration, membership
+  loss and late reads with local synthetic fixtures. Check all three entries,
+  return to list and no read mutation in the simulator. Physical acceptance pending.

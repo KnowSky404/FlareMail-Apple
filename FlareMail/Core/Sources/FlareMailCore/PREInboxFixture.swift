@@ -656,6 +656,8 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-verified-collection"),
+               let reply = CollectionUIFixture.reply(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-trash-restore"),
                let reply = await restore.handle(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-layout-audit") {
@@ -1197,6 +1199,71 @@ extension SelfHostedInbox {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+private enum CollectionUIFixture {
+    static func reply(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard let url = request.url else { return nil }
+        let path = "/api/workspace/collections/v1"
+        guard url.path == "/api/workspace/mail-identities" || url.path.hasPrefix(path) else { return nil }
+        let rejected = PREPasswordSession.Reply(status: 400, body: Data())
+        guard request.httpMethod == "GET", let query = url.query ?? (url.path == "/api/workspace/mail-identities" ? "" : nil)
+        else { return rejected }
+        if url.path == "/api/workspace/mail-identities" {
+            return .init(status: 200, body: Data(#"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#.utf8))
+        }
+        let source: String
+        if query.hasPrefix("collection=archive&") { source = "archive" }
+        else if query.hasPrefix("collection=starred&") { source = "starred" }
+        else if query.hasPrefix("collection=label&label=label-1&") { source = "label" }
+        else { return rejected }
+        let labeled = source == "label"
+        let incoming = source == "starred"
+        let scope = "collection=" + source + (labeled ? "&label=label-1" : "")
+        let id = incoming ? "email:mail-1" : "sent.1"
+        let kind = incoming ? "inbound" : "message"
+        let folder = incoming ? "inbox" : "sent"
+        let revision = String(repeating: String(source.prefix(1)), count: 43)
+        let until = Int(Date().timeIntervalSince1970) + 200
+        let common: [String: Any] = ["version": 1, "collection": source, "identityFilter": NSNull(),
+                                      "labelId": labeled ? "label-1" as Any : NSNull()]
+        var item: [String: Any] = [
+            "id": id, "entityKind": kind, "folder": folder, "ownerUserId": "owner", "addressId": "addr",
+            "domainId": "domain", "addressEmail": "owner@example.test", "status": "active",
+            "archivedAt": "2026-08-20T10:20:30.456Z", "labelName": labeled ? "Travel" as Any : NSNull(),
+            "subject": incoming ? "Field notes" : "Sent tickets", "sentAt": "2026-08-19T00:00:00Z",
+            "read": false, "starred": true, "deliveryStatus": NSNull(), "revision": revision
+        ]
+        let result: [String: Any]
+        let header = request.value(forHTTPHeaderField: "X-Collection-Proof")
+        if url.path == path, query == scope + "&limit=20", header == nil {
+            item["expiresAt"] = until
+            item["proof"] = "cp1.\(until).\(revision)." + String(repeating: "x", count: 43)
+            var page = common
+            page["messages"] = [item]
+            page["limit"] = 20
+            page["nextCursor"] = NSNull()
+            page["hasMore"] = false
+            result = ["page": page]
+        } else {
+            let target = incoming ? "email%3Amail-1" : id
+            guard url.path == path + "/detail",
+                  query == scope + "&entityKind=\(kind)&id=\(target)&folder=\(folder)&addressId=addr&domainId=domain",
+                  let header, let end = Int(header.split(separator: ".").dropFirst().first ?? ""),
+                  header == "cp1.\(end).\(revision)." + String(repeating: "x", count: 43) else { return rejected }
+            item["expiresAt"] = end
+            item["from"] = ["name": "Sender", "email": incoming ? "sender@example.test" : "owner@example.test"]
+            item["to"] = incoming ? [] : [["name": "Reader", "email": "reader@example.test"]]
+            item["cc"] = [["name": "Travel", "email": "copy@example.test"]]
+            item["replyTo"] = [["name": "Team", "email": "team@example.test"]]
+            item["bodyState"] = "text"
+            item["body"] = "Full \(source) <b>ticket</b>"
+            result = common.merging(item) { first, _ in first }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["ok": true, "data": result, "requestId": "fixture"])
+        else { return rejected }
+        return .init(status: 200, body: data)
+    }
+}
+
 private actor RestoreUIFixture {
     private var receipt: Data?
 

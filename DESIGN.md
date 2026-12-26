@@ -226,3 +226,11 @@ Inside Trash, keep eligible items separate from loaded summaries. Review
 one identity, subject, deletion time, kind, ID and destination in place.
 Keep the underlying reader suspended throughout. Show a dedicated receipt
 check after interruption. Never offer resubmission as a recovery action.
+
+### Verified collection reader
+
+Offer Full messages only from unfiltered Archive, All starred and a selected
+label. Present the eligible list separately. Show the collection, any identity
+filter, original folder, unread state and managed address. A tap opens one
+read-only message with visible headers and complete plain text. Back retains
+the list. Keep the ordinary split reader suspended until dismissal.
