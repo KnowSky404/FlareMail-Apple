@@ -450,8 +450,38 @@ private actor IssueUIFixture {
     }
 }
 
+private actor DraftVersionFixture {
+    private var opened = false
+
+    func response(_ url: URL) -> PREPasswordSession.Reply? {
+        if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
+            opened = false
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","query":"","filter":"all","category":"all",
+            "identityFilter":null,"deliveryStatus":null,"labelId":null,"limit":20,"nextCursor":null,"hasMore":false,
+            "messages":[{"folder":"drafts","entityKind":"draft","ownerUserId":"fixture","id":"draft-sample",
+            "source":"workspace","subject":"Library request","body":"","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z"}]}}}
+            """.utf8))
+        }
+        guard url.path == "/api/workspace/drafts/draft-sample", url.query == "active=1" else { return nil }
+        let stamp = opened ? "2026-01-01T00:01:00.000Z" : "2026-01-01T00:00:00.000Z"
+        let subject = opened ? "New request" : "Library request"
+        let text = opened ? "New draft text" : "Opened draft text"
+        opened = true
+        return .init(status: 200, body: Data("""
+        {"ok":true,"data":{"message":{"folder":"drafts","id":"draft-sample","source":"workspace","subject":"\(subject)",
+        "deliveryStatus":"draft","sentAt":"\(stamp)","body":"\(text)","toEmail":"","cc":"","bcc":"blind@example.invalid",
+        "toAddresses":[],"ccAddresses":[],"bccAddresses":[{"name":"","email":"blind@example.invalid"}]},
+        "receipt":{"version":1,"entityKind":"draft","ownerUserId":"fixture","folder":"drafts","id":"draft-sample",
+        "updatedAt":"\(stamp)","status":"active","bodyRevision":null,"attachmentRevision":0},
+        "bodyRevision":null,"attachmentRevision":0,"attachments":[]}}
+        """.utf8))
+    }
+}
+
 extension SelfHostedInbox {
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
+        let versions = DraftVersionFixture()
         let issue = IssueUIFixture()
         guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
         else { throw SelfHostedOrigin.Failure.invalidServiceURL }
@@ -699,6 +729,8 @@ extension SelfHostedInbox {
                     "body":"Hidden synthetic content"}}],"hasMore":false,"nextCursor":null}}
                     """.utf8))
                 }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-versioned-draft"),
+                   let response = await versions.response(url) { return response }
                 let draft = #"{"id":"draft-sample","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Library request"}"#
                 if url.path == "/api/workspace/mailbox",
                    url.query == "folder=drafts&limit=20&q=subject:%22Library%22&filter=starred" {

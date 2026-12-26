@@ -107,6 +107,10 @@ The active draft browser groups saved To and Cc addresses above the body.
 Conceal Bcc on each opening and on inactivity. Only an explicit reveal in the
 current detail adds blind copies to the visual and accessibility trees.
 Keep unavailable metadata distinct from an empty group.
+For eligible unfiltered drafts, show the update time from the server
+and an explicit version check. Keep showing the opened version until the
+reader switches. Label both views, hide Bcc on each switch and offer a local
+return without writing to the server.
 
 ### Loaded conversations
 

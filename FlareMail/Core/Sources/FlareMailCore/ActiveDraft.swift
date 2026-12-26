@@ -51,6 +51,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
     private struct Envelope<T: Decodable>: Decodable { let ok: Bool; let data: T }
     private struct ListData: Decodable {
         let page: Page
+        let owner: String?
         enum Keys: CodingKey { case page }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
@@ -59,15 +60,34 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
                   try scope.decodeIfPresent(String.self, forKey: .labelId) == nil,
                   scope.contains(.nextCursor) else { throw PREPasswordSession.Failure.invalidResponse }
             page = try fields.decode(Page.self, forKey: .page)
-            if page.filter == "starred" {
-                var rows = try scope.nestedUnkeyedContainer(forKey: .messages)
-                while !rows.isAtEnd {
-                    let item = try rows.nestedContainer(keyedBy: Page.Scope.self)
-                    guard try item.decode(Bool.self, forKey: .starred) else {
-                        throw PREPasswordSession.Failure.invalidResponse
-                    }
+            let typed = scope.contains(.section)
+            if typed {
+                guard try scope.decode(String.self, forKey: .section) == "drafts",
+                      try scope.decodeNil(forKey: .labelId) else { throw PREPasswordSession.Failure.invalidResponse }
+            }
+            var observed: String?
+            var rows = try scope.nestedUnkeyedContainer(forKey: .messages)
+            while !rows.isAtEnd {
+                let item = try rows.nestedContainer(keyedBy: Page.Scope.self)
+                if page.filter == "starred" {
+                    guard try item.decode(Bool.self, forKey: .starred) else { throw PREPasswordSession.Failure.invalidResponse }
+                }
+                guard try item.decodeIfPresent(String.self, forKey: .deletedAt) == nil,
+                      try item.decodeIfPresent(String.self, forKey: .archivedAt) == nil,
+                      try item.decodeIfPresent(String.self, forKey: .quarantinedAt) == nil
+                else { throw PREPasswordSession.Failure.invalidResponse }
+                if typed {
+                    let id = try item.decode(String.self, forKey: .ownerUserId)
+                    guard id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil, observed == nil || observed == id,
+                          try item.decode(String.self, forKey: .entityKind) == "draft",
+                          try item.decode(String.self, forKey: .body).isEmpty
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    observed = id
+                } else if item.contains(.ownerUserId) || item.contains(.entityKind) {
+                    throw PREPasswordSession.Failure.invalidResponse
                 }
             }
+            owner = observed
         }
     }
     struct Page: Decodable {
@@ -76,10 +96,13 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
         let messages: [ActiveDraft]
         let nextCursor: String?
         let hasMore: Bool
-        enum Scope: CodingKey { case identityFilter, deliveryStatus, nextCursor, labelId, messages, starred }
+        enum Scope: CodingKey {
+            case identityFilter, deliveryStatus, nextCursor, labelId, messages, starred, section
+            case ownerUserId, entityKind, body, deletedAt, archivedAt, quarantinedAt
+        }
     }
 
-    static func page(_ data: Data, search: Search) throws -> Page {
+    static func page(_ data: Data, search: Search) throws -> (Page, String?) {
         let result = try JSONDecoder().decode(Envelope<ListData>.self, from: data)
         let page = result.data.page
         guard result.ok, page.folder == "drafts", page.query.utf8.elementsEqual(search.query.utf8),
@@ -89,7 +112,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
               !page.hasMore || !page.messages.isEmpty,
               page.nextCursor.map({ $0.wholeMatch(of: #/[a-zA-Z0-9_-]{1,2048}/#) != nil }) ?? true
         else { throw PREPasswordSession.Failure.invalidResponse }
-        return page
+        return (page, result.data.owner)
     }
 
     private struct Detail: Decodable {
@@ -97,24 +120,54 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
         let text: String
         let senderID: String?
         let starred: Bool?
-        enum Keys: CodingKey { case message, body, senderAddressId, starred }
+        enum Keys: CodingKey { case message, body, senderAddressId, starred, deletedAt, archivedAt, quarantinedAt }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
             message = try fields.decode(ActiveDraft.self, forKey: .message)
             let detail = try fields.nestedContainer(keyedBy: Keys.self, forKey: .message)
+            guard try detail.decodeIfPresent(String.self, forKey: .deletedAt) == nil,
+                  try detail.decodeIfPresent(String.self, forKey: .archivedAt) == nil,
+                  try detail.decodeIfPresent(String.self, forKey: .quarantinedAt) == nil
+            else { throw PREPasswordSession.Failure.invalidResponse }
             text = try detail.decode(String.self, forKey: .body)
             starred = try detail.decodeIfPresent(Bool.self, forKey: .starred)
             senderID = try detail.decodeIfPresent(String.self, forKey: .senderAddressId)
         }
     }
 
-    /// The main browser alone opts in after verifying the selected text snapshot.
-    /// Older servers may omit structured fields. Never reconstruct them from strings.
-    func reviewedDetail(_ data: Data, requireStar: Bool) throws -> (text: String, recipients: DraftRecipients?) {
+    struct Snapshot {
+        let token = UUID()
+        let row: ActiveDraft
+        let text: String
+        let recipients: DraftRecipients?
+        let version: DraftVersion?
+    }
+
+    func snapshot(_ data: Data, owner: String?, requireStar: Bool, comparing: Snapshot? = nil) throws -> Snapshot {
         struct Fields: Decodable { let message: DraftRecipients }
-        let body = try text(data, requireStar: requireStar)
+        let result = try JSONDecoder().decode(Envelope<Detail>.self, from: data)
+        let row = result.data.message
+        guard result.ok, row.valid, row.id == id, result.data.text.utf8.count <= 256 * 1024,
+              !requireStar || result.data.starred == true,
+              comparing != nil || (row.sentAt == sentAt && row.subject.utf8.elementsEqual(subject.utf8))
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        let version = try JSONDecoder().decode(Envelope<DraftVersion.Observation>.self, from: data).data.version
+        if let version {
+            guard version.ownerUserId == owner, version.id == id, version.updatedAt == row.sentAt
+            else { throw PREPasswordSession.Failure.invalidResponse }
+        }
         let recipients = try? JSONDecoder().decode(Envelope<Fields>.self, from: data).data.message
-        return (body, recipients)
+        if let previous = comparing {
+            guard let version, let old = previous.version, old.ownerUserId == owner, old.id == row.id,
+                  version.attachmentRevision >= old.attachmentRevision,
+                  version.updatedAt > old.updatedAt || (version == old &&
+                    row.subject.utf8.elementsEqual(previous.row.subject.utf8) &&
+                    result.data.text.utf8.elementsEqual(previous.text.utf8) &&
+                    recipients?.to == previous.recipients?.to && recipients?.cc == previous.recipients?.cc &&
+                    recipients?.bcc == previous.recipients?.bcc)
+            else { throw PREPasswordSession.Failure.invalidResponse }
+        }
+        return Snapshot(row: row, text: result.data.text, recipients: recipients, version: version)
     }
 
     func text(_ data: Data, expectedSenderID: String? = nil, requireStar: Bool = false) throws -> String {

@@ -1057,6 +1057,8 @@ extension PREPasswordSession {
             url = scoped
         case .active(let id):
             guard id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil else { throw Failure.invalidResponse }
+            // P0-4 returns the v1 receipt on this active alias. Earlier servers
+            // ignore the new kind/folder parameters and could include Trash.
             url = serviceOrigin.url.appending(path: "/api/workspace/drafts/" + id)
                 .appending(queryItems: [.init(name: "active", value: "1")])
         }

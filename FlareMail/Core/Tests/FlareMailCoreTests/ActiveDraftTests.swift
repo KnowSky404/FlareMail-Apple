@@ -27,6 +27,61 @@ private actor DraftServer {
         #expect(method == "GET" && request.httpBody == nil)
         let route = url.path + "?" + (url.query ?? "")
         let row = #"{"id":"draft-a","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Alpha","bcc":"hidden@example.invalid"}"#
+        if mode.hasPrefix("version-"), url.path == "/api/workspace/mailbox",
+           url.query?.hasPrefix("folder=drafts") == true {
+            requests.append(route)
+            let owner = mode == "version-foreignList" ? "other" : "owner"
+            let kind = mode == "version-wrongKind" ? "message" : "draft"
+            let star = route.hasSuffix("filter=starred")
+            let page = """
+            {"ok":true,"data":{"page":{"section":"drafts","folder":"drafts","query":"","filter":"\(star ? "starred" : "all")",
+            "category":"all","limit":20,"identityFilter":null,"deliveryStatus":null,"labelId":null,"nextCursor":null,
+            "hasMore":false,"messages":[\(row.dropLast()),"entityKind":"\(kind)","ownerUserId":"\(owner)","body":"","starred":true}]}}}
+            """
+            return .init(status: 200, body: Data(page.utf8))
+        }
+        if mode.hasPrefix("version-"), url.path == "/api/workspace/drafts/draft-a" {
+            #expect(url.query == "active=1")
+            let later = requests.contains(route)
+            requests.append(route)
+            if later && ["version-late", "version-401"].contains(mode) {
+                await withCheckedContinuation { release = $0 }
+            }
+            if later, let code = Int(mode.dropFirst(8)) { return .init(status: code, body: Data()) }
+            let different = later && mode != "version-same"
+            let time = different && mode != "version-sameTime" ? "2026-01-01T00:00:00.001Z" : "2026-01-01T00:00:00.000Z"
+            let body: Any = different && mode != "version-sameTime" ? "object-2" as Any : NSNull()
+            let counter = different && mode != "version-sameTime" ? 2 : 1
+            var receipt: [String: Any] = ["version": 1, "entityKind": "draft", "folder": "drafts", "id": "draft-a",
+                "ownerUserId": "owner", "status": "active", "updatedAt": time, "bodyRevision": body, "attachmentRevision": counter]
+            var message: [String: Any] = ["id": "draft-a", "folder": "drafts", "source": "workspace", "deliveryStatus": "draft",
+                "subject": different ? "Beta" : "Alpha", "sentAt": time, "body": different ? "second" : "first", "starred": true]
+            if mode == "version-deleted" { message["deletedAt"] = time }
+            if mode == "version-ambiguous" { message["ownerUserId"] = "other" }
+            switch mode {
+            case "version-wrongID": receipt["id"] = "b"
+            case "version-body": receipt["bodyRevision"] = "other"
+            case "version-noBody": receipt["bodyRevision"] = nil
+            case "version-count": receipt["attachmentRevision"] = 9
+            case "version-wrongTime": receipt["updatedAt"] = "2025-01-01T00:00:00.000Z"
+            case "version-downgrade" where later: receipt["version"] = 0
+            case "version-owner" where later: receipt["ownerUserId"] = "foreign"
+            case "version-status": receipt["status"] = "trashed"
+            case "version-folder": receipt["folder"] = "inbox"
+            case "version-kind": receipt["entityKind"] = "message"
+            default: break
+            }
+            var data: [String: Any] = ["message": message, "receipt": receipt, "bodyRevision": body, "attachmentRevision": counter]
+            if mode == "version-missing" && later { data["receipt"] = nil }
+            if mode == "version-mirror" { data["bodyRevision"] = nil }
+            if mode == "version-invalid" { data["receipt"] = NSNull() }
+            if mode == "version-overflow" {
+                receipt["attachmentRevision"] = 9_007_199_254_740_992
+                data["attachmentRevision"] = receipt["attachmentRevision"]
+                data["receipt"] = receipt
+            }
+            return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": data]))
+        }
         var data: String
         switch route {
         case "/api/workspace/mailbox?folder=drafts&limit=20&q=subject:%22A%2BB%20%26%20%E6%97%85%E8%A1%8C%22&filter=starred",
@@ -120,6 +175,85 @@ private actor DraftServer {
     await model.signIn(username: "fixture", password: "synthetic-only")
     try #require(model.status == .ready)
     return (model, server)
+}
+
+@Test @MainActor func draftVersionComparisonKeepsTheOriginalAndSwitchesLocally() async throws {
+    for mode in ["same", "new"] {
+        let (model, server) = try await draftBrowser("version-" + mode)
+        await model.loadServerDrafts()
+        await model.openServerDraft(id: "draft-a")
+        let token = try #require(model.draftCheckToken)
+        #expect(model.serverDraftText == "first" && model.draftComparison == .opened)
+        #expect(await server.requests.count == 2)
+        await model.checkDraftVersion(token: token)
+        #expect(model.serverDraftText == "first")
+        #expect(model.draftComparison == (mode == "same" ? .unchanged : .available))
+        if mode == "new" {
+            model.switchDraftVersion(token: token)
+            #expect(model.serverDraftText == "second" && model.selectedServerDraft?.subject == "Beta")
+            #expect(model.draftComparison == .newer)
+            model.switchDraftVersion(token: token)
+            #expect(model.serverDraftText == "first" && model.selectedServerDraft?.subject == "Alpha")
+        }
+        model.closeServerDraft()
+        await model.checkDraftVersion(token: token)
+        #expect(model.draftCheckToken == nil && model.serverDraftText == nil)
+        #expect(await server.requests.count == 3)
+    }
+}
+
+@Test @MainActor func draftVersionsRejectForeignInconsistentAndObsoleteEvidence() async throws {
+    for fault in ["foreignList", "wrongKind", "wrongID", "body", "noBody", "mirror", "count", "wrongTime",
+                  "status", "folder", "kind", "deleted", "ambiguous", "overflow", "invalid"] {
+        let (model, _) = try await draftBrowser("version-" + fault)
+        await model.loadServerDrafts()
+        await model.openServerDraft(id: "draft-a")
+        #expect(model.serverDraftFailure && model.serverDraftText == nil, "Accepted \(fault)")
+    }
+    for fault in ["sameTime", "downgrade", "owner", "missing", "404", "409", "503"] {
+        let (model, server) = try await draftBrowser("version-" + fault)
+        await model.loadServerDrafts()
+        await model.openServerDraft(id: "draft-a")
+        let token = try #require(model.draftCheckToken)
+        await model.checkDraftVersion(token: token)
+        #expect(model.serverDraftFailure && model.selectedServerDraft == nil && model.draftCheckToken == nil)
+        #expect(await server.requests.count == 3)
+    }
+}
+
+@Test @MainActor func draftVersionsDoNotBroadenSearchOrLegacyReads() async throws {
+    for mode in ["", "version-new"] {
+        let (model, server) = try await draftBrowser(mode)
+        if mode.isEmpty { await model.loadServerDrafts() }
+        else { await model.searchServerDrafts(MailboxSearchForm(), starredOnly: true) }
+        await model.openServerDraft(id: "draft-a")
+        #expect(model.serverDraftText != nil && model.draftCheckToken == nil)
+        await model.checkDraftVersion(token: UUID())
+        #expect(await server.requests.count == 2)
+    }
+}
+
+@Test @MainActor func draftVersionCheckRetiresLateReadsAndExpiredSessions() async throws {
+    for mode in ["version-late", "version-401"] {
+        let (model, server) = try await draftBrowser(mode)
+        await model.loadServerDrafts()
+        await model.openServerDraft(id: "draft-a")
+        let token = try #require(model.draftCheckToken)
+        let task = Task { await model.checkDraftVersion(token: token) }
+        for _ in 0..<2000 {
+            if await server.pending { break }
+            await Task.yield()
+        }
+        try #require(await server.pending)
+        await model.checkDraftVersion(token: token)
+        model.closeServerDraft()
+        task.cancel()
+        await server.resumeDetail()
+        await task.value
+        #expect(await server.requests.count == 3)
+        #expect(model.serverDraftText == nil && !model.serverDraftLoading)
+        #expect((model.reader == nil) == (mode == "version-401"))
+    }
 }
 
 @Test @MainActor func activeDraftReaderRejectsUnprovenContent() async throws {

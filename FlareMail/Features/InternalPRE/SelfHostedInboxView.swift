@@ -2765,6 +2765,7 @@ private struct DraftRecipientReview: View {
 
 private struct ServerDraftBrowser: View {
     let model: SelfHostedInbox
+    @Environment(\.scenePhase) private var draftPhase
     @Environment(\.dismiss) private var dismiss
     @State private var started = false
     @State private var request: Task<Void, Never>?
@@ -2818,6 +2819,31 @@ private struct ServerDraftBrowser: View {
         }
     }
 
+    @ViewBuilder private func versionReview(_ row: ActiveDraft, token: UUID) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+            if let date = MailSummaryTimestamp.parse(row.sentAt) {
+                Text(date, format: .dateTime.year().month().day().hour().minute().second())
+                    .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+            }
+            switch model.draftComparison {
+            case .opened, .unchanged:
+                if model.draftComparison == .unchanged { Text("Draft version unchanged.") }
+                Button("Check for draft updates") {
+                    request = Task { await model.checkDraftVersion(token: token) }
+                }
+                .disabled(model.serverDraftLoading)
+                if model.serverDraftLoading { ProgressView() }
+            case .available:
+                Text("Showing the draft you opened. A newer version is available.")
+                Button("View newer version") { model.switchDraftVersion(token: token) }
+            case .newer:
+                Text("Showing the newer draft.")
+                Button("Return to opened version") { model.switchDraftVersion(token: token) }
+            }
+        }
+        .buttonStyle(.bordered)
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -2827,6 +2853,7 @@ private struct ServerDraftBrowser: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(verbatim: row.subject).font(.title2.bold())
+                            if let token = model.draftCheckToken { versionReview(row, token: token) }
                             if let recipients = model.serverDraftRecipients {
                                 DraftRecipientReview(recipients: recipients).id(recipients.id)
                             } else {
@@ -2916,6 +2943,12 @@ private struct ServerDraftBrowser: View {
         }
         .onChange(of: model.status) { _, status in
             if status != .ready { dismiss() }
+        }
+        .onChange(of: draftPhase) { _, phase in
+            if phase != .active {
+                request?.cancel()
+                model.closeServerDraft()
+            }
         }
         .onDisappear {
             request?.cancel()

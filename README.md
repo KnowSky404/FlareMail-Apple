@@ -45,7 +45,7 @@ In the internal feature profile, enable mailbox changes for this session and ope
 
 In the internal self-hosted Inbox and Archive, group loaded conversations when linked messages are available. Counts include only visible loaded mail. Expand a group to open individual messages. Searches stay ungrouped.
 
-In View server drafts, opening an active draft shows its saved To and Cc addresses when the structured groups agree. Show Bcc reveals blind copies for this opening only. Missing or conflicting recipient data leaves the plain text readable. This view cannot edit or send the draft.
+In View server drafts, opening an active draft shows its saved To and Cc addresses when the structured groups agree. Show Bcc reveals blind copies for this opening only. Missing or conflicting recipient data leaves the plain text readable. This view cannot edit or send the draft. On compatible servers, open an unfiltered draft and choose Check for draft updates. If a newer version is available, switch between the two readings without saving. Closing the reader clears both.
 
 In the internal feature profile, the Owner can open Settings → AI overview to inspect saved AI and automatic classification switches, provider counts, routing strategy and the largest configured input limit. Refresh reads the workspace configuration without sending messages to an AI provider, testing connectivity or changing settings.
 
