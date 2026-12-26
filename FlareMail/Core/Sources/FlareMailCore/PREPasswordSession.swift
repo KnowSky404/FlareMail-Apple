@@ -1310,6 +1310,52 @@ extension PREPasswordSession {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
+    /// nil means a recognized pre-insert rejection. Other failures may have committed.
+    func createOwnerLabel(_ review: SelfHostedInbox.NewLabelReview, origin: URL) async throws -> MailCollection.Label? {
+        struct Receipt: Decodable {
+            struct Payload: Decodable { let label: MailCollection.Label }
+            let ok: Bool
+            let data: Payload
+        }
+        struct Rejection: Decodable {
+            struct Detail: Decodable { let code: String }
+            let ok: Bool
+            let error: Detail
+        }
+        try Task.checkCancellation()
+        guard authenticated, !closed, origin == serviceOrigin.url,
+              MailCollection.Label.proposedName(review.name)?.utf8.elementsEqual(review.name.utf8) == true
+        else { throw Failure.denied }
+        let stamp = generation
+        let url = origin.appending(path: "/api/workspace/labels")
+        guard serviceOrigin.contains(url), url.query == nil else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["name": review.name])
+        let reply = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.superseded }
+        if reply.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard reply.body.count <= 64 * 1024 else { throw Failure.invalidResponse }
+        // MAIL_LABEL_EXISTS can also follow a missing post-insert read. Keep that result uncertain.
+        if let result = try? JSONDecoder().decode(Rejection.self, from: reply.body), !result.ok,
+           (reply.status == 409 && result.error.code == "MAIL_LABEL_LIMIT") ||
+           (reply.status == 400 && result.error.code == "INVALID_LABEL_NAME") { return nil }
+        guard reply.status == 201, let receipt = try? JSONDecoder().decode(Receipt.self, from: reply.body),
+              receipt.ok, UUID(uuidString: receipt.data.label.id) != nil,
+              receipt.data.label.name.utf8.elementsEqual(review.name.utf8),
+              MailCollection.Label.validSet([receipt.data.label]) else { throw Failure.invalidResponse }
+        return receipt.data.label
+    }
+
     func changeInboundLabel(_ choice: SelfHostedInbox.LabelChoice, rowID: String, origin: URL) async throws {
         struct Receipt: Decodable {
             struct Payload: Decodable { let labels: [MailCollection.Label] }

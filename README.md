@@ -39,6 +39,8 @@ The authenticated Mail workspace opens Inbox, Archive and Sent from its leading 
 
 In the internal feature profile, open Settings → Mail protection to inspect blocked addresses or page through quarantined mail. Refresh returns to the latest page. Sender headers can be forged. Both lists stay read-only even with mailbox changes enabled.
 
+In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session. Rename and deletion remain unavailable.
+
 In the internal feature profile, open Settings → Delivery statistics for a snapshot of active Sent mail across all identities. Refresh statistics updates the counts without changing your mailbox view. Queued includes submitting. Failed includes suppressed. Stale submissions are already in the queue group. Unavailable counts are never shown as zero.
 
 In the internal feature profile, open Delivery issues from the drawer to browse pending issues or their history. Filter by type, refresh or load more. The pending total counts issues across all types, including multiple issues for the same message. Viewing the list leaves issues unchanged. With mailbox changes enabled for this session, confirm a single pending issue to acknowledge it, or reopen an acknowledged issue. The app checks the first page of the destination list and reports when the result cannot be verified. It never retries delivery.
