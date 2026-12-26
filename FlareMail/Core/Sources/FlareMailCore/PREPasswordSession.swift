@@ -21,6 +21,7 @@ actor PREPasswordSession {
     private let serviceOrigin: SelfHostedOrigin
     private let sessionURL: URL
     private let exchange: Transport
+    private let searchNow: @Sendable () -> Int
     private var generation = UUID()
     private var closed = false
     private var signingIn = false
@@ -30,6 +31,7 @@ actor PREPasswordSession {
 
     init(
         origin: URL, invalidateTransport: @escaping @Sendable () -> Void = {},
+        searchNow: @escaping @Sendable () -> Int = { Int(Date.now.timeIntervalSince1970) },
         exchange: @escaping Transport
     ) throws {
         guard var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false),
@@ -42,6 +44,7 @@ actor PREPasswordSession {
         serviceOrigin = try SelfHostedOrigin(origin.absoluteString)
         sessionURL = url
         self.exchange = exchange
+        self.searchNow = searchNow
         self.invalidateTransport = invalidateTransport
     }
 
@@ -991,6 +994,22 @@ extension PREPasswordSession {
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" {
+                    let maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
+                    let (stream, response) = try await session.bytes(for: request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status: http.statusCode, body: Data()) }
+                    guard http.mimeType == "application/json", http.expectedContentLength <= maximum,
+                          http.value(forHTTPHeaderField: "Content-Range") == nil else { throw Failure.invalidResponse }
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < maximum else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status: 200, body: data)
+                }
                 if url.path.hasSuffix("/export") {
                     let binary = request.value(forHTTPHeaderField: "X-Attachment-Revision") != nil
                     let bound = binary ? SentFileSelection.maximum : SentFileSelection.metadataLimit
@@ -1376,9 +1395,48 @@ extension PREPasswordSession {
         return selection.verifiedText(result.body, headers: result.fileHeaders)
     }
 
+    private func searchGET(_ scope: ActiveSentScope, selection: ActiveSentScope.Selection? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let url = try scope.url(serviceOrigin.url, selection: selection)
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if let selection {
+            guard generation == selection.session, selection.valid(at: searchNow()) else { throw Failure.invalidResponse }
+            request.setValue(selection.proof, forHTTPHeaderField: "X-Search-Proof")
+        }
+        let stamp = generation
+        let response = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.denied }
+        if response.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+        }
+        try Task.checkCancellation()
+        guard response.status == 200 else { throw Failure.invalidResponse }
+        return response.body
+    }
+
+    func selectActiveSent(_ scope: ActiveSentScope) async throws -> ActiveSentScope.Selection {
+        let started = ContinuousClock.now
+        let data = try await searchGET(scope)
+        return try scope.select(data, session: generation, now: searchNow(), started: started)
+    }
+
+    func readActiveSent(_ selection: ActiveSentScope.Selection) async throws -> SentMessageContent {
+        let data = try await searchGET(selection.scope, selection: selection)
+        let value = try selection.verify(data, now: searchNow())
+        guard selection.valid(at: searchNow()) else { throw Failure.invalidResponse }
+        return value
+    }
+
     func typedSentContent(_ target: SentDetailTarget) async throws -> SentMessageContent {
         try Task.checkCancellation()
-        guard authenticated, !closed, target.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil
+        guard authenticated, !closed, !target.isSearch, target.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil
         else { throw Failure.denied }
         let url = serviceOrigin.url.appending(path: "/api/workspace/messages/\(target.id)/body")
             .appending(queryItems: [.init(name: "entityKind", value: "message"), .init(name: "folder", value: "sent")])

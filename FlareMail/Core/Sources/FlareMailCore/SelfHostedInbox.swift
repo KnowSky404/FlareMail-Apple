@@ -584,14 +584,40 @@ public final class SelfHostedInbox {
 
     public func sentContent(_ details: SentMetadata, pageToken: UUID) async -> SentMessageContent? {
         guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
+        guard !target.isSearch || canVerifySentSearch(details, pageToken: pageToken) else { return nil }
         let stamp = UUID()
         sentBodyObservation = (stamp, target, pageToken)
         discardSentDownload()
-        let content = try? await session.typedSentContent(target)
+        let content: SentMessageContent?
+        if target.isSearch {
+            guard let page = reader?.page, let scope = ActiveSentScope(page, target: target) else { return nil }
+            if checkedPage != pageToken {
+                checkedPage = pageToken
+                failedSearchReads.removeAll()
+            }
+            guard failedSearchReads.insert(target.nonce).inserted else { return nil }
+            let selection = try? await session.selectActiveSent(scope)
+            guard await session.authenticated else { await signOut(); return nil }
+            guard let selection, sentBodyObservation?.id == stamp,
+                  currentSentTarget(details, pageToken: pageToken) == target else { return nil }
+            content = try? await session.readActiveSent(selection)
+        } else {
+            content = try? await session.typedSentContent(target)
+        }
         guard await session.authenticated else { await signOut(); return nil }
         guard currentSentTarget(details, pageToken: pageToken) == target, sentBodyObservation?.id == stamp else { return nil }
+        if target.isSearch && content != nil { failedSearchReads.remove(target.nonce) }
         sentBodyObservation = content.map { ($0.observation, target, pageToken) }
         return content
+    }
+
+    private var checkedPage: UUID?
+    private var failedSearchReads = Set<UUID>()
+
+    public func canVerifySentSearch(_ details: SentMetadata, pageToken: UUID) -> Bool {
+        guard let target = currentSentTarget(details, pageToken: pageToken), let page = reader?.page,
+              checkedPage != pageToken || !failedSearchReads.contains(target.nonce) else { return false }
+        return ActiveSentScope(page, target: target) != nil
     }
 
     private var sentBodyObservation: (id: UUID, target: SentDetailTarget, page: UUID)?
@@ -1616,6 +1642,10 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        sentBodyObservation = nil
+        discardSentDownload()
+        checkedPage = nil
+        failedSearchReads.removeAll()
         clearAIOverview()
         clearMCPAudit()
         clearRoutingStatus()
