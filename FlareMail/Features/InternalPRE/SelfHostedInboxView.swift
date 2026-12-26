@@ -222,14 +222,15 @@ struct SelfHostedInboxView: View {
             }
         }
     }
-    private struct SentTarget: Identifiable {
+    private struct SummaryTarget: Identifiable {
         let id = UUID()
         let model: SelfHostedInbox
         let pageToken: UUID
         let rowID: String
         let subject: String
+        var inboxHit: ReadOnlyClient.Summary?
     }
-    @State private var sentTarget: SentTarget?
+    @State private var summaryTarget: SummaryTarget?
     @State private var editingLabels: FixtureTriageChoice?
     @State private var drawerBrowser: DrawerBrowser?
     // The sheet binding may clear before the dismissal animation finishes.
@@ -357,15 +358,20 @@ struct SelfHostedInboxView: View {
                 }
             }
         }
-        .sheet(item: $sentTarget, onDismiss: { browserPresentationActive = false }) { target in
+        .sheet(item: $summaryTarget, onDismiss: { browserPresentationActive = false }) { target in
             if model === target.model, target.model.reader?.fixtureTriagePageToken == target.pageToken {
-                SentMetadataSheet(model: target.model, pageToken: target.pageToken,
-                                  rowID: target.rowID, subject: target.subject)
-                    .id(target.id)
+                if let row = target.inboxHit {
+                    InboxSearchSheet(model: target.model, pageToken: target.pageToken, row: row, subject: target.subject)
+                        .id(target.id)
+                } else {
+                    SentMetadataSheet(model: target.model, pageToken: target.pageToken,
+                                      rowID: target.rowID, subject: target.subject)
+                        .id(target.id)
+                }
             }
         }
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, token in
-            if let sentTarget, sentTarget.pageToken != token { self.sentTarget = nil }
+            if let summaryTarget, summaryTarget.pageToken != token { self.summaryTarget = nil }
             if case .messageLabel = drawerBrowser { drawerBrowser = nil }
         }
         .sheet(item: $editingLabels, onDismiss: { browserPresentationActive = false }) { target in
@@ -520,7 +526,7 @@ struct SelfHostedInboxView: View {
                 // explicit recovery/close decisions still belong to the owner.
                 drawerBrowser = nil
                 editingLabels = nil
-                sentTarget = nil
+                summaryTarget = nil
                 // Retirement can precede sheet mounting, with no onDismiss.
                 browserPresentationActive = false
                 draftStartUnavailable = false
@@ -1180,13 +1186,29 @@ struct SelfHostedInboxView: View {
                             .buttonStyle(.plain)
                         } else {
                             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                            if row.canShowSentMetadata {
+                            if page.folder == .inbox && !query.isEmpty {
+                                let token = reader.fixtureTriagePageToken
+                                Button {
+                                    guard !editorPresentationBusy, self.model === model, model.reader === reader,
+                                          model.folder == .inbox, reader.fixtureTriagePageToken == token,
+                                          model.activeSearch.utf8.elementsEqual(query.utf8), model.filter == filter
+                                    else { return }
+                                    browserPresentationActive = true
+                                    summaryTarget = SummaryTarget(model: model, pageToken: token, rowID: row.id,
+                                                                  subject: reviewedSubject(row.subject), inboxHit: row)
+                                } label: {
+                                    NativeMailRow(row: row, isSelected: false)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(editorPresentationBusy)
+                                .accessibilityHint("Review search result")
+                            } else if row.canShowSentMetadata {
                                 let token = reader.fixtureTriagePageToken
                                 Button {
                                     guard !editorPresentationBusy, self.model === model, model.reader === reader,
                                           model.folder == .sent, reader.fixtureTriagePageToken == token else { return }
                                     browserPresentationActive = true
-                                    sentTarget = SentTarget(model: model, pageToken: token,
+                                    summaryTarget = SummaryTarget(model: model, pageToken: token,
                                                             rowID: row.id, subject: reviewedSubject(row.subject))
                                 } label: {
                                     NativeMailRow(row: row, isSelected: false)
@@ -1230,7 +1252,7 @@ struct SelfHostedInboxView: View {
             #endif
             if !model.canOpenCurrentFolder {
                 #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
-                Text("Plain text is available in eligible Sent details.")
+                if model.folder == .sent { Text("Plain text is available in eligible Sent details.") }
                 #else
                 Text("Sent message bodies are not available for this connection.")
                 #endif
@@ -1798,7 +1820,7 @@ struct SelfHostedInboxView: View {
     // One root-owned editor route or asynchronous preparation at a time,
     // even after the user switches tabs while preparing a draft or reply.
     private var editorPresentationBusy: Bool {
-        if drawerBrowser != nil || editingLabels != nil || sentTarget != nil || browserPresentationActive { return true }
+        if drawerBrowser != nil || editingLabels != nil || summaryTarget != nil || browserPresentationActive { return true }
         let draftBusy = signingOut || openingDraft || draftEditor != nil
         #if FLAREMAIL_INTERNAL_OUTBOUND
         return draftBusy || preparingReply || outboundEditor != nil
@@ -3446,6 +3468,85 @@ private struct SentTimelineSection: View {
         case .opened: "Open reported"
         case .clicked: "Click reported"
         }
+    }
+}
+
+private struct InboxSearchSheet: View {
+    let model: SelfHostedInbox
+    let pageToken: UUID
+    let row: ReadOnlyClient.Summary
+    let subject: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var request: UUID?
+    @State private var text: String?
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if phase == .active, model.reader?.fixtureTriagePageToken == pageToken {
+                    Section {
+                        Text(verbatim: subject).font(.headline)
+                        Text(verbatim: row.fromEmail)
+                        if let date = MailSummaryTimestamp.parse(row.sentAt) {
+                            Text(date, format: .dateTime.year().month().day().hour().minute())
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                        }
+                    } footer: {
+                        Text("Reading this search result leaves its read status unchanged.")
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                    Section("Message body") {
+                        if let text {
+                            if text.isEmpty {
+                                Text("This message has no plain text.")
+                            } else {
+                                Text(verbatim: text)
+                                    .privacySensitive()
+                                    .accessibilityIdentifier("inbox-search-text")
+                            }
+                        } else if request != nil && !failed {
+                            ProgressView()
+                        } else if !failed && model.canVerifyInboundSearch(row, pageToken: pageToken) {
+                            Text("Check the first 40 active matches before reading. Requires server support.")
+                                .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                            Button("Verify and read text") { request = UUID() }
+                                .buttonStyle(.borderless)
+                                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                                .accessibilityIdentifier("inbox-search-verify")
+                        } else {
+                            Text("Read-only summary. Active result unavailable. Refine your search or search again.")
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                                .accessibilityIdentifier("inbox-search-summary-only")
+                        }
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(FlareMailDesign.canvas)
+            .navigationTitle("Review search result")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { clear(); dismiss() } } }
+            .task(id: request) {
+                guard let current = request, phase == .active else { return }
+                let value = await model.inboundSearchText(row, pageToken: pageToken)
+                guard !Task.isCancelled, request == current, phase == .active else { return }
+                text = value
+                failed = value == nil
+            }
+            .onDisappear { clear() }
+            .onChange(of: phase) { _, value in
+                if value != .active { clear() }
+            }
+        }
+    }
+
+    private func clear() {
+        request = nil
+        text = nil
+        failed = false
     }
 }
 

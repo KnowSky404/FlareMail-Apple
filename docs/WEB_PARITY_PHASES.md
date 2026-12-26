@@ -1168,3 +1168,25 @@ Source only. Supersedes SS1–3 for opening search text. No deployment assumed.
   leaves only a summary. Require a new search after failure. Discard late
   results on cancellation, scene exit, page, selection or session change.
   No mutation, attachment, timeline, external URL or new permission.
+
+### P1-AI v1 · Active inbound search selection · C3 / R3
+
+One Apple writer, serial synthetic tests and independent exact review. Web
+758d8f820f59c90417e6c452a302727c07bd36f6, API.md 1006–1070, hooks.server.ts,
+workspace-api.ts, mailbox, shared.mapInboundRow, mailbox/search and search/body,
+workspace/active-search.ts and db/active-search.ts. Source only.
+
+- AI1. In the internal connected Inbox, selecting a search result opens a
+  read-only summary. Bind its typed inbound email: ID, Owner, current page,
+  recipient address ID, exact query bytes, category and filter. Unsupported
+  projections and workspace rows stay summary-only. Preserve the ordinary
+  unsearched reader and Archive. No generic detail, formatting or reply path
+  from these hits. No automatic read dwell or mutation in this sheet.
+- AI2. On Verify and read text, check the first 40 active matches without
+  replaying the legacy cursor. Match the exact inbound identity, subject,
+  timestamp and flags. Bind the server-issued domain, revision and session
+  proof for at most five minutes. Only the search/body GET carries the proof.
+  Verify the typed response before showing literal text. No attachment fetch.
+- AI3. Changed page, late cancellation, expiry, mixed identity, status drift,
+  503 or unavailable key stops the flow. Require a fresh search after failure.
+  Clear on dismissal or scene exit and retire late 401. Synthetic fixtures only.

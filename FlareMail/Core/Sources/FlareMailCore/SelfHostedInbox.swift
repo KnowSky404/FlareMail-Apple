@@ -23,7 +23,12 @@ public final class SelfHostedInbox {
     private let allowsSentText: Bool
     #endif
 
-    public var canOpenCurrentFolder: Bool { folder != .sent || allowsSentText }
+    public var canOpenCurrentFolder: Bool {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        if folder == .inbox && !activeSearch.isEmpty { return false }
+        #endif
+        return folder != .sent || allowsSentText
+    }
     private var generation = UUID()
     private var retired = false
     public private(set) var inboxUnreadCount: Int?
@@ -390,7 +395,7 @@ public final class SelfHostedInbox {
         rowID: String, query: String, filter expectedFilter: ReadOnlyClient.MailboxFilter,
         pageToken: UUID
     ) async {
-        guard automaticReadEnabled, !Task.isCancelled, showsFixtureTriage,
+        guard activeSearch.isEmpty, automaticReadEnabled, !Task.isCancelled, showsFixtureTriage,
               fixtureTriageStatus != .pending, !ambiguousAutomaticReads.contains(rowID),
               let reader, activeSearch == query, filter == expectedFilter,
               reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,
@@ -590,17 +595,18 @@ public final class SelfHostedInbox {
         discardSentDownload()
         let content: SentMessageContent?
         if target.isSearch {
-            guard let page = reader?.page, let scope = ActiveSentScope(page, target: target) else { return nil }
+            guard let page = reader?.page, let scope = ActiveSearchScope(page, target: target) else { return nil }
             if checkedPage != pageToken {
                 checkedPage = pageToken
                 failedSearchReads.removeAll()
             }
             guard failedSearchReads.insert(target.nonce).inserted else { return nil }
-            let selection = try? await session.selectActiveSent(scope)
+            let selection = try? await session.selectActiveSearch(scope)
             guard await session.authenticated else { await signOut(); return nil }
             guard let selection, sentBodyObservation?.id == stamp,
                   currentSentTarget(details, pageToken: pageToken) == target else { return nil }
-            content = try? await session.readActiveSent(selection)
+            let text = try? await session.readActiveSearch(selection)
+            content = text.map { SentMessageContent(text: $0, attachments: nil) }
         } else {
             content = try? await session.typedSentContent(target)
         }
@@ -611,13 +617,57 @@ public final class SelfHostedInbox {
         return content
     }
 
+    private var inboundSearchRequest: UUID?
+    private var inboundSearchLoad: UUID?
+    private var failedInboundReads = Set<UUID>()
+
+    private func currentInboundSearch(_ row: ReadOnlyClient.Summary, pageToken: UUID) -> ActiveSearchScope? {
+        guard !retired, !Task.isCancelled, status == .ready, folder == .inbox, !activeSearch.isEmpty,
+              let reader, case .ready = reader.state, reader.fixtureTriagePageToken == pageToken,
+              let page = reader.page, page.folder == .inbox, let scope = row.inboxSearchScope,
+              scope.query.utf8.elementsEqual(activeSearch.utf8), scope.filter == filter.rawValue,
+              scope.category == filter.category.rawValue,
+              let current = page.messages.first(where: { $0.id == row.id }),
+              current.inboxSearchScope?.nonce == scope.nonce,
+              current.read == scope.read, current.starred == scope.starred else { return nil }
+        return scope
+    }
+
+    public func canVerifyInboundSearch(_ row: ReadOnlyClient.Summary, pageToken: UUID) -> Bool {
+        guard let scope = currentInboundSearch(row, pageToken: pageToken) else { return false }
+        return reader?.latestMailboxLoadID != inboundSearchLoad || !failedInboundReads.contains(scope.nonce)
+    }
+
+    public func inboundSearchText(_ row: ReadOnlyClient.Summary, pageToken: UUID) async -> String? {
+        guard let scope = currentInboundSearch(row, pageToken: pageToken), let load = reader?.latestMailboxLoadID
+        else { return nil }
+        if inboundSearchLoad != load {
+            failedInboundReads.removeAll()
+            inboundSearchLoad = load
+        }
+        guard failedInboundReads.insert(scope.nonce).inserted else { return nil }
+        let request = UUID()
+        inboundSearchRequest = request
+        defer { if inboundSearchRequest == request { inboundSearchRequest = nil } }
+        let selection = try? await session.selectActiveSearch(scope)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard let selection, inboundSearchRequest == request,
+              currentInboundSearch(row, pageToken: pageToken)?.nonce == scope.nonce else { return nil }
+        let text = try? await session.readActiveSearch(selection)
+        guard await session.authenticated else { await signOut(); return nil }
+        guard let text, inboundSearchRequest == request,
+              currentInboundSearch(row, pageToken: pageToken)?.nonce == scope.nonce else { return nil }
+        failedInboundReads.remove(scope.nonce)
+        return text
+    }
+
     private var checkedPage: UUID?
     private var failedSearchReads = Set<UUID>()
 
     public func canVerifySentSearch(_ details: SentMetadata, pageToken: UUID) -> Bool {
         guard let target = currentSentTarget(details, pageToken: pageToken), let page = reader?.page,
               checkedPage != pageToken || !failedSearchReads.contains(target.nonce) else { return false }
-        return ActiveSentScope(page, target: target) != nil
+        return ActiveSearchScope(page, target: target) != nil
     }
 
     private var sentBodyObservation: (id: UUID, target: SentDetailTarget, page: UUID)?
@@ -1646,6 +1696,9 @@ public final class SelfHostedInbox {
         discardSentDownload()
         checkedPage = nil
         failedSearchReads.removeAll()
+        inboundSearchRequest = nil
+        inboundSearchLoad = nil
+        failedInboundReads.removeAll()
         clearAIOverview()
         clearMCPAudit()
         clearRoutingStatus()

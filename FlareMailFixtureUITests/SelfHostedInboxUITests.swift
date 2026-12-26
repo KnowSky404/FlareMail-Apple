@@ -240,6 +240,58 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
     }
 
+    @MainActor func testInboundSearchProofKeepsUnreadBeyondDwell() throws {
+        try checkInboxProof(missingKey: false)
+    }
+
+    @MainActor func testInboundSearchMissingKeyKeepsSummary() throws {
+        try checkInboxProof(missingKey: true)
+    }
+
+    @MainActor private func checkInboxProof(missingKey: Bool) throws {
+        let app = try launchEditableFixture(audit: true, inboxSearch: true, missingKey: missingKey)
+        selectWorkspaceTab(app, "Mail")
+        let search = app.textFields["Search this mailbox"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("alert")
+        app.buttons["Search"].tap()
+        let row = app.buttons["Inbound alert"]
+        let probe = app.staticTexts["fixture-read-audit"]
+        let show = app.buttons["inbox-search-verify"]
+        let text = app.staticTexts["inbox-search-text"]
+        let summary = app.staticTexts["inbox-search-summary-only"]
+        for visit in 0..<2 {
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+            row.tap()
+            XCTAssertTrue(app.navigationBars["Review search result"].waitForExistence(timeout: 8))
+            XCTAssertFalse(text.exists || app.staticTexts["mail-reader-body"].exists)
+            if visit == 0 {
+                XCTAssertTrue(show.waitForExistence(timeout: 8))
+                show.tap()
+                if !missingKey {
+                    XCTAssertTrue(text.waitForExistence(timeout: 8))
+                    XCTAssertEqual(text.label, "incoming body")
+                }
+                let dwell = expectation(description: "Beyond the ordinary reader dwell")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { dwell.fulfill() }
+                wait(for: [dwell], timeout: 8)
+            } else if !missingKey {
+                XCTAssertTrue(show.waitForExistence(timeout: 8))
+            }
+            if missingKey {
+                XCTAssertTrue(summary.waitForExistence(timeout: 8))
+                XCTAssertFalse(text.exists || show.exists)
+            }
+            XCTAssertFalse(app.webViews.firstMatch.exists || app.buttons["Review attachments"].exists)
+            app.buttons["Done"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            XCTAssertEqual(probe.label, "0")
+            XCTAssertEqual(search.value as? String, "alert")
+        }
+    }
+
     @MainActor func testSentSearchReadsOnlyOnRequestAndRestoresResults() {
         let app = launchReadOnlyFixture(typedSent: true)
         let drawer = app.buttons["open-mailbox-drawer"]
@@ -1307,10 +1359,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["New plain-text draft"].exists)
     }
 
-    @MainActor private func launchEditableFixture(audit: Bool = false) throws -> XCUIApplication {
+    @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if audit { app.launchArguments.append("--fixture-read-audit") }
+        if inboxSearch { app.launchArguments.append("--fixture-inbound-search") }
+        if missingKey { app.launchArguments.append("--fixture-search-unavailable") }
         app.launch()
         let address = app.textFields["HTTPS service address"]
         XCTAssertTrue(address.waitForExistence(timeout: 8))

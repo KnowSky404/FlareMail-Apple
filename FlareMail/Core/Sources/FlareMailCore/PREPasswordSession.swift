@@ -1395,7 +1395,7 @@ extension PREPasswordSession {
         return selection.verifiedText(result.body, headers: result.fileHeaders)
     }
 
-    private func searchGET(_ scope: ActiveSentScope, selection: ActiveSentScope.Selection? = nil) async throws -> Data {
+    private func searchGET(_ scope: ActiveSearchScope, selection: ActiveSearchScope.Selection? = nil) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         let url = try scope.url(serviceOrigin.url, selection: selection)
@@ -1421,13 +1421,13 @@ extension PREPasswordSession {
         return response.body
     }
 
-    func selectActiveSent(_ scope: ActiveSentScope) async throws -> ActiveSentScope.Selection {
+    func selectActiveSearch(_ scope: ActiveSearchScope) async throws -> ActiveSearchScope.Selection {
         let started = ContinuousClock.now
         let data = try await searchGET(scope)
         return try scope.select(data, session: generation, now: searchNow(), started: started)
     }
 
-    func readActiveSent(_ selection: ActiveSentScope.Selection) async throws -> SentMessageContent {
+    func readActiveSearch(_ selection: ActiveSearchScope.Selection) async throws -> String {
         let data = try await searchGET(selection.scope, selection: selection)
         let value = try selection.verify(data, now: searchNow())
         guard selection.valid(at: searchNow()) else { throw Failure.invalidResponse }
