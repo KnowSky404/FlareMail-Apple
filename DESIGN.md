@@ -116,6 +116,9 @@ scope before input. Keep sender, recipients and threading read-only. Preview
 the frozen text with Bcc concealed again. Confirm discard when dirty. Hide
 the local form on inactivity, retain its text only while the same opening
 remains valid and clear it on dismissal. No submit action.
+Keep Check for conflicts beside the frozen preview. Explain the two reads
+and compare the subject and body separately without exposing the newer
+text. Clear the result when leaving the preview or becoming inactive.
 
 ### Loaded conversations
 

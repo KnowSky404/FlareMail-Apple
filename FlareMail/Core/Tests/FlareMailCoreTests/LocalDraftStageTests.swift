@@ -63,6 +63,34 @@ private func stagingSource(_ changes: [String: Any] = [:], outer: [String: Any] 
     #expect(!edit.isDirty)
 }
 
+@Test func draftReplacementRequiresSameSourceAndFreshExactIdentity() throws {
+    let opened = try stagingSource()
+    let original = try #require(opened.localStage)
+    var stage = original
+    stage.body = "Read 旅行"
+    stage.subject = "Changed"
+    let preview = try #require(stage.preview)
+    let refreshed = try stagingSource()
+    let fresh = try #require(refreshed.localStage)
+    let directory = """
+    {"ok":true,"data":{"domains":[{"id":"d","owner_user_id":"owner","domain_name":"example.invalid"}],
+    "addresses":[{"id":"sender-a","owner_user_id":"owner","domain_id":"d","local_part":"library",
+    "email":"library@example.invalid","display_name":"Library","lifecycle_status":"active"}]}}
+    """
+    let bytes = Data(directory.utf8)
+    let candidate = try preview.checkedReplacement(source: original, fresh: fresh, catalog: bytes)
+    #expect(try candidate == preview.replacementJSON())
+    #expect(try preview.checkedReplacement(source: fresh, fresh: fresh, catalog: bytes) == nil)
+    let different = try stagingSource(object: true)
+    let later = try #require(different.localStage)
+    #expect(try preview.checkedReplacement(source: original, fresh: later, catalog: bytes) == nil)
+    for token in ["Library", "sender-a", "active", "owner", "library@example.invalid"] {
+        let wrong = Data(directory.replacingOccurrences(of: token, with: "other").utf8)
+        let result = try? preview.checkedReplacement(source: original, fresh: fresh, catalog: wrong)
+        #expect(result == nil)
+    }
+}
+
 @Test func localDraftRefusesIncompleteOrLossyInputs() throws {
     for change: [String: Any] in [
         ["html": "<script>bad</script>"], ["hasAttachments": true], ["replyToAddresses": [["email": "x@example.invalid"]]],

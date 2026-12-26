@@ -989,3 +989,32 @@ representation or the sender currently resolved on a future POST.
   needs separate session permission and consent, a fresh unchanged source
   and sender check, CAS, acknowledgement validation and reconciliation on
   uncertainty without replay. Preserve newer edits across all outcomes.
+
+### P0-DC v1 · Check changes without leaving a local preview · C2 / R2
+
+One Apple writer and a separate exact review. Web source a2969c2, no
+deployment assumption. This is a read-only comparison, independent of
+the session edit switch. It cannot confer permission or submit a draft.
+
+- DC1. Only explicit Check for conflicts in a frozen preview reads the
+  matching active draft again. Require the same opening and Owner, strict
+  receipt and intact scope. On a newer supported version, compare subject
+  and body independently against both the opening and local edit. Never
+  replace either version or show newly fetched headers, Bcc or HTML.
+- DC2. Only for unchanged data with a sender, check the saved identity
+  catalog on the same session. Verify domain, address, Owner, active
+  lifecycle and exact resolved From. Bound the pure replacement projection
+  to that observed version. Discard it after review. No match authorizes
+  a write. Invalidate pending checks across newer checks, cancellation,
+  selection changes, permission changes, expiry and retirement.
+- DC3. GET normalizes address JSON and RFC fields in workspace/shared.ts
+  and domain/mail/compose.ts. db/drafts.ts updateDraftIfVersion guards
+  draft and body state but rewrites hidden thread_key and idempotency_key.
+  workspace/draft.ts resolves From separately and clears Reply-To. Even
+  two matching reads cannot guarantee a lossless whole replacement.
+  Request an Owner-scoped active text-only update that preserves every
+  other stored field, atomically checks the version tuple, attachment
+  membership and sender snapshot, and returns a validated operation
+  receipt with lookup after an unknown outcome. Before enabling it require
+  independent session edit permission, separate frozen confirmation,
+  one-shot dispatch, same-ID read-back and no automatic replay.
