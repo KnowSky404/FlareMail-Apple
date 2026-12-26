@@ -27,6 +27,7 @@ struct NativeMailReader: View {
         let load: @MainActor () async -> AttributedString?
     }
     let formatting: Formatting?
+    let browseLabel: (String) -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -141,6 +142,30 @@ struct NativeMailReader: View {
                     .foregroundStyle(FlareMailDesign.secondaryText)
             }
             metadata("From", value: sender, identifier: "mail-reader-sender")
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if phase.isReady, summary.source == .inbound, !summary.messageLabels.isEmpty {
+                DisclosureGroup("Message labels") {
+                    ForEach(summary.messageLabels) { label in
+                        Button {
+                            browseLabel(label.id)
+                        } label: {
+                            HStack {
+                                Image(systemName: "tag").accessibilityHidden(true)
+                                Text(verbatim: label.name)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Image(systemName: "chevron.right").accessibilityHidden(true)
+                            }
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityHint("View messages with this label")
+                    }
+                }
+                .id(summary.id)
+            }
+            #endif
             if case .ready(_, _, _, _, let recipients, _) = phase {
                 if let to = recipients.to {
                     metadata("To", value: to.isEmpty ? String(localized: "Recipient unavailable") : to.map(\.displayLabel).joined(separator: "\n"),

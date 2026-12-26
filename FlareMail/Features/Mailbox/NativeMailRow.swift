@@ -72,6 +72,20 @@ struct NativeMailRow: View {
                     .foregroundStyle(FlareMailDesign.primaryText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                let labels = row.messageLabels
+                if let first = labels.first {
+                    HStack(spacing: FlareMailDesign.Spacing.xs) {
+                        Image(systemName: "tag")
+                        Text(verbatim: first.name).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        if labels.count > 1 {
+                            Text(verbatim: "+\(labels.count - 1)").fixedSize()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+                #endif
                 if !snippet.isEmpty {
                     Text(verbatim: snippet)
                         .font(.subheadline)
@@ -141,6 +155,13 @@ struct NativeMailRow: View {
         if starred { parts.append(String(localized: "Starred")) }
         if isSelected { parts.append(String(localized: "Selected")) }
         if isLoading { parts.append(String(localized: "Loading message…")) }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        let names = row.messageLabels.map(\.name)
+        if !names.isEmpty {
+            parts.append(String(localized: "Labels"))
+            parts.append(contentsOf: names)
+        }
+        #endif
         if !snippet.isEmpty { parts.append(snippet) }
         return parts.joined(separator: ", ")
     }

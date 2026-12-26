@@ -705,6 +705,53 @@ public final class SelfHostedInbox {
         }
     }
 
+    public struct MessageLabelLink: Sendable, Equatable {
+        fileprivate let rowID: String
+        fileprivate let token: UUID
+        fileprivate let label: MailCollection.Label
+    }
+
+    public func messageLabelLink(_ id: String, rowID: String, pageToken: UUID) -> MessageLabelLink? {
+        guard !retired, status == .ready, fixtureTriageStatus != .pending,
+              !labelNeedsRefresh(rowID: rowID), let reader, reader.fixtureTriagePageToken == pageToken,
+              case .ready = reader.state, reader.body != nil, let page = reader.page, page.folder == folder,
+              let index = reader.selection, page.messages.indices.contains(index) else { return nil }
+        let row = page.messages[index]
+        guard row.id == rowID, row.source == .inbound,
+              let label = row.messageLabels.first(where: { $0.id == id }) else { return nil }
+        return MessageLabelLink(rowID: rowID, token: pageToken, label: label)
+    }
+
+    public func browseMessageLabel(_ link: MessageLabelLink) async {
+        guard !retired, status == .ready, labelCreation != .pending, !Task.isCancelled else { return }
+        clearCollection()
+        collection.section = .labels
+        let stamp = collection.stamp
+        func isCurrent() -> Bool {
+            !retired && !Task.isCancelled && stamp == collection.stamp &&
+                messageLabelLink(link.label.id, rowID: link.rowID, pageToken: link.token) == link
+        }
+        guard isCurrent() else { collection.failed = true; return }
+        collection.loading = true
+        defer {
+            if collection.stamp == stamp {
+                collection.loading = false
+                collection.failed = true
+            }
+        }
+        do {
+            let fresh = try await verifiedLabelCatalog()
+            guard isCurrent(), let label = fresh.labels.first(where: { $0.id == link.label.id }),
+                  label.name.utf8.elementsEqual(link.label.name.utf8) else { return }
+            collection = fresh
+            labelCreation = .idle
+            collection.selected = label
+            await fetchCollection(from: link)
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+        }
+    }
+
     public func browseCollection(_ section: MailCollection.Section) async {
         guard labelCreation != .pending, !retired, status == .ready, !Task.isCancelled else { return }
         clearCollection()
@@ -742,6 +789,7 @@ public final class SelfHostedInbox {
         var page = MailCollection()
         page.section = section
         page.labels = collection.labels
+        page.catalogReceived = collection.catalogReceived
         page.selected = collection.selected
         page.query = query
         page.filter = filter
@@ -763,7 +811,7 @@ public final class SelfHostedInbox {
         await fetchCollection()
     }
 
-    private func fetchCollection() async {
+    private func fetchCollection(from link: MessageLabelLink? = nil) async {
         guard !retired, status == .ready, !Task.isCancelled, !collection.loading,
               let section = collection.section else { return }
         let stamp = collection.stamp
@@ -774,6 +822,12 @@ public final class SelfHostedInbox {
             let data = try await session.readCollection(section, label: collection.selected, cursor: collection.cursor,
                                                         query: collection.query, filter: collection.filter)
             guard !retired, stamp == collection.stamp, !Task.isCancelled else { return }
+            if let link, messageLabelLink(link.label.id, rowID: link.rowID, pageToken: link.token) != link {
+                clearCollection()
+                collection.section = .labels
+                collection.failed = true
+                return
+            }
             try collection.receive(data)
             if section == .labels && collection.selected == nil { labelCreation = .idle }
         } catch {

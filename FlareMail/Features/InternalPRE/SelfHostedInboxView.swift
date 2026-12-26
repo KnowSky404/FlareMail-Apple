@@ -132,9 +132,21 @@ struct SelfHostedInboxView: View {
         let id: UUID
     }
     @State private var draftEditor: DraftEditorRoute?
-    private enum DrawerBrowser: String, Identifiable {
+    private enum DrawerBrowser: Identifiable {
         case trash, starred, labels, counts, notices, blocked, quarantine
-        var id: String { rawValue }
+        case messageLabel(SelfHostedInbox.MessageLabelLink)
+        var id: String {
+            switch self {
+            case .trash: "trash"
+            case .starred: "starred"
+            case .labels: "labels"
+            case .counts: "counts"
+            case .notices: "notices"
+            case .blocked: "blocked"
+            case .quarantine: "quarantine"
+            case .messageLabel: "message-label"
+            }
+        }
     }
     private struct SentTarget: Identifiable {
         let id = UUID()
@@ -266,6 +278,8 @@ struct SelfHostedInboxView: View {
                 case .quarantine: ProtectionBrowser(model: model, kind: .quarantine)
                 case .starred: MailCollectionBrowser(model: model, section: .starred)
                 case .labels: MailCollectionBrowser(model: model, section: .labels)
+                case let .messageLabel(link):
+                    MailCollectionBrowser(model: model, section: .labels, link: link)
                 }
             }
         }
@@ -278,6 +292,7 @@ struct SelfHostedInboxView: View {
         }
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, token in
             if let sentTarget, sentTarget.pageToken != token { self.sentTarget = nil }
+            if case .messageLabel = drawerBrowser { drawerBrowser = nil }
         }
         .sheet(item: $editingLabels, onDismiss: { browserPresentationActive = false }) { target in
             if let review = target.review {
@@ -1184,7 +1199,7 @@ struct SelfHostedInboxView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("drawer-\(browser.rawValue)")
+        .accessibilityIdentifier("drawer-\(browser.id)")
         .disabled(editorPresentationBusy)
     }
     #endif
@@ -1509,9 +1524,19 @@ struct SelfHostedInboxView: View {
             #else
             let replyUnavailable = false
             #endif
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            let labelPage = route.reader.fixtureTriagePageToken
+            #endif
             NativeMailReader(summary: row, origin: route.model.origin.url.absoluteString,
                              phase: presentation, replyUnavailable: replyUnavailable, close: close,
-                             formatting: formatting(for: route))
+                             formatting: formatting(for: route)) { labelID in
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                guard readerRoute?.id == route.id, scopedSummary(route) != nil,
+                      let link = route.model.messageLabelLink(labelID, rowID: row.id, pageToken: labelPage)
+                else { return }
+                presentBrowser(.messageLabel(link))
+                #endif
+            }
                 .navigationTitle("Message")
                 .navigationBarTitleDisplayMode(.inline)
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -3271,6 +3296,7 @@ private struct MailCollectionBrowser: View {
     @State private var draftFilter: MailCollection.Filter = .all
     let model: SelfHostedInbox
     let section: MailCollection.Section
+    var link: SelfHostedInbox.MessageLabelLink? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var request: Task<Void, Never>?
     @State private var started = false
@@ -3393,7 +3419,11 @@ private struct MailCollectionBrowser: View {
         .task {
             guard !started else { return }
             started = true
-            await model.browseCollection(section)
+            if let link {
+                await model.browseMessageLabel(link)
+            } else {
+                await model.browseCollection(section)
+            }
         }
         .onDisappear {
             request?.cancel()
@@ -3532,7 +3562,11 @@ private struct MailCollectionBrowser: View {
         if page.loading {
             ProgressView()
         } else if page.failed {
-            Text("Could not load this list. Refresh to try again.")
+            if link != nil && catalog {
+                Text("Could not verify this label. Refresh to view the label directory.")
+            } else {
+                Text("Could not load this list. Refresh to try again.")
+            }
         } else if started && catalog && page.labels.isEmpty {
             Text("No labels yet.")
         } else if started && !catalog && page.rows.isEmpty {

@@ -94,10 +94,18 @@ private actor FixtureService {
 
     private var catalog = [["id": "label-1", "name": "Travel"]]
 
+    private var showMessageLabels: Bool {
+        ProcessInfo.processInfo.arguments.contains("--fixture-message-labels")
+    }
+
+    private var sampleLabels: [[String: String]] {
+        [["id": "label-2", "name": "Reading"], ["id": "label-1", "name": "Travel"]]
+    }
+
     func labelCatalog(_ request: URLRequest) throws -> PREPasswordSession.Reply {
         guard active else { return .init(status: 401, body: Data()) }
         if request.httpMethod == "GET" {
-            let body = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["labels": catalog]])
+            let body = try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["labels": showMessageLabels ? sampleLabels : catalog]])
             return .init(status: 200, body: body)
         }
         guard request.httpMethod == "POST", catalog.count == 1,
@@ -200,6 +208,18 @@ private actor FixtureService {
             "sentCount":20,"queuedCount":5,"staleDeliveryCount":2,"delayedCount":3,"failedCount":\(statisticsReads == 1 ? 4 : 2),
             "bouncedCount":1,"complainedCount":0},"metricsScope":{"identityFilter":null}}}
             """.utf8))
+        }
+        if showMessageLabels, url.path == "/api/workspace/mailbox", url.query == "folder=inbox" {
+            let original = try BundledReadDemo.response(for: url, paginated: true)
+            guard var json = try JSONSerialization.jsonObject(with: original.data) as? [String: Any],
+                  var data = json["data"] as? [String: Any], var page = data["page"] as? [String: Any],
+                  var rows = page["messages"] as? [[String: Any]], rows.count == 1
+            else { throw ReadOnlyClient.Failure.invalidResponse }
+            rows[0]["userLabels"] = sampleLabels
+            page["messages"] = rows
+            data["page"] = page
+            json["data"] = data
+            return .init(status: 200, data: try JSONSerialization.data(withJSONObject: json))
         }
         if url.path == "/api/workspace/mailbox", url.query == "folder=archive" {
             let page: [String: Any] = ["folder": "archive", "messages": [archiveRow], "hasMore": false]
@@ -448,6 +468,16 @@ extension SelfHostedInbox {
                     {"ok":true,"data":{"message":{"id":"draft-1","folder":"drafts","source":"workspace",
                     "deliveryStatus":"draft","sentAt":"2026-03-01T00:00:00.000Z","subject":"Arrival time",
                     "senderAddressId":"same","body":"<i>Arriving at noon</i>","bcc":"Hidden synthetic content"}}}
+                    """.utf8))
+                }
+                if url.path == "/api/workspace/mailbox", url.query == "folder=label&limit=20&label=label-2",
+                   ProcessInfo.processInfo.arguments.contains("--fixture-message-labels") {
+                    return .init(status: 200, body: Data("""
+                    {"ok":true,"data":{"page":{"folder":"label","query":"","filter":"all","labelId":"label-2",
+                    "identityFilter":null,"deliveryStatus":null,"limit":20,"hasMore":false,"nextCursor":null,
+                    "messages":[{"id":"email:demo-inbound","folder":"inbox","source":"inbound","starred":true,
+                    "userLabels":[{"id":"label-2","name":"Reading"},{"id":"label-1","name":"Travel"}],
+                    "subject":"Your library hold is ready","sentAt":"2026-04-02T09:30:00Z"}]}}}
                     """.utf8))
                 }
                 let label = #"{"id":"label-1","name":"Travel"}"#

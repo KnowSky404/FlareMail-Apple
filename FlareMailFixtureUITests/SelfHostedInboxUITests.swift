@@ -83,8 +83,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor private func launchReadOnlyFixture() -> XCUIApplication {
+    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if messageLabels { app.launchArguments += ["--fixture-message-labels", "--fixture-read-audit"] }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let address = app.textFields["HTTPS service address"]
@@ -784,11 +785,46 @@ final class SelfHostedInboxUITests: XCTestCase {
             if labeled {
                 app.buttons["Back to labels"].tap()
                 XCTAssertTrue(app.buttons["Travel"].waitForExistence(timeout: 8))
+                let create = app.buttons["New label"]
+                XCTAssertTrue(create.waitForExistence(timeout: 5))
+                create.tap()
+                XCTAssertTrue(app.textFields["Label name"].waitForExistence(timeout: 5))
+                app.buttons["Cancel"].tap()
             }
             XCTAssertEqual(app.buttons["Done"].value as? String, "0")
             app.buttons["Done"].tap()
             XCTAssertTrue(drawer.waitForExistence(timeout: 8))
         }
+    }
+
+    @MainActor func testReadOnlyMessageLabelsOpenScopedMailAndReturnToReader() throws {
+        let app = launchReadOnlyFixture(messageLabels: true)
+        let first = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let details = try XCTUnwrap(first.value as? String)
+        XCTAssertTrue(details.contains("Labels, Reading, Travel"))
+        first.tap()
+        let body = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        let disclosure = app.buttons["Message labels"]
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        disclosure.tap()
+        let travel = app.buttons["Travel"]
+        XCTAssertTrue(travel.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Reading"].exists)
+        travel.tap()
+        XCTAssertTrue(app.staticTexts["Arrival time"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Travel"].exists)
+        XCTAssertFalse(app.buttons["New label"].exists || app.buttons["Change labels"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+        app.buttons["Back to labels"].tap()
+        XCTAssertTrue(app.buttons["Reading"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["New label"].exists)
+        XCTAssertEqual(app.buttons["Done"].value as? String, "0")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 8))
+        XCTAssertEqual(body.label, "The book is at the front desk through Sunday.")
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
     }
 
     @MainActor func testReadOnlyCatalogCannotCreateLabels() {
