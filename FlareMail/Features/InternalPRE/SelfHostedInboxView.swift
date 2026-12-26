@@ -3219,10 +3219,20 @@ private struct SentTextSection: View {
                             Text("Attachment details unavailable.").foregroundStyle(FlareMailDesign.secondaryText)
                         }
                     }
+                } else if request != nil && !failed {
+                    ProgressView()
+                } else if details.isSearchResult && (failed || !model.canVerifySentSearch(details, pageToken: pageToken)) {
+                    Text("Read-only summary. Active result unavailable. Refine your search or search again.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .accessibilityIdentifier("sent-search-summary-only")
                 } else if failed {
                     Text("Could not verify this message. Refresh Sent and try again.")
-                } else if request != nil {
-                    ProgressView()
+                } else if details.isSearchResult {
+                    Text("Check the first 40 active matches before reading. Requires server support.")
+                        .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                    Button("Verify and read text") { request = UUID() }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("sent-show-text")
                 } else {
                     Button("Show plain text") { request = UUID() }
                         .buttonStyle(.borderless)

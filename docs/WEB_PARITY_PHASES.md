@@ -1146,3 +1146,25 @@ the P4-S download restriction solely for this subset. No deployment assumed.
   body, selection, scene or session change. Retire late 401. Failure needs
   fresh manual selection and confirmation. No save, export, Quick Look,
   external file or real account. Other files remain metadata only.
+
+### P1-AS v1 · Active Sent search selection · C3 / R3
+
+One Apple writer, serial synthetic validation and independent exact review.
+Web 758d8f820f59c90417e6c452a302727c07bd36f6, docs/API.md 1006–1070,
+hooks.server.ts, workspace-api.ts, mailbox/search and search/body,
+workspace/active-search.ts, db/active-search.ts and mailbox-query.ts.
+Source only. Supersedes SS1–3 for opening search text. No deployment assumed.
+
+- AS1. Preserve the existing read-only result and recipient disclosure. Only
+  explicit selection can request the first active Sent page for the exact
+  query and filter. No legacy cursor, no automatic paging. Outside the first
+  40 active hits, refine the search. Require the typed page Owner, selected
+  row nonce, exact sender address ID, subject, date, flags and status.
+- AS2. Bind the fresh domain, address, typed ID, active state, revision and
+  expiry. Only the server authenticates its proof. Keep it local to the
+  operation, send only in X-Search-Proof to search/body and recheck the exact
+  response before literal text. Never call generic or ordinary typed detail.
+- AS3. Missing key, unavailable server, mismatch, expiry or stale request
+  leaves only a summary. Require a new search after failure. Discard late
+  results on cancellation, scene exit, page, selection or session change.
+  No mutation, attachment, timeline, external URL or new permission.

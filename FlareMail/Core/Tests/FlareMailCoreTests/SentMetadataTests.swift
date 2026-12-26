@@ -9,6 +9,88 @@ private actor SentHeaderFixture {
     var paths: [String] = []
     let mode: String
     init(_ mode: String) { self.mode = mode }
+    // Opaque, expired signatures issued and consumed by the pinned Web test database.
+    // No signing material, cookie, real message, service or application clock override.
+    private func activeSearch(_ request: URLRequest, _ url: URL) async throws -> PREPasswordSession.Reply {
+        let body = url.path == "/api/workspace/mailbox/search/body"
+        let params = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        let query = try #require(params.first(where: { $0.name == "query" })?.value)
+        let status = params.first(where: { $0.name == "status" })?.value
+        let signature: String
+        switch (query, status) {
+        case ("books", nil): signature = "sp1.1700000300.fXBWrTedO-WC2jE01aJWD5JJVakQsgsWJ0fHYc83Rgw.Zcm1uinrs9ETNgmIT1FbZeX0_FEI7r0jJZxcWASI3gk"
+        case ("旅行+🚆é", nil): signature = "sp1.1700000300.XvZOjbIWZB248WF6xUQEY1vm30RZEtEEqT9lWzzpkPw.h1Fmo3-9FIImKBsThnnkvMFlmjAC7v46srDZy1yy_lk"
+        case ("subject:\"book\" to:\"desk\" has:attachment", nil): signature = "sp1.1700000300.Mzd6a9k0yW2xQs0_BgGw-dd17lsQnArATcQf-lKsD7U.3vBwgf_jjnkJCPu99AVagMkd9CXDP9ILldehZa6b7hs"
+        case ("books", "submitted"): signature = "sp1.1700000300.qh9NEl0JebEPchI_OntUsX2_vBlwe2tMECvrR1BfgXE.tq1HH_3su9eUPyzfLfPAG3r4qiJmDZoKJ6VeTsaKoiE"
+        default: Issue.record("Unexpected active search criteria"); return .init(status: 400, body: Data())
+        }
+        if query.contains("+") { #expect(url.absoluteString.contains("%2B")) }
+        let pin = request.value(forHTTPHeaderField: "X-Search-Proof")
+        #expect(pin == (body ? signature : nil))
+        #expect(!url.absoluteString.contains("sp1."))
+        let criteria = ["folder","query","filter"] + (status == nil ? [] : ["status"])
+        #expect(params.map(\.name) == criteria + (body ? ["id","entityKind","domainId","addressId"] : ["limit"]))
+        #expect(params.first?.value == "sent" && params[2].value == "all")
+        if body { #expect(params.suffix(4).compactMap(\.value) == ["demo-sent","message","zone","addr"]) }
+        else { #expect(params.last?.value == "40") }
+        var item: [String: Any] = [
+            "ownerUserId":"owner-1", "id":"demo-sent", "entityKind":"message", "folder":"sent",
+            "addressId":"addr", "domainId":"zone", "status":"active",
+            "revision":String(signature.split(separator: ".")[2]), "expiresAt":1_700_000_300
+        ]
+        if body {
+            item["version"] = 1
+            item["body"] = "<b>原文</b>\n+"
+            item["bodyState"] = "text"
+            switch mode {
+            case "typed-owner": item["ownerUserId"] = "other"
+            case "typed-id": item["id"] = "other"
+            case "typed-draft": item["entityKind"] = "draft"
+            case "typed-folder": item["folder"] = "inbox"
+            case "typed-deleted": item["deletedAt"] = "now"
+            case "typed-old": item["version"] = nil
+            case "typed-domain": item["domainId"] = "other"
+            case "typed-address": item["addressId"] = "other"
+            case "typed-revision": item["revision"] = "changed"
+            case "typed-expiry": item["expiresAt"] = 1_700_000_301
+            case "typed-state": item["bodyState"] = "empty"
+            case "typed-409": return .init(status: 409, body: Data())
+            case "typed-late", "typed-401":
+                await withCheckedContinuation { release = $0 }
+                if mode == "typed-401" { return .init(status: 401, body: Data()) }
+            default: break
+            }
+        } else {
+            if mode == "typed-503" { return .init(status: 503, body: Data()) }
+            if mode == "typed-waitPage" || mode == "typed-changePage" { await withCheckedContinuation { release = $0 } }
+            item["proof"] = signature
+            item["subject"] = "Thanks for holding the book"
+            item["sentAt"] = "2026-01-01T10:00:00Z"
+            item["read"] = true
+            item["starred"] = false
+            item["deliveryStatus"] = "submitted"
+            var page: [String: Any] = ["version":1,"folder":"sent","filter":"all","category":"all","query":query,
+                "identityFilter":NSNull(),"deliveryStatus":status as Any? ?? NSNull(),"limit":40,
+                "nextCursor":NSNull(),"hasMore":false]
+            switch mode {
+            case "typed-pageOwner": item["ownerUserId"] = "foreign"
+            case "typed-pageSender": item["addressId"] = "different"
+            case "typed-pageProof": item["proof"] = String(signature.dropLast())
+            case "typed-pageTime": item["expiresAt"] = 1_700_000_000
+            case "typed-pageQuery": page["query"] = "other"
+            case "typed-pageCursor": page["nextCursor"] = "legacy"
+            case "typed-pageScope": page["identityFilter"] = ["kind":"domain","id":"zone"]
+            case "typed-pageStatus": page["deliveryStatus"] = "queued"
+            case "typed-pageState": item["status"] = "deleted"
+            case "typed-pageRevision": item["revision"] = String(repeating:"a", count:43)
+            default: break
+            }
+            page["messages"] = mode == "typed-duplicate" ? [item,item] : [item]
+            item = ["page":page]
+        }
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok":true,"data":item]))
+    }
+
     private var release: CheckedContinuation<Void, Never>?
     var waiting: Bool { release != nil }
     func resume() { release?.resume(); release = nil }
@@ -40,6 +122,7 @@ private actor SentHeaderFixture {
             return .init(status: response.status, body: response.data)
         }
         paths.append(url.absoluteString)
+        if url.path.hasPrefix("/api/workspace/mailbox/search") { return try await activeSearch(request, url) }
         if url.path.hasSuffix("/export") {
             #expect(url.path == "/api/workspace/messages/demo-sent/attachments/file-1/export")
             #expect(request.value(forHTTPHeaderField: "Range") == nil)
@@ -131,7 +214,7 @@ private actor SentHeaderFixture {
 
 @MainActor private func sentHeaderSession(_ fixture: SentHeaderFixture) async throws -> SelfHostedInbox {
     let origin = try SelfHostedOrigin("https://headers.synthetic.example")
-    let session = try PREPasswordSession(origin: origin.url) { try await fixture.exchange($0) }
+    let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { try await fixture.exchange($0) }
     let model = SelfHostedInbox(origin: origin, session: session)
     await model.signIn(username: "fixture", password: "synthetic-only")
     return model
@@ -216,7 +299,8 @@ private func typedPage(query: String = "", owner: String = "owner-1", id: String
         message["bccAddresses"] = [["email": "blind@example.invalid"]]
         message["deliveryAttempts"] = 1
         message["archivedAt"] = NSNull()
-        message["senderAddressId"] = NSNull()
+        message["senderAddressId"] = fault == "noSender" ? NSNull() as Any : "addr"
+        message["starred"] = false
         message["deliveryError"] = "private"
         message["searchSnippet"] = "private"
     }
@@ -453,12 +537,12 @@ private func timelineFixture(_ mode: String) throws -> Data {
         #expect(await fixture.paths.isEmpty)
         let content = try #require(await model.sentContent(details, pageToken: token))
         #expect(content.text == "<b>原文</b>\n+" && content.attachments == nil)
-        #expect(await fixture.paths.count == 1)
+        #expect(await fixture.paths.count == 2)
         await model.changeFilter(.submitted, in: .sent)
         let changed = try #require(model.reader?.fixtureTriagePageToken)
         #expect(await model.sentContent(details, pageToken: changed) == nil)
         #expect(await model.sentHeaders(rowID: "demo-sent", pageToken: token) == nil)
-        #expect(await fixture.paths.count == 1)
+        #expect(await fixture.paths.count == 2)
     }
 }
 
@@ -479,7 +563,7 @@ private func timelineFixture(_ mode: String) throws -> Data {
 }
 
 @Test @MainActor func searchedSentChecksResponseIdentityRefreshAndExpiry() async throws {
-    for fault in ["owner", "id", "draft", "folder", "deleted", "old", "late", "401"] {
+    for fault in ["owner", "id", "draft", "folder", "deleted", "old", "late", "401", "domain", "address", "revision", "expiry", "409", "state"] {
         let fixture = SentHeaderFixture("typed-" + fault)
         let model = try await sentHeaderSession(fixture)
         await model.show(.sent)
@@ -501,7 +585,64 @@ private func timelineFixture(_ mode: String) throws -> Data {
         }
         #expect(await task.value == nil)
         #expect((model.reader == nil) == (fault == "401"))
-        #expect(await fixture.paths.count == 1)
+        #expect(await fixture.paths.count == 2)
+    }
+}
+
+@Test @MainActor func activeSentProofIsSessionBoundAndExpiresWithinFiveMinutes() async throws {
+    let fixture = SentHeaderFixture("typed-files")
+    let origin = try SelfHostedOrigin("https://headers.synthetic.example")
+    let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { try await fixture.exchange($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "fixture", password: "synthetic-only")
+    await model.show(.sent)
+    await model.changeFilter(.submitted, in: .sent)
+    await model.search("books", in: .sent)
+    let page = try #require(model.reader?.page)
+    let target = try #require(page.messages.first?.sentDetailTarget)
+    let scope = try #require(ActiveSentScope(page, target: target))
+    let selection = try await session.selectActiveSent(scope)
+    #expect(selection.valid(at: 1_700_000_299))
+    #expect(!selection.valid(at: 1_700_000_300))
+    #expect(!selection.valid(at: 1_699_999_999))
+    let separate = SentHeaderFixture("typed-files")
+    let other = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { try await separate.exchange($0) }
+    try await other.signIn(username: "fixture", password: "synthetic-only")
+    let foreign = try? await other.readActiveSent(selection)
+    #expect(foreign == nil)
+    #expect(await separate.paths.isEmpty)
+    let fallback = try? await session.typedSentContent(target)
+    #expect(fallback == nil)
+    #expect(await fixture.paths.count == 1)
+    let text = try await session.readActiveSent(selection)
+    #expect(text.text == "<b>原文</b>\n+" && text.attachments == nil)
+    #expect(await fixture.paths.count == 2)
+}
+
+@Test @MainActor func activeSentSelectionStopsBeforeAnyUnboundBody() async throws {
+    for fault in ["503","pageOwner","pageSender","pageProof","pageTime","pageQuery","pageCursor","pageScope",
+                  "pageStatus","pageState","pageRevision","duplicate","noSender","waitPage","changePage"] {
+        let fixture = SentHeaderFixture("typed-" + fault)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.search("books", in: .sent)
+        let token = try #require(model.reader?.fixtureTriagePageToken)
+        let detail = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        let task = Task { await model.sentPlainText(detail, pageToken: token) }
+        if fault == "waitPage" || fault == "changePage" {
+            for _ in 0..<2000 {
+                if await fixture.waiting { break }
+                await Task.yield()
+            }
+            try #require(await fixture.waiting)
+            if fault == "changePage" { await model.changeFilter(.submitted, in: .sent) }
+            else { task.cancel() }
+            await fixture.resume()
+        }
+        #expect(await task.value == nil)
+        #expect(await model.sentPlainText(detail, pageToken: token) == nil)
+        #expect(await fixture.paths.count == (fault == "noSender" ? 0 : 1))
+        #expect(model.reader != nil && detail.to == ["desk@juniper.example"])
     }
 }
 

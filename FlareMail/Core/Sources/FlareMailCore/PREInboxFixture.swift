@@ -524,7 +524,7 @@ extension SelfHostedInbox {
         guard origin.url.absoluteString == "https://draft-expiry.synthetic.example"
         else { throw SelfHostedOrigin.Failure.invalidServiceURL }
         let fixture = FixtureService(origin: origin, paginated: true)
-        let session = try PREPasswordSession(origin: origin.url) { request in
+        let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
             if ProcessInfo.processInfo.arguments.contains("--fixture-versioned-draft"),
@@ -544,6 +544,19 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 if ProcessInfo.processInfo.arguments.contains("--fixture-typed-sent") {
+                    // Replay an expired, synthetic Web #71 exchange at its original fixture clock.
+                    if url.path == "/api/workspace/mailbox/search", url.query == "folder=sent&query=book&filter=all&limit=40",
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == nil {
+                        if ProcessInfo.processInfo.arguments.contains("--fixture-search-unavailable") {
+                            return .init(status: 503, body: Data())
+                        }
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"version":1,"folder":"sent","query":"book","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"limit":40,"messages":[{"id":"demo-sent","entityKind":"message","folder":"sent","ownerUserId":"fixture","domainId":"zone","addressId":"addr","status":"active","subject":"Search book result","sentAt":"2026-01-01T10:00:00Z","read":true,"starred":false,"deliveryStatus":"submitted","revision":"cy8oMjgP0YGJbSRQIpyfJlEpppBz3M0mNhXVcW8fVJE","expiresAt":1700000300,"proof":"sp1.1700000300.cy8oMjgP0YGJbSRQIpyfJlEpppBz3M0mNhXVcW8fVJE.I0U7fnZu4VDe67nCIBLYhCuRDjGMN4CJSbkHIvs87GI"}],"nextCursor":null,"hasMore":false}}}"#.utf8))
+                    }
+                    if url.path == "/api/workspace/mailbox/search/body",
+                       url.query == "folder=sent&query=book&filter=all&id=demo-sent&entityKind=message&domainId=zone&addressId=addr",
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == "sp1.1700000300.cy8oMjgP0YGJbSRQIpyfJlEpppBz3M0mNhXVcW8fVJE.I0U7fnZu4VDe67nCIBLYhCuRDjGMN4CJSbkHIvs87GI" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"version":1,"id":"demo-sent","entityKind":"message","domainId":"zone","addressId":"addr","folder":"sent","ownerUserId":"fixture","status":"active","revision":"cy8oMjgP0YGJbSRQIpyfJlEpppBz3M0mNhXVcW8fVJE","expiresAt":1700000300,"body":"Typed <b>literal</b> + 旅行","bodyState":"text"}}"#.utf8))
+                    }
                     if url.path == "/api/workspace/mailbox", url.query == "folder=sent&q=book" {
                         return .init(status: 200, body: Data("""
                         {"ok":true,"data":{"page":{"folder":"sent","section":"sent","category":"all",
@@ -553,7 +566,7 @@ extension SelfHostedInbox {
                         "fromName":"Demo","fromEmail":"reader@demo.example","toEmail":"desk@juniper.example",
                         "read":true,"subject":"Search book result","sentAt":"2026-01-01T10:00:00Z",
                         "body":"","preview":"Only the preview","deliveryStatus":"submitted","deliveryAttempts":1,
-                        "archivedAt":null,"senderAddressId":null,"toAddresses":[{"email":"desk@juniper.example"}],
+                        "archivedAt":null,"senderAddressId":"addr","starred":false,"toAddresses":[{"email":"desk@juniper.example"}],
                         "ccAddresses":[],"bccAddresses":[{"email":"blind@example.invalid"}]}]}}}
                         """.utf8))
                     }

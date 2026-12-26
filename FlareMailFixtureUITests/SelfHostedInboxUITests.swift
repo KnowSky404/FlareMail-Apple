@@ -83,9 +83,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false) -> XCUIApplication {
+    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if typedSent { app.launchArguments += ["--fixture-typed-sent"] }
+        if unavailableSearch { app.launchArguments += ["--fixture-search-unavailable"] }
         if versionedDraft { app.launchArguments += ["--fixture-versioned-draft"] }
         if messageLabels { app.launchArguments += ["--fixture-message-labels", "--fixture-read-audit"] }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -269,6 +270,38 @@ final class SelfHostedInboxUITests: XCTestCase {
             app.buttons["Done"].tap()
             XCTAssertTrue(text.waitForNonExistence(timeout: 5))
         }
+        XCTAssertEqual(search.value as? String, "book")
+    }
+
+    @MainActor func testSentSearchWithoutProofRetainsOnlyTheSummary() {
+        let app = launchReadOnlyFixture(typedSent: true, unavailableSearch: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        XCTAssertTrue(app.buttons["Thanks for holding the book"].waitForExistence(timeout: 8))
+        let search = app.textFields["Search this mailbox"]
+        search.tap()
+        search.typeText("book")
+        app.buttons["Search"].tap()
+        let result = app.buttons["Search book result"]
+        let show = app.buttons["sent-show-text"]
+        for visit in 0..<2 {
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            result.tap()
+            if visit == 0 {
+                XCTAssertTrue(show.waitForExistence(timeout: 8))
+                XCTAssertEqual(show.label, "Verify and read text")
+                show.tap()
+            }
+            XCTAssertTrue(app.staticTexts["sent-search-summary-only"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Recipients and status are from this search."].exists)
+            XCTAssertFalse(show.exists || app.staticTexts["sent-plain-text"].exists)
+            XCTAssertFalse(app.buttons["Review attachments"].exists || app.buttons["show-sent-timeline"].exists)
+            XCTAssertFalse(app.staticTexts["blind@example.invalid"].exists)
+            app.buttons["Done"].tap()
+        }
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
         XCTAssertEqual(search.value as? String, "book")
     }
 
