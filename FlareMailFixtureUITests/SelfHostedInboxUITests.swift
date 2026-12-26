@@ -655,6 +655,47 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Load more messages"].exists)
     }
 
+    @MainActor func testDraftRecipientsConcealBlindCopiesOnEachVisit() throws {
+        let app = launchReadOnlyFixture()
+        selectWorkspaceTab(app, "Drafts")
+        let browse = app.buttons["View server drafts"]
+        _ = try XCTUnwrap(revealFormElement(app, browse) ? browse : nil)
+        browse.tap()
+        let row = app.buttons["server-draft-row"]
+        let blind = "private-copy@example.invalid"
+        let leak = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR identifier CONTAINS %@", blind, blind, blind)
+        let exposed = app.descendants(matching: .any).matching(leak)
+        for index in 0..<2 {
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            XCTAssertFalse(exposed.firstMatch.exists)
+            row.tap()
+            let body = app.staticTexts["<b>Reserve the book</b>"]
+            XCTAssertTrue(body.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["desk@example.invalid"].exists)
+            XCTAssertTrue(app.staticTexts["next@example.invalid"].exists)
+            XCTAssertTrue(app.staticTexts["team@example.invalid"].exists)
+            let show = app.buttons["Show Bcc"]
+            XCTAssertTrue(show.isHittable)
+            XCTAssertFalse(exposed.firstMatch.exists)
+            XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists || app.webViews.firstMatch.exists)
+            show.tap()
+            XCTAssertTrue(app.staticTexts[blind].waitForExistence(timeout: 5))
+            if index == 0 {
+                app.buttons["Hide Bcc"].tap()
+                XCTAssertTrue(show.waitForExistence(timeout: 5))
+                XCTAssertFalse(exposed.firstMatch.exists)
+                show.tap()
+                XCTAssertTrue(app.staticTexts[blind].waitForExistence(timeout: 5))
+            }
+            app.buttons["Back to drafts"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            XCTAssertFalse(exposed.firstMatch.exists)
+        }
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["New plain-text draft"].exists)
+    }
+
     @MainActor func testDraftSearchBySubjectAndStarKeepsReadOnlyScope() {
         let app = launchReadOnlyFixture()
         selectWorkspaceTab(app, "Drafts")

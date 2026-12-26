@@ -101,5 +101,9 @@ Only the separate internal outbound profile supports explicit new-message
 To, Cc and Bcc. Keep these groups separate in editing and final review.
 Show every normalized address on its own line without truncation. Reject
 duplicate and invalid entries before review. Preserve the draft on Back.
-The final Send action remains separate. No Bcc in the recovery copy, reader,
-search, automatic reply or local ledger. Keep the verified reply target fixed.
+The final Send action remains separate. No Bcc in the recovery copy, inbound
+reader, search, automatic reply or local ledger. Keep the verified reply target fixed.
+The active draft browser groups saved To and Cc addresses above the body.
+Conceal Bcc on each opening and on inactivity. Only an explicit reveal in the
+current detail adds blind copies to the visual and accessibility trees.
+Keep unavailable metadata distinct from an empty group.

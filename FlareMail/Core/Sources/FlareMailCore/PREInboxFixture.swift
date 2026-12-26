@@ -641,7 +641,11 @@ extension SelfHostedInbox {
                 }
                 if url.path == "/api/workspace/drafts/draft-sample", url.query == "active=1" {
                     return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"message":\(draft.dropLast()),"starred":true,"body":"<b>Reserve the book</b>"},
+                    {"ok":true,"data":{"message":\(draft.dropLast()),"starred":true,"body":"<b>Reserve the book</b>",
+                    "toEmail":"desk@example.invalid","toAddresses":[{"name":"Hidden synthetic content","email":"desk@example.invalid"},
+                    {"name":"","email":"next@example.invalid"}],"cc":"Team <team@example.invalid>",
+                    "ccAddresses":[{"name":"Team","email":"team@example.invalid"}],"bcc":"private-copy@example.invalid",
+                    "bccAddresses":[{"name":"","email":"private-copy@example.invalid"}]},
                     "html":"hidden HTML","bodyRevision":null,"attachmentRevision":0,"attachments":[]}}
                     """.utf8))
                 }

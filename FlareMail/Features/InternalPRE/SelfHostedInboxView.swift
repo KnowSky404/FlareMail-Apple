@@ -2635,6 +2635,52 @@ private struct OfflineDraftPracticeView: View {
 #endif
 
 #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+private struct DraftRecipientReview: View {
+    let recipients: DraftRecipients
+    @Environment(\.scenePhase) private var phase
+    @State private var showingBlind = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+            group("To", recipients.to)
+            group("Cc", recipients.cc)
+            if recipients.bcc.isEmpty {
+                group("Bcc", [])
+            } else {
+                Button {
+                    guard phase == .active else { return }
+                    showingBlind.toggle()
+                } label: {
+                    if showingBlind && phase == .active { Text("Hide Bcc") } else { Text("Show Bcc") }
+                }
+                .buttonStyle(.borderless)
+                if showingBlind && phase == .active {
+                    group("Bcc", recipients.bcc)
+                        .transition(.identity)
+                }
+            }
+        }
+        .privacySensitive()
+        .onChange(of: phase) { _, newPhase in
+            if newPhase != .active { showingBlind = false }
+        }
+        .onDisappear { showingBlind = false }
+    }
+
+    private func group(_ title: LocalizedStringKey, _ values: [String]) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+            Text(title).font(.caption).foregroundStyle(FlareMailDesign.secondaryText)
+            if values.isEmpty {
+                Text("None")
+            } else {
+                ForEach(values, id: \.self) { address in
+                    Text(verbatim: address).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
 private struct ServerDraftBrowser: View {
     let model: SelfHostedInbox
     @Environment(\.dismiss) private var dismiss
@@ -2699,6 +2745,12 @@ private struct ServerDraftBrowser: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(verbatim: row.subject).font(.title2.bold())
+                            if let recipients = model.serverDraftRecipients {
+                                DraftRecipientReview(recipients: recipients).id(recipients.id)
+                            } else {
+                                Text("Draft recipients unavailable.").foregroundStyle(FlareMailDesign.secondaryText)
+                            }
+                            Divider()
                             if text.isEmpty {
                                 Text("No plain text available.").foregroundStyle(.secondary)
                             } else {

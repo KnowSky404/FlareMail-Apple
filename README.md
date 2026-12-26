@@ -43,6 +43,8 @@ In the internal feature profile, regular mailbox rows show the first user label 
 
 In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session. Rename and deletion remain unavailable.
 
+In View server drafts, opening an active draft shows its saved To and Cc addresses when the structured groups agree. Show Bcc reveals blind copies for this opening only. Missing or conflicting recipient data leaves the plain text readable. This view cannot edit or send the draft.
+
 In the internal feature profile, the Owner can open Settings → AI overview to inspect saved AI and automatic classification switches, provider counts, routing strategy and the largest configured input limit. Refresh reads the workspace configuration without sending messages to an AI provider, testing connectivity or changing settings.
 
 In the internal feature profile, open Settings → MCP access and activity as the Owner. Review configured read scopes, counts for up to 100 returned grants and activity outcomes for up to 20 calls per page. Older activity replaces the page. Refresh returns to the latest page. The view hides client names, tools and request IDs. It cannot connect a client or change access.
