@@ -85,8 +85,9 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
-                                                 unavailableFile: Bool = false) -> XCUIApplication {
+                                                 unavailableFile: Bool = false, layoutAudit: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if layoutAudit { app.launchArguments.append("--fixture-layout-audit") }
         if inboundFile { app.launchArguments += ["--fixture-inbound-file"] }
         if tamper { app.launchArguments += ["--fixture-file-tamper"] }
         if unavailableFile { app.launchArguments += ["--fixture-file-unavailable"] }
@@ -1776,6 +1777,134 @@ final class SelfHostedInboxUITests: XCTestCase {
             app.buttons["Done"].tap()
             XCTAssertTrue(drawer.waitForExistence(timeout: 8))
         }
+    }
+
+    @MainActor private func openMailLayout(_ app: XCUIApplication, alreadyInSettings: Bool = false) throws {
+        if !alreadyInSettings { selectWorkspaceTab(app, "Settings") }
+        let compact = app.switches["Compact message list"]
+        if !compact.waitForExistence(timeout: 1) {
+            let link = app.buttons["mail-layout"]
+            _ = try XCTUnwrap(revealFormElement(app, link) ? link : nil)
+            link.tap()
+        }
+        _ = try XCTUnwrap(compact.waitForExistence(timeout: 5) ? compact : nil)
+    }
+
+    @MainActor private func changeLayoutSwitch(_ app: XCUIApplication, _ label: String, to on: Bool) throws {
+        let control = app.switches[label]
+        _ = try XCTUnwrap(revealFormElement(app, control) ? control : nil)
+        XCTAssertEqual(control.value as? String, on ? "0" : "1")
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(control.value as? String, on ? "1" : "0")
+    }
+
+    @MainActor func testCompactMailListHidesOnlyPreviewWithoutRefetch() throws {
+        let app = launchReadOnlyFixture(messageLabels: true, layoutAudit: true)
+        let first = app.buttons["Your library hold is ready"]
+        let audit = app.staticTexts["fixture-layout-audit"]
+        _ = try XCTUnwrap(first.waitForExistence(timeout: 10) ? first : nil)
+        let original = try XCTUnwrap(first.value as? String)
+        let preview = "The book is at the front desk through Sunday."
+        XCTAssertTrue(original.hasSuffix(preview))
+        XCTAssertTrue(original.contains("Labels, Reading, Travel") && original.contains("Starred"))
+        let height = first.frame.height
+        XCTAssertEqual(audit.label, "1/0/0")
+        try openMailLayout(app)
+        XCTAssertEqual(app.switches["Side-by-side reading"].exists, UIDevice.current.userInterfaceIdiom == .pad)
+        try changeLayoutSwitch(app, "Compact message list", to: true)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, String(original.dropLast(preview.count + 2)))
+        XCTAssertLessThan(first.frame.height, height)
+        XCTAssertGreaterThanOrEqual(first.frame.height, 44)
+        XCTAssertEqual(audit.label, "1/0/0")
+        try openMailLayout(app)
+        try changeLayoutSwitch(app, "Compact message list", to: false)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, original)
+        XCTAssertEqual(audit.label, "1/0/0")
+    }
+
+    @MainActor func testIPadMailLayoutKeepsOneReaderAndNoExtraRequest() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
+        let app = launchReadOnlyFixture(messageLabels: true, layoutAudit: true)
+        let first = app.buttons["Your library hold is ready"]
+        let body = app.staticTexts["mail-reader-body"]
+        let audit = app.staticTexts["fixture-layout-audit"]
+        _ = try XCTUnwrap(first.waitForExistence(timeout: 10) ? first : nil)
+        let width = first.frame.width
+        first.tap()
+        _ = try XCTUnwrap(body.waitForExistence(timeout: 8) ? body : nil)
+        let opened = body.label
+        XCTAssertFalse(opened.isEmpty)
+        XCTAssertEqual(audit.label, "1/1/0")
+        try openMailLayout(app)
+        let picker = app.buttons["mail-list-width"]
+        _ = try XCTUnwrap(revealFormElement(app, picker) ? picker : nil)
+        picker.tap()
+        app.buttons["Wide"].tap()
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(first.frame.width, width)
+        XCTAssertEqual(body.label, opened)
+        XCTAssertEqual(audit.label, "1/1/0")
+        try openMailLayout(app)
+        try changeLayoutSwitch(app, "Side-by-side reading", to: false)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(body.label, opened)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "mail-reader-body").count, 1)
+        XCTAssertEqual(audit.label, "1/1/0")
+        try openMailLayout(app)
+        try changeLayoutSwitch(app, "Side-by-side reading", to: true)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue((first.value as? String ?? "").contains("Selected"))
+        XCTAssertGreaterThan(first.frame.width, width)
+        XCTAssertEqual(body.label, opened)
+        XCTAssertEqual(audit.label, "1/1/0")
+    }
+
+    @MainActor func testIPadLayoutSettingsSuspendDwellUntilMailReturns() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
+        let app = try launchEditableFixture(audit: true)
+        selectWorkspaceTab(app, "Mail")
+        app.buttons["Load more messages"].tap()
+        let second = app.buttons["Second test message"]
+        _ = try XCTUnwrap(second.waitForExistence(timeout: 8) ? second : nil)
+        XCTAssertTrue((second.value as? String ?? "").contains("Unread"))
+        // Two sequential waitForExistence calls each poll after one second.
+        // Resolve the tab first so the reader is still inside its dwell window.
+        let settings = workspaceTab(app, "Settings")
+        _ = try XCTUnwrap(settings.waitForExistence(timeout: 8) && settings.isHittable ? settings : nil)
+        let body = app.staticTexts["mail-reader-body"]
+        second.tap()
+        _ = try XCTUnwrap(body.exists ? body : nil)
+        settings.tap()
+        try openMailLayout(app, alreadyInSettings: true)
+        try changeLayoutSwitch(app, "Side-by-side reading", to: false)
+        func waitPastDwell() {
+            let idle = expectation(description: "Wait beyond visible read delay")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { idle.fulfill() }
+            wait(for: [idle], timeout: 8)
+        }
+        waitPastDwell()
+        let mail = workspaceTab(app, "Mail")
+        _ = try XCTUnwrap(mail.waitForExistence(timeout: 5) && mail.isHittable ? mail : nil)
+        // Sample zero while still in Settings. Tab animation and XCUI polling
+        // can take longer than the full dwell. Verify the recorded first write
+        // against the return gesture instead of sampling after animation.
+        XCTAssertEqual(app.staticTexts["fixture-layout-read-audit"].label, "0")
+        let returning = ProcessInfo.processInfo.systemUptime
+        mail.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        waitPastDwell()
+        let recorded = app.staticTexts["fixture-read-audit"].label.split(separator: "|")
+        XCTAssertEqual(recorded.first, "1")
+        let timestamp = try XCTUnwrap(recorded.last.flatMap { Double($0) })
+        XCTAssertGreaterThanOrEqual(timestamp - returning, 2)
     }
 
     @MainActor func testReadOnlyMessageLabelsOpenScopedMailAndReturnToReader() throws {

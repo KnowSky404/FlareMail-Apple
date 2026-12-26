@@ -9,6 +9,7 @@ struct NativeMailRow: View {
     let row: ReadOnlyClient.Summary
     let isSelected: Bool
     var isLoading = false
+    var compact = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -23,7 +24,7 @@ struct NativeMailRow: View {
         let value = NativeMailDisplay.plain(row.subject, limit: 300)
         return value.isEmpty ? String(localized: "No subject") : value
     }
-    private var snippet: String { NativeMailDisplay.plain(row.preview, limit: 360) }
+    private var snippet: String { compact ? "" : NativeMailDisplay.plain(row.preview, limit: 360) }
     private var counterpart: String {
         if !received {
             return recipient.isEmpty ? String(localized: "Recipient unavailable") : recipient
@@ -97,7 +98,8 @@ struct NativeMailRow: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget, alignment: .leading)
-        .padding(.vertical, FlareMailDesign.Spacing.sm)
+        .padding(.vertical, compact && !dynamicTypeSize.isAccessibilitySize
+                 ? FlareMailDesign.Spacing.xs : FlareMailDesign.Spacing.sm)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: subject))

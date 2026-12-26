@@ -79,6 +79,8 @@ In the internal feature profile, select a message in Sent to view its recipients
 
 In the internal Inbox and Archive reader, expand Technical details for the message date, original size, Reply-To, message and parent IDs, and reported SPF, DKIM and DMARC results when available. Headers can be forged. FlareMail does not verify these claims or use the displayed fields to address replies. Expansion makes no request.
 
+In the internal build, open Settings → Mail layout to hide message previews from the main Mail list and its accessibility summaries. On iPad you can also change the list width or open messages full width. Narrow windows and accessibility text sizes use a single pane. These choices reset when you sign out.
+
 The internal feature reader starts with plain text. In Inbox and Archive, choose Show formatted text when available to request the server’s safe HTML and display basic native formatting. Images, links, styles and scripts are disabled. Unsupported or oversized messages keep the original text. Opening a message shows attachment metadata only.
 
 In the internal feature build, open an unsearched Inbox message and choose Check text attachment for an eligible .txt file (up to 256 KiB). A compatible v3 server must confirm the current message, recipient and file. Review the reported size and SHA-256, then choose Download and read text. Only verified UTF-8 is shown in memory. Hide the text or leave the reader to clear it. Older servers retain the summary. This requires a separate server rollout.

@@ -1365,3 +1365,24 @@ or bind the observed envelope. Keep that route disabled. No deployment assumed.
   cancellation, route change, background or expiry. The server rechecks
   at request time. There is no live revocation feed after display. No file
   store, export, automatic attachment fetch, mark-read change or mutation.
+
+### P1-ML v1 · Session Mail layout · C2 / R2
+
+One Apple author, sequential local checks and independent exact review.
+Web 37c307dea5de43be10a6af35ce8eda80a6f8c018, src/lib/client/layout-preferences.ts
+and src/routes/+page.svelte expose density, reading layout and list width.
+Use native space and accessibility constraints. No server capability or storage.
+
+- ML1. In internal Settings allow compact Mail rows. Hide preview text in
+  the main list and its accessibility value. Preserve full accessible subject,
+  sender or recipient, labels, dates and flags. Restore the original summary
+  on demand. Keep touch targets and accessible text sizing.
+- ML2. On iPad allow full-width navigation or automatic side-by-side
+  reading, with a choice of list widths. Preserve the selected message,
+  filter and loaded rows. Keep the default split threshold, fall back to a
+  single pane at accessibility sizes or in narrow windows, and never split
+  an iPhone. No automatic selection or new detail request.
+- ML3. Keep preferences only in the signed-in workspace. Reset on retirement.
+  Settings cannot mark a hidden message read. Returning to Mail preserves the
+  existing explicit permission and visible dwell rules. No mailbox request,
+  credential, cache, logging or file changes for a layout choice.
