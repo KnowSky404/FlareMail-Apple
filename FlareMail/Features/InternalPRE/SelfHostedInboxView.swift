@@ -1228,7 +1228,11 @@ struct SelfHostedInboxView: View {
             }
             #endif
             if !model.canOpenCurrentFolder {
+                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                Text("Plain text is available in eligible Sent details.")
+                #else
                 Text("Sent message bodies are not available for this connection.")
+                #endif
             }
             if reader.canLoadMore, let page = reader.page, let cursor = page.nextCursor {
                 let query = model.activeSearch
@@ -2922,6 +2926,51 @@ private struct ServerDraftBrowser: View {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct SentTextSection: View {
+    let model: SelfHostedInbox
+    let details: SentMetadata
+    let pageToken: UUID
+    @State private var request: UUID?
+    @State private var text: String?
+    @State private var failed = false
+
+    var body: some View {
+        Section("Message body") {
+            VStack(alignment: .leading) {
+                if let text {
+                    if text.isEmpty {
+                        Text("This message has no plain text.")
+                    } else {
+                        Text(verbatim: text)
+                            .accessibilityIdentifier("sent-plain-text")
+                    }
+                } else if failed {
+                    Text("Could not verify this message. Refresh Sent and try again.")
+                } else if request != nil {
+                    ProgressView()
+                } else {
+                    Button("Show plain text") { request = UUID() }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("sent-show-text")
+                }
+            }
+            .task(id: request) {
+                guard let stamp = request else { return }
+                let result = await model.sentPlainText(details, pageToken: pageToken)
+                guard !Task.isCancelled, request == stamp else { return }
+                text = result
+                failed = result == nil
+            }
+            .onDisappear {
+                request = nil
+                text = nil
+                failed = false
+            }
+        }
+        .listRowBackground(FlareMailDesign.surface)
+    }
+}
+
 private struct SentMetadataSheet: View {
     let model: SelfHostedInbox
     let pageToken: UUID
@@ -2949,6 +2998,9 @@ private struct SentMetadataSheet: View {
                         Text("Submission alone does not confirm delivery.")
                     }
                     .listRowBackground(FlareMailDesign.surface)
+                    if value.canReadPlainText && scenePhase == .active {
+                        SentTextSection(model: model, details: value, pageToken: pageToken)
+                    }
                     addresses("From", [value.from])
                     addresses("To", value.to)
                     if !value.cc.isEmpty { addresses("Cc", value.cc) }

@@ -83,8 +83,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false) -> XCUIApplication {
+    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if typedSent { app.launchArguments += ["--fixture-typed-sent"] }
         if messageLabels { app.launchArguments += ["--fixture-message-labels", "--fixture-read-audit"] }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -202,6 +203,37 @@ final class SelfHostedInboxUITests: XCTestCase {
         chooseMailOption(app, prefix: "Message filter,", option: "All messages")
         XCTAssertTrue(submitted.waitForExistence(timeout: 8))
         XCTAssertTrue(issue.exists)
+    }
+
+    @MainActor func testTypedSentTextRequiresExplicitReadOnEveryVisit() {
+        let app = launchReadOnlyFixture(typedSent: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let row = app.buttons["Thanks for holding the book"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let show = app.buttons["sent-show-text"]
+        row.tap()
+        XCTAssertTrue(app.buttons["Show Bcc"].waitForExistence(timeout: 8))
+        XCTAssertFalse(show.exists)
+        app.buttons["Done"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Submitted")
+        XCTAssertTrue(app.buttons["Delivery needs attention"].waitForNonExistence(timeout: 8))
+        let text = app.staticTexts["sent-plain-text"]
+        for _ in 0..<2 {
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+            XCTAssertTrue(show.waitForExistence(timeout: 8))
+            XCTAssertFalse(text.exists)
+            show.tap()
+            XCTAssertTrue(text.waitForExistence(timeout: 8))
+            XCTAssertEqual(text.label, "Typed <b>literal</b> + 旅行")
+            XCTAssertFalse(app.staticTexts["blind@example.invalid"].exists)
+            XCTAssertFalse(app.webViews.firstMatch.exists)
+            app.buttons["Done"].tap()
+            XCTAssertTrue(text.waitForNonExistence(timeout: 5))
+        }
     }
 
     @MainActor func testSentMetadataHidesBlindCopiesOnEachOpen() {

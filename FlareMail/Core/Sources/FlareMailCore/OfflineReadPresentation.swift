@@ -86,6 +86,13 @@ public final class OfflineReadPresentation {
             let next = try await client.mailbox(page.folder, cursor: cursor, query: query, filter: filter)
             if let beforeApply { await beforeApply() }
             guard accept(token) else { return }
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            guard page.acceptsContinuation(next) else {
+                stoppedCursor = cursor
+                state = .failed(.invalidResponse)
+                return
+            }
+            #endif
             if next.hasMore {
                 guard let successor = next.nextCursor, !successor.isEmpty,
                       successor != cursor, !consumedCursors.contains(successor)

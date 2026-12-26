@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Plain text is available in eligible Sent details." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "符合条件的已发邮件可在详情中查看纯文本正文。" } } } },
+    "Could not verify this message. Refresh Sent and try again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法核实这封邮件，请刷新已发送列表后重试。" } } } },
+    "This message has no plain text." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这封邮件没有纯文本正文。" } } } },
     "Loaded: %lld · Unread: %lld" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已加载 %lld 封 · 未读 %lld 封" } } } },
     "Group loaded conversations" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "将已加载的邮件按会话分组" } } } },
     "Show individual messages" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "逐封显示邮件" } } } },
