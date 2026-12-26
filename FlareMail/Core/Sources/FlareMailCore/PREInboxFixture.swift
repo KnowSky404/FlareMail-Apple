@@ -75,6 +75,7 @@ private actor FixtureService {
     private var delayedReaderVisits = 0
     #endif
     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+    private var statisticsReads = 0
     private var archiveLabels: [[String: String]] = []
 
     func editArchiveLabel(_ request: URLRequest) throws -> PREPasswordSession.Reply {
@@ -157,8 +158,13 @@ private actor FixtureService {
     func get(_ url: URL) async throws -> ReadOnlyClient.Response {
         guard active, acceptsOrigin(url) else { return .init(status: 401, data: Data()) }
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
-        if url.path == "/api/workspace/mailbox/metrics" {
-            return BundledReadDemo.navigationMetrics(inbox: 2, unread: secondRead ? 0 : 1)
+        if url.path == "/api/workspace/mailbox/metrics", url.query == nil {
+            statisticsReads += 1
+            return .init(status: 200, data: Data("""
+            {"ok":true,"data":{"metrics":{"inboxCount":2,"unreadCount":\(secondRead ? 0 : 1),"draftsCount":0,
+            "sentCount":20,"queuedCount":5,"staleDeliveryCount":2,"delayedCount":3,"failedCount":\(statisticsReads == 1 ? 4 : 2),
+            "bouncedCount":1,"complainedCount":0},"metricsScope":{"identityFilter":null}}}
+            """.utf8))
         }
         if url.path == "/api/workspace/mailbox", url.query == "folder=archive" {
             let page: [String: Any] = ["folder": "archive", "messages": [archiveRow], "hasMore": false]

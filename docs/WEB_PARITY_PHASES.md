@@ -12,14 +12,14 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 |---|---|---|
 | P0 session | Reviewed HTTPS origin, local password, ephemeral Owner session, expiry and logout | Access browser handoff, capability negotiation and revocation across devices. Preserve session checks and CSRF origin on writes. Never copy cookies or use MCP credentials |
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
-| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body, delivery counts. Reset cursors on scope changes |
+| P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
-| P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
+| P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings | profile, mail-identities addresses/domains/check/refresh/sync/delete-preview, routing/catch-all, labels CRUD, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
@@ -615,3 +615,26 @@ belongs to the server and gives no assurance about the sender.
   from the selected rows. No new write capability or category assignment.
 - IC4. Exercise combinations, invalid requests, missing echoes, 401, stale
   detail and pagination, and synthetic on-screen category selection and reset.
+
+## P5-D · Delivery statistics in Settings · C2 / R1
+
+Single writer with serial local verification and separate source review.
+Web c655e89 ProfilePane.svelte:287–299, routes/api/workspace/mailbox/metrics
+and server/db/mailbox.ts:306–397. The existing unfiltered metrics GET
+reports counts for active Sent messages across all identities. Status
+groups differ from the exact Sent picker and pending delivery issues.
+
+- D1. Reuse the authenticated navigation snapshot. Opening statistics must
+  make no request. Explicit refresh uses the same query-free GET, without
+  changing search, folder, identity, editor permission or message selection.
+- D2. Show queued with submitting, delayed, failed with suppressed, bounced,
+  complaints, and the server's stale submitting subset. The last is already
+  included in the queue group. Never calculate a success count or rate.
+  Label receipt time as local. Avoid any retry or send control.
+- D3. Require explicit Owner scope and nonnegative safe integers for the
+  six numbers and sentCount. The five disjoint groups fit within sentCount
+  and stale fits within queued. Missing, corrupt or legacy delivery data
+  leaves valid navigation counts intact and the statistics unavailable.
+- D4. Retire the snapshot on invalidation, 401 or logout. Drop late results
+  and coalesce double refresh. Exercise synthetic Web SQL, decoder and
+  session tests plus a Settings round trip and an existing mailbox flow.

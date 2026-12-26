@@ -457,6 +457,32 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testDeliveryStatisticsReuseSnapshotAndRefresh() {
+        let app = launchReadOnlyFixture()
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        selectWorkspaceTab(app, "Settings")
+        let link = app.buttons["delivery-statistics"]
+        guard revealFormElement(app, link) else { return }
+        link.tap()
+        let failed = app.staticTexts["Failed or suppressed, 4"]
+        XCTAssertTrue(failed.waitForExistence(timeout: 8))
+        for label in ["Queued or submitting, 5", "Submitting without updates for 15+ min, 2",
+                      "Delayed, 3", "Bounced, 1", "Complaint reported, 0"] {
+            XCTAssertTrue(app.staticTexts[label].exists, label)
+        }
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        let refresh = app.buttons["Refresh statistics"]
+        guard revealFormElement(app, refresh) else { return }
+        refresh.tap()
+        XCTAssertTrue(app.staticTexts["Failed or suppressed, 2"].waitForExistence(timeout: 8))
+        XCTAssertFalse(failed.exists)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        app.buttons["open-mailbox-drawer"].tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
     @MainActor func testDeliveryIssueViewsAreExplicitAndReadOnly() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
