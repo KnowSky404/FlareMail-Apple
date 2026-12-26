@@ -1289,11 +1289,19 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["New plain-text draft"].exists)
     }
 
-    @MainActor func testDraftSearchBySubjectAndStarKeepsReadOnlyScope() {
-        let app = launchReadOnlyFixture()
+    @MainActor func testDraftSearchBySubjectAndStarKeepsReadOnlyScope() throws {
+        try checkDraftSearch(missing: false)
+    }
+
+    @MainActor func testDraftSearchWithoutProofKeepsSummary() throws {
+        try checkDraftSearch(missing: true)
+    }
+
+    @MainActor private func checkDraftSearch(missing: Bool) throws {
+        let app = launchReadOnlyFixture(unavailableSearch: missing)
         selectWorkspaceTab(app, "Drafts")
         let browse = app.buttons["View server drafts"]
-        guard revealFormElement(app, browse) else { return }
+        _ = try XCTUnwrap(revealFormElement(app, browse) ? browse : nil)
         browse.tap()
         let search = app.buttons["draft-search"]
         let row = app.buttons["server-draft-row"]
@@ -1313,10 +1321,34 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["draft-applied-star"].exists)
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.tap()
-        let text = app.staticTexts["<b>Reserve the book</b>"]
-        XCTAssertTrue(text.waitForExistence(timeout: 8))
+        let blind = "blind@example.invalid"
+        let leak = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR identifier CONTAINS %@", blind, blind, blind)
+        let exposed = app.descendants(matching: .any).matching(leak)
+        let verify = app.buttons["draft-search-verify"]
+        let text = app.staticTexts["draft-search-text"]
+        XCTAssertTrue(verify.waitForExistence(timeout: 8))
+        XCTAssertFalse(text.exists)
+        XCTAssertFalse(app.staticTexts["<b>Reserve the book</b>"].exists)
+        XCTAssertFalse(app.buttons["Show Bcc"].exists)
+        XCTAssertFalse(exposed.firstMatch.exists)
+        verify.tap()
+        if missing {
+            XCTAssertTrue(app.staticTexts["draft-search-summary-only"].waitForExistence(timeout: 8))
+            XCTAssertFalse(text.exists)
+            XCTAssertFalse(app.staticTexts["<b>Reserve the book</b>"].exists)
+        } else {
+            XCTAssertTrue(text.waitForExistence(timeout: 8))
+            XCTAssertEqual(text.label, "<b>Reserve the book</b>")
+        }
+        XCTAssertFalse(verify.exists)
+        XCTAssertFalse(app.buttons["Show Bcc"].exists)
+        XCTAssertFalse(exposed.firstMatch.exists)
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertFalse(app.buttons["Edit locally"].exists)
+        XCTAssertFalse(app.buttons["Check for draft updates"].exists)
         app.buttons["Back to drafts"].tap()
         XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        XCTAssertFalse(text.exists)
         search.tap()
         app.buttons["Cancel"].tap()
         XCTAssertTrue(applied.waitForExistence(timeout: 8))

@@ -928,18 +928,29 @@ extension SelfHostedInbox {
                 if ProcessInfo.processInfo.arguments.contains("--fixture-versioned-draft"),
                    let response = await versions.response(url) { return response }
                 let draft = #"{"id":"draft-sample","source":"workspace","folder":"drafts","deliveryStatus":"draft","sentAt":"2026-01-01T00:00:00.000Z","subject":"Library request"}"#
+                // Synthetic Web #71 draft proof at its original fixture clock. No generic detail route for draft-1.
                 if url.path == "/api/workspace/mailbox",
                    url.query == "folder=drafts&limit=20&q=subject:%22Library%22&filter=starred" {
-                    return .init(status: 200, body: Data("""
-                    {"ok":true,"data":{"page":{"folder":"drafts","query":"subject:\\"Library\\"","filter":"starred",
-                    "category":"all","identityFilter":null,"deliveryStatus":null,"limit":20,
-                    "messages":[\(draft.dropLast()),"starred":true}],"hasMore":false,"nextCursor":null}}}
-                    """.utf8))
+                    return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromName":"Ada","fromEmail":"ada@example.test","senderAddressId":"addr","replyToAddresses":[],"toName":"d","toEmail":"d@example.test","cc":"","bcc":"blind@example.invalid","toAddresses":[{"name":"","email":"d@example.test"}],"ccAddresses":[],"bccAddresses":[{"name":"","email":"blind@example.invalid"}],"subject":"Library request","preview":"继续补充内容…","body":"","html":"","sentAt":"2026-08-13T10:00:00.000Z","labels":["Draft"],"read":true,"starred":true,"deliveryStatus":"draft","hasAttachments":false,"searchSnippet":"Library request","searchHitFields":["subject"],"entityKind":"draft","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"Library\"","filter":"starred","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]}}}"#.utf8))
+                }
+                if url.path == "/api/workspace/mailbox/search",
+                   url.query == "folder=drafts&query=subject:%22Library%22&filter=starred&limit=40",
+                   request.value(forHTTPHeaderField: "X-Search-Proof") == nil {
+                    if ProcessInfo.processInfo.arguments.contains("--fixture-search-unavailable") {
+                        return .init(status: 503, body: Data())
+                    }
+                    return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"version":1,"folder":"drafts","query":"subject:\"Library\"","filter":"starred","category":"all","identityFilter":null,"deliveryStatus":null,"limit":40,"messages":[{"id":"draft-1","entityKind":"draft","folder":"drafts","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Library request","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","revision":"FuWqlKGoQ7wwMLCCwyBKVOg8A7uXAZ_G3PG36KdhZ9o","expiresAt":1700000300,"proof":"sp1.1700000300.FuWqlKGoQ7wwMLCCwyBKVOg8A7uXAZ_G3PG36KdhZ9o.OfKgTxggPde_dmB9sQADF3Iwq-NbpWRavAIls4AuGXg"}],"nextCursor":null,"hasMore":false}}}"#.utf8))
+                }
+                if url.path == "/api/workspace/mailbox/search/body",
+                   url.query == "folder=drafts&query=subject:%22Library%22&filter=starred&id=draft-1&entityKind=draft&domainId=zone&addressId=addr",
+                   request.value(forHTTPHeaderField: "X-Search-Proof") == "sp1.1700000300.FuWqlKGoQ7wwMLCCwyBKVOg8A7uXAZ_G3PG36KdhZ9o.OfKgTxggPde_dmB9sQADF3Iwq-NbpWRavAIls4AuGXg" {
+                    return .init(status: 200, body: Data(#"{"ok":true,"data":{"version":1,"id":"draft-1","entityKind":"draft","domainId":"zone","addressId":"addr","folder":"drafts","ownerUserId":"user-1","status":"active","revision":"FuWqlKGoQ7wwMLCCwyBKVOg8A7uXAZ_G3PG36KdhZ9o","expiresAt":1700000300,"body":"<b>Reserve the book</b>","bodyState":"text"}}"#.utf8))
                 }
                 if url.path == "/api/workspace/mailbox", url.query == "folder=drafts&limit=20" {
                     return .init(status: 200, body: Data("""
                     {"ok":true,"data":{"page":{"folder":"drafts","query":"","filter":"all","category":"all",
-                    "identityFilter":null,"deliveryStatus":null,"limit":20,"messages":[\(draft)],"hasMore":false,"nextCursor":null}}}
+                    "identityFilter":null,"deliveryStatus":null,"limit":20,"section":"drafts","labelId":null,
+                    "messages":[\(draft.dropLast()),"entityKind":"draft","ownerUserId":"user-1","body":""}],"hasMore":false,"nextCursor":null}}}
                     """.utf8))
                 }
                 if url.path == "/api/workspace/drafts/draft-sample", url.query == "active=1" {

@@ -1,11 +1,20 @@
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 import Foundation
 
-/// The list snapshot retains no recipient, HTML or file fields. Only the active
-/// endpoint can supply selected text and optional recipient details.
+/// The list retains no recipient, HTML or file fields. Only the ordinary
+/// unsearched detail path can supply optional recipient information.
 public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
     public let id, subject, sentAt: String
     private let folder, source, deliveryStatus: String
+    private enum CodingKeys: CodingKey { case id, subject, sentAt, folder, source, deliveryStatus }
+
+    // Assigned locally to each search result, including legacy summaries.
+    struct SearchRow: Sendable, Equatable {
+        let nonce = UUID()
+        let owner, sender: String?
+        let starred: Bool?
+    }
+    private(set) var searchRow: SearchRow?
 
     static func collectionSnapshot(id: String, subject: String, sentAt: String,
                                    folder: String, source: String, deliveryStatus: String?) -> Self? {
@@ -59,7 +68,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
             guard try scope.decodeNil(forKey: .identityFilter), try scope.decodeNil(forKey: .deliveryStatus),
                   try scope.decodeIfPresent(String.self, forKey: .labelId) == nil,
                   scope.contains(.nextCursor) else { throw PREPasswordSession.Failure.invalidResponse }
-            page = try fields.decode(Page.self, forKey: .page)
+            var page = try fields.decode(Page.self, forKey: .page)
             let typed = scope.contains(.section)
             if typed {
                 guard try scope.decode(String.self, forKey: .section) == "drafts",
@@ -68,6 +77,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
             var observed: String?
             var rows = try scope.nestedUnkeyedContainer(forKey: .messages)
             while !rows.isAtEnd {
+                let index = rows.currentIndex
                 let item = try rows.nestedContainer(keyedBy: Page.Scope.self)
                 if page.filter == "starred" {
                     guard try item.decode(Bool.self, forKey: .starred) else { throw PREPasswordSession.Failure.invalidResponse }
@@ -86,18 +96,26 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
                 } else if item.contains(.ownerUserId) || item.contains(.entityKind) {
                     throw PREPasswordSession.Failure.invalidResponse
                 }
+                if !page.query.isEmpty {
+                    let sender = try? item.decode(String.self, forKey: .senderAddressId)
+                    let read = try? item.decode(Bool.self, forKey: .read)
+                    let star = try? item.decode(Bool.self, forKey: .starred)
+                    page.messages[index].searchRow = SearchRow(owner: observed, sender: read == true ? sender : nil,
+                                                                starred: star)
+                }
             }
+            self.page = page
             owner = observed
         }
     }
     struct Page: Decodable {
         let folder, query, filter, category: String
         let limit: Int
-        let messages: [ActiveDraft]
+        var messages: [ActiveDraft]
         let nextCursor: String?
         let hasMore: Bool
         enum Scope: CodingKey {
-            case identityFilter, deliveryStatus, nextCursor, labelId, messages, starred, section
+            case identityFilter, deliveryStatus, nextCursor, labelId, messages, starred, section, senderAddressId, read
             case ownerUserId, entityKind, body, deletedAt, archivedAt, quarantinedAt
         }
     }
@@ -145,6 +163,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
     }
 
     func snapshot(_ data: Data, owner: String?, requireStar: Bool, comparing: Snapshot? = nil) throws -> Snapshot {
+        guard searchRow == nil else { throw PREPasswordSession.Failure.denied }
         struct Fields: Decodable { let message: DraftRecipients }
         let result = try JSONDecoder().decode(Envelope<Detail>.self, from: data)
         let row = result.data.message

@@ -165,3 +165,11 @@ Keep file metadata visible when the user checks an eligible file. Offer one
 download decision at a time, directly below its name, size and expected hash.
 Show verified UTF-8 text literally with an explicit hide control. Never show
 partial contents, launch a viewer or infer that integrity makes text trusted.
+
+### Server draft search results
+
+Open an individual result as a summary with its subject and date. Explain
+the verification limit before offering Verify and read text. Keep verified
+text literal and private. Preserve the applied criteria on Back. Unavailable
+results retain their summary and a suggestion to refine the search. Keep
+recipient, editor, save and send controls out of this route.
