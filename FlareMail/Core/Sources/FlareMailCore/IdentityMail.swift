@@ -19,7 +19,9 @@ public struct IdentityMail: Sendable {
         public let labels: [MailCollection.Label]
         public let read: Bool
         let token = UUID()
+        let pageStamp: UUID
         let target: MailCollection.Target?
+        let proofScope: ActiveSearchScope?
         public var canReadText: Bool { target != nil }
     }
 
@@ -31,6 +33,12 @@ public struct IdentityMail: Sendable {
     }
 
     public internal(set) var reading: Reading?
+    var attempted = Set<UUID>()
+
+    public func canVerify(_ row: Row) -> Bool {
+        criteria != nil && !loading && !failed && reading == nil && row.proofScope != nil &&
+            !attempted.contains(row.token) && row.pageStamp == stamp
+    }
 
     public enum Action: Sendable {
         case reload, clear, category(Category), search(MailboxSearchForm)
@@ -100,7 +108,34 @@ public struct IdentityMail: Sendable {
         let recipientAddressId, senderAddressId, archivedAt, deliveryStatus, deletedAt, quarantinedAt: String?
         let read: Bool
 
-        func project(_ scope: Scope, addresses: Set<String>, searchOwner: String?) throws -> Row {
+        // These proof-only fields must not invalidate a legacy summary.
+        struct Hint<Value: Decodable>: Decodable {
+            let value: Value?
+            init(from decoder: Decoder) { value = try? Value(from: decoder) }
+        }
+        let starred: Hint<Bool>?
+        let toEmail, fromEmail: Hint<String>?
+
+        func searchScope(_ page: IdentityMail, option: IdentityCounts.Option,
+                         names: [String: String], addresses: Set<String>) -> ActiveSearchScope? {
+            let inbound = source == "inbound"
+            guard page.criteria != nil, page.scope != .archive,
+                  page.scope.folder == "inbox" ? inbound : !inbound,
+                  let address = inbound ? recipientAddressId : senderAddressId,
+                  let saved = names[address],
+                  let mailbox = (inbound ? toEmail : fromEmail)?.value,
+                  saved.utf8.elementsEqual(mailbox.utf8),
+                  !inbound || envelopeRecipient?.utf8.elementsEqual(saved.utf8) == true,
+                  let starred = starred?.value
+            else { return nil }
+            return ActiveSearchScope(identity: option, addresses: addresses, page: page,
+                                     id: id, address: address, subject: subject, sentAt: sentAt,
+                                     read: read, starred: starred, deliveryStatus: deliveryStatus)
+        }
+
+        func project(_ page: IdentityMail, addresses: Set<String>, searchOwner: String?,
+                     proof: ActiveSearchScope?) throws -> Row {
+            let scope = page.scope
             let invalid = PREPasswordSession.Failure.invalidResponse
             guard id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   subject.utf8.count <= 4096, let date = MailSummaryTimestamp.parse(sentAt),
@@ -137,11 +172,17 @@ public struct IdentityMail: Sendable {
                 labels = userLabels
             }
             return .init(id: source + ":" + id, subject: subject, date: date, labels: labels,
-                         read: read, target: searchOwner == nil ? target : nil)
+                         read: read, pageStamp: page.stamp, target: searchOwner == nil ? target : nil, proofScope: proof)
         }
     }
 
-    mutating func receive(_ data: Data, option: IdentityCounts.Option, addresses: Set<String>) throws {
+    mutating func receive(_ data: Data, option: IdentityCounts.Option, directory: IdentityCounts) throws {
+        let addresses = directory.addressKeys(for: option)
+        let names = Dictionary(uniqueKeysWithValues: directory.options.compactMap { item -> (String, String)? in
+            guard item.kind == .address, item.domainID == option.domainID, item.owner == option.owner,
+                  addresses.contains(item.key) else { return nil }
+            return (item.key, item.name)
+        })
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
         let page = envelope.data.page
         if criteria != nil {
@@ -157,7 +198,8 @@ public struct IdentityMail: Sendable {
               page.nextCursor.map({ !cursors.contains($0) && $0.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil }) ?? true
         else { throw PREPasswordSession.Failure.invalidResponse }
         let combined = rows + (try page.messages.map {
-            try $0.project(scope, addresses: addresses, searchOwner: criteria == nil ? nil : option.owner)
+            try $0.project(self, addresses: addresses, searchOwner: criteria == nil ? nil : option.owner,
+                           proof: $0.searchScope(self, option: option, names: names, addresses: addresses))
         })
         if criteria != nil {
             var labels: [String: MailCollection.Label] = [:]

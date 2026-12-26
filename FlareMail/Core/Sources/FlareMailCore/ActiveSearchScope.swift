@@ -9,6 +9,8 @@ struct ActiveSearchScope: Sendable {
     let query, filter, subject, sentAt, address: String
     let status, delivery: SentMetadata.Status?
     let read, starred: Bool
+    private var identity: IdentityCounts.Option?
+    private var allowedAddresses = Set<String>()
 
     init?(_ page: ReadOnlyClient.Page, target: SentDetailTarget) {
         guard target.isSearch, let typed = page.typedSent, typed.supportsSearchDetails,
@@ -79,6 +81,48 @@ struct ActiveSearchScope: Sendable {
         delivery = nil
     }
 
+    /// Only the active search service can corroborate a scoped hit.
+    init?(identity option: IdentityCounts.Option, addresses: Set<String>, page: IdentityMail,
+          id: String, address: String, subject: String, sentAt: String,
+          read: Bool, starred: Bool, deliveryStatus: String?) {
+        guard let owner = option.owner, Self.identifier(owner), addresses.contains(address),
+              option.kind == .domain || option.key == address,
+              TypedSentPage.supportsSearch(page.query), !page.query.contains("\u{fffd}")
+        else { return nil }
+        switch page.scope {
+        case .archive: return nil
+        case .unread, .inbox:
+            guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  deliveryStatus == nil else { return nil }
+            kind = "inbound"
+            delivery = nil
+        case .drafts:
+            guard id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil, read,
+                  deliveryStatus == "draft" else { return nil }
+            kind = "draft"
+            delivery = nil
+        case .sent:
+            guard id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil, let deliveryStatus,
+                  let value = SentMetadata.Status(rawValue: deliveryStatus) else { return nil }
+            kind = "message"
+            delivery = value
+        }
+        self.identity = option
+        allowedAddresses = addresses
+        self.owner = owner
+        self.id = id
+        self.address = address
+        self.read = read
+        self.starred = starred
+        self.subject = subject
+        self.sentAt = sentAt
+        folder = page.scope.folder
+        category = page.category.rawValue
+        filter = page.scope.filter
+        query = page.query
+        status = nil
+    }
+
     private static func identifier(_ value: String) -> Bool {
         value.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil
     }
@@ -91,6 +135,7 @@ struct ActiveSearchScope: Sendable {
                       URLQueryItem(name: "query", value: query), URLQueryItem(name: "filter", value: filter)]
         if category != "all" { fields.append(.init(name: "category", value: category)) }
         if let status { fields.append(.init(name: "status", value: status.rawValue)) }
+        if let identity { fields.append(.init(name: "identity", value: identity.id)) }
         parts.path = "/api/workspace/mailbox/search"
         if let selection {
             parts.path += "/body"
@@ -157,8 +202,13 @@ struct ActiveSearchScope: Sendable {
 
     private func matchesScope(_ input: Fields) -> Bool {
         guard input["folder"] as? String == folder, input["category"] as? String == category,
-              input["filter"] as? String == filter, input["identityFilter"] is NSNull,
+              input["filter"] as? String == filter,
               let echo = input["query"] as? String, echo.utf8.elementsEqual(query.utf8) else { return false }
+        if let identity {
+            guard let echo = input["identityFilter"] as? Fields, echo.count == 2,
+                  echo["kind"] as? String == identity.kind.rawValue,
+                  echo["id"] as? String == identity.key else { return false }
+        } else if !(input["identityFilter"] is NSNull) { return false }
         if let status { return input["deliveryStatus"] as? String == status.rawValue }
         return input["deliveryStatus"] is NSNull
     }
@@ -241,6 +291,7 @@ struct ActiveSearchScope: Sendable {
                   validKindAndStatus(row),
                   row.ownerUserId == owner, row.id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   Self.identifier(row.domainId), Self.identifier(row.addressId),
+                  identity == nil || (row.domainId == identity?.domainID && allowedAddresses.contains(row.addressId)),
                   walk.seen.insert(row.id).inserted, proofs.insert(row.proof).inserted,
                   row.sentAt.wholeMatch(of: #/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z/#) != nil,
                   walk.precedes(row.sentAt, row.id),

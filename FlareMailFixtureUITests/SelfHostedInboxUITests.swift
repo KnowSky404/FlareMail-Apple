@@ -83,8 +83,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Storage probe passed"].waitForExistence(timeout: 8), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: ", "))
     }
 
-    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false) -> XCUIApplication {
+    @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if identityProof { app.launchArguments += ["--fixture-identity-proof"] }
         if typedSent { app.launchArguments += ["--fixture-typed-sent"] }
         if unavailableSearch { app.launchArguments += ["--fixture-search-unavailable"] }
         if versionedDraft { app.launchArguments += ["--fixture-versioned-draft"] }
@@ -606,6 +607,64 @@ final class SelfHostedInboxUITests: XCTestCase {
         drawer.tap()
         XCTAssertTrue(inbox.waitForExistence(timeout: 8))
         XCTAssertEqual(inbox.value as? String, "1 unread")
+    }
+
+    @MainActor func testIdentitySearchVerifiesTextInSavedDomain() throws {
+        try checkIdentitySearch(missing: false)
+    }
+
+    @MainActor func testIdentitySearchMissingProofKeepsScope() throws {
+        try checkIdentitySearch(missing: true)
+    }
+
+    @MainActor private func checkIdentitySearch(missing: Bool) throws {
+        let app = launchReadOnlyFixture(unavailableSearch: missing, identityProof: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let counts = app.buttons["drawer-counts"]
+        XCTAssertTrue(counts.waitForExistence(timeout: 8))
+        if !counts.isHittable { app.swipeUp() }
+        counts.tap()
+        let domain = app.buttons["example.test"]
+        XCTAssertTrue(domain.waitForExistence(timeout: 8))
+        domain.tap()
+        let inbox = app.buttons["identity-inbox"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 8))
+        inbox.tap()
+        let search = app.buttons["identity-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let field = app.textFields["search-criterion-subject"]
+        _ = try XCTUnwrap(revealFormElement(app, field) ? field : nil)
+        field.tap()
+        field.typeText("alert")
+        app.buttons["identity-search-apply"].tap()
+        let verify = app.buttons["identity-search-verify"]
+        let applied = app.staticTexts["identity-applied-query"]
+        let text = app.staticTexts["identity-plain-text"]
+        XCTAssertTrue(verify.waitForExistence(timeout: 8))
+        XCTAssertEqual(applied.label, #"subject:"alert""#)
+        XCTAssertFalse(text.exists || app.buttons["identity-read-text"].exists)
+        verify.tap()
+        if missing {
+            XCTAssertTrue(app.staticTexts["identity-search-summary-only"].waitForExistence(timeout: 8))
+            XCTAssertFalse(text.exists)
+        } else {
+            XCTAssertTrue(text.waitForExistence(timeout: 8))
+            XCTAssertEqual(text.label, "incoming body")
+        }
+        XCTAssertTrue(app.staticTexts["example.test"].exists)
+        XCTAssertFalse(app.buttons["Reply"].exists || app.buttons["Edit locally"].exists || app.webViews.firstMatch.exists)
+        app.buttons["Back to messages"].tap()
+        XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        XCTAssertEqual(applied.label, #"subject:"alert""#)
+        XCTAssertTrue(app.staticTexts["Inbound alert"].exists)
+        XCTAssertFalse(text.exists || app.buttons["identity-read-text"].exists)
+        XCTAssertEqual(verify.exists, !missing)
+        app.buttons["identity-search-clear"].tap()
+        XCTAssertTrue(applied.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["example.test"].exists)
     }
 
     @MainActor func testIdentityLabelSearchRetainsCategoryAndClearsOnlyQuery() throws {

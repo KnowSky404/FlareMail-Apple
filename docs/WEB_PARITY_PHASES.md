@@ -1238,3 +1238,28 @@ draft detail reads for nonempty server-draft queries.
   scene exit, dismissal or session retirement. No fallback, retry, mutation,
   send or attachment. Unsearched drafts and the Starred-only filter have
   no query and retain their existing active-only detail behavior.
+
+### P1-ISR v1 · Verify search text within a saved identity · C3 / R3
+
+One Apple writer, separate exact review. Web 758d8f820f59c90417e6c452a302727c07bd36f6
+workspace/active-search.ts parse, scope and activeSearchBody, db/active-search.ts
+activeSearchRows. Extends IS3 only for explicitly selected typed hits. No
+deployment assumed. Archive, label and starred sections lack this proof
+contract. A label criterion within a supported folder is distinct from a
+label section. Do not turn a section into an Inbox search.
+
+- ISR1. Offer explicit verification only for a typed active search candidate
+  in Inbox, Unread, Sent or Drafts. Require the selected directory Owner,
+  domain, managed address and byte-exact mailbox evidence. The initial page
+  shows summaries. Never use unfiltered detail, recipient or editor APIs.
+- ISR2. Re-read the same directory before verification. Send the original
+  identity kind and ID, query, folder, filter and category on every active
+  request. Bind each page, cursor and row to the directory, every hit to
+  its domain and address, and the selected text to its exact ID, kind,
+  revision, proof, expiry and session under AP1–3. Web rechecks active
+  mailbox, index, domain and address membership. No atomic snapshot across
+  requests is implied.
+- ISR3. Return literal text only. Keep failures summary-only until refresh,
+  drop late results and clear the opening on Back, scene exit, dismissal,
+  expiry or identity change. Preserve the query, counts, unread state and
+  sender choice. No credential storage, retries, downloads or writes.
