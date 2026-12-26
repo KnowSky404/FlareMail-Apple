@@ -260,6 +260,7 @@ public final class SelfHostedInbox {
         didSet {
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             closeVerifiedCollection()
+            clearOrganization()
             #endif
         }
     }
@@ -1539,6 +1540,191 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var organization = Organization()
+    var organizationRoot: URL?
+
+    public func clearOrganization() { organization = Organization() }
+
+    public func loadOrganization() async {
+        guard organization.state != .loading, organization.state != .submitting else { return }
+        await organizationStep(.open)
+    }
+
+    public func browseOrganization(_ address: IdentityCounts.Option, scope: IdentityMail.Scope, stamp: UUID) async {
+        guard organization.stamp == stamp, organization.options.contains(address),
+              organization.state == .catalog, [.inbox,.sent,.archive,.drafts].contains(scope) else { return }
+        organization.address = address
+        organization.scope = scope
+        await organizationStep(.list)
+    }
+
+    public func moreOrganization(stamp: UUID) async {
+        guard organization.stamp == stamp, organization.state == .list, organization.hasMore else { return }
+        await organizationStep(.list)
+    }
+
+    public func toggleOrganization(_ id: String, stamp: UUID) {
+        guard organization.stamp == stamp, organization.state == .list, mailboxEditsEnabled,
+              let item = organization.rows.first(where: { $0.id == id }) else { return }
+        if let i = organization.selected.firstIndex(of: item) { organization.selected.remove(at: i) }
+        else if organization.selected.count < 8 { organization.selected.append(item) }
+    }
+
+    public func previewOrganization(stamp: UUID) async {
+        guard organization.stamp == stamp, organization.state == .list, mailboxEditsEnabled,
+              !organization.selected.isEmpty else { return }
+        await organizationStep(.preview)
+    }
+
+    public func reviewOrganization(_ action: Organization.Action, label: Organization.Label? = nil,
+                                   name: String? = nil, stamp: UUID) {
+        guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              organization.stamp == stamp, let owner = organization.owner,
+              organization.allows(action, label: label, name: name) else { return }
+        organization.review = .init(action: action, label: label, name: name, items: organization.selected, owner: owner)
+        organization.state = .review
+    }
+
+    public func cancelOrganizationReview() {
+        guard organization.state == .review, let review = organization.review else { return }
+        organization.review = nil
+        organization.stamp = UUID()
+        organization.state = review.action.catalogOnly ? .catalog : .preview
+    }
+
+    public func confirmOrganization(_ id: UUID) async {
+        guard organization.state == .review, let review = organization.review,
+              review.id == id, mailboxEditsEnabled, review.items == organization.selected else { return }
+        await organizationStep(.submit(review))
+    }
+
+    public func checkOrganizationReceipt() async {
+        guard organization.state == .unknown else { return }
+        await organizationStep(.lookup)
+    }
+
+    private enum OrganizationStep {
+        case open, list, preview, submit(Organization.Review), lookup
+    }
+
+    private func organizationStep(_ step: OrganizationStep) async {
+        guard !retired, status == .ready, !Task.isCancelled, fixtureTriageStatus != .pending else { return }
+        var page = organization
+        if case .open = step {
+            page = Organization()
+            page.owner = organization.owner
+        }
+        let stamp = UUID(), grant = fixtureTriageScope
+        page.stamp = stamp
+        page.state = .loading
+        page.review = nil
+        organization = page
+        var pending = false
+        func current() -> Bool {
+            organization.stamp == stamp && !retired && status == .ready && fixtureTriageScope == grant &&
+                !Task.isCancelled && fixtureTriageStatus != .pending
+        }
+        func check() throws {
+            guard current() else { throw CancellationError() }
+        }
+        func finish(_ state: Organization.State) {
+            var fresh = Organization()
+            fresh.owner = page.owner
+            fresh.state = state
+            organization = fresh
+        }
+        defer {
+            if organization.stamp == stamp && !current() { clearOrganization() }
+        }
+        do {
+            try page.checkDirectory(await session.organizationDirectory())
+            try check()
+            guard let owner = page.owner else { throw PREPasswordSession.Failure.invalidResponse }
+            let ledger = try OperationLedger<OrganizationProof>(origin: origin.url, owner: owner, root: organizationRoot)
+            let proof: OrganizationProof
+            let route: PREPasswordSession.OrganizationRoute
+            if let existing = try ledger.load() {
+                pending = true
+                guard Int(Date().timeIntervalSince1970) < existing.expires else { finish(.expired); return }
+                guard case .lookup = step else { finish(.unknown); return }
+                proof = existing
+                route = .lookup(existing)
+            } else {
+                if case .lookup = step { finish(.unavailable); return }
+                if case .list = step {
+                    guard let address = page.address else { throw CancellationError() }
+                    let data = try await session.identityMail(for: address, scope: page.scope, category: .all,
+                        query: "", cursor: page.cursor, label: nil, subset: .all)
+                    try check()
+                    try page.receiveList(data)
+                    page.state = .list
+                    organization = page
+                    return
+                }
+                if !page.selected.isEmpty && !mailboxEditsEnabled { throw CancellationError() }
+                let read: PREPasswordSession.OrganizationRoute = page.selected.isEmpty
+                    ? .catalog : .selection(try page.selectionBody())
+                let reply = try await session.organize(read)
+                try check()
+                guard reply.status == 200 else {
+                    finish(reply.status == 409 ? .changed : .unavailable)
+                    return
+                }
+                if case .open = step {
+                    try page.receive(reply.body, initial: true)
+                    page.state = .catalog
+                    organization = page
+                    return
+                }
+                try page.receive(reply.body)
+                try page.checkDirectory(await session.organizationDirectory())
+                try check()
+                guard mailboxEditsEnabled else { throw CancellationError() }
+                if case .preview = step {
+                    page.state = .preview
+                    organization = page
+                    return
+                }
+                guard case .submit(let review) = step, review.owner == owner, review.items == page.selected else {
+                    throw CancellationError()
+                }
+                page.state = review.action.catalogOnly ? .catalog : .preview
+                guard page.allows(review.action, label: review.label, name: review.name) else { throw CancellationError() }
+                let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+                let command = try review.command(operation: operation)
+                proof = command.1
+                try check()
+                try ledger.reserve(proof)
+                pending = true
+                organization.state = .submitting
+                route = .commit(command.0)
+            }
+            let response = try await session.organize(route)
+            try check()
+            if response.status == 200, proof.confirms(response.body, owner: owner) {
+                try ledger.finish(proof)
+                finish(.confirmed)
+                // Invalidate the old reader observation before dismissing the
+                // sheet. A historical receipt alone says nothing about today's flags.
+                if let reader {
+                    let metrics = invalidateNavigationMetrics()
+                    await reader.load(folder, query: activeSearch, filter: filter)
+                    await settleMailboxMetrics(reader: reader, stamp: metrics)
+                }
+            } else if case .submit = step, response.status == 409, OrganizationProof.conflict(response.body) {
+                try ledger.finish(proof)
+                finish(.changed)
+            } else {
+                finish(response.status == 410 ? .expired : .unknown)
+            }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard current() else { return }
+            finish(pending ? .unknown : .unavailable)
+        }
+    }
+
+
     public enum RestoreState: Equatable {
         case idle, loading, listing, review, submitting, unknown, expired, unavailable, changed, confirmed
     }
@@ -2224,6 +2410,7 @@ public final class SelfHostedInbox {
         uncertainLabelKeys.removeAll()
         labelCreation = .idle
         clearTrash()
+        clearOrganization()
         clearServerDrafts()
         draftOwner = nil
         observedDraftReceipt = false

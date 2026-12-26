@@ -123,6 +123,10 @@ public struct VerifiedCollection: Sendable {
             }
         }
 
+        func permits(_ address: IdentityCounts.Option, receiving: Bool) -> Bool {
+            options.contains(address) && (receiving ? receive : send).contains(address.key)
+        }
+
         func matches(_ item: Summary) -> Bool {
             (item.folder == "inbox" ? receive : send).contains(item.addressId) &&
                 options.contains { $0.kind == .address && $0.key == item.addressId &&

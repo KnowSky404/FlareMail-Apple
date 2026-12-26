@@ -996,6 +996,7 @@ extension PREPasswordSession {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
                     url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
+                    url.path == "/api/workspace/organization/v1" || url.path == "/api/workspace/organization/v1/selection" ||
                     url.path == "/api/workspace/trash/restore/v1" ||
                     url.path == "/api/workspace/collections/v1" || url.path == "/api/workspace/collections/v1/detail" {
                     let maximum: Int
@@ -1007,7 +1008,8 @@ extension PREPasswordSession {
                     let (stream, response) = try await session.bytes(for: request)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
-                    let conflict = url.path == "/api/workspace/trash/restore/v1" && http.statusCode == 409
+                    let conflict = (url.path == "/api/workspace/trash/restore/v1" ||
+                                    url.path == "/api/workspace/organization/v1") && http.statusCode == 409
                     guard http.statusCode == 200 || conflict else { return Reply(status: http.statusCode, body: Data()) }
                     guard http.mimeType == "application/json", http.expectedContentLength <= maximum,
                           http.value(forHTTPHeaderField: "Content-Range") == nil else { throw Failure.invalidResponse }
@@ -1241,6 +1243,47 @@ extension PREPasswordSession {
         let response = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard response.status == 200, response.data.count <= 128 * 1024 else { throw Failure.invalidResponse }
         return response.data
+    }
+
+    func organizationDirectory() async throws -> Data { try await savedIdentityData() }
+
+    enum OrganizationRoute: Sendable {
+        case catalog, selection(Data), commit(Data), lookup(OrganizationProof)
+    }
+
+    func organize(_ route: OrganizationRoute) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let base = serviceOrigin.url.appending(path: "/api/workspace/organization/v1")
+        var request = URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData)
+        switch route {
+        case .catalog: break
+        case .selection(let data), .commit(let data):
+            guard !data.isEmpty, data.count <= 32768 else { throw Failure.invalidResponse }
+            if case .selection = route { request.url = base.appending(path: "selection") }
+            request.httpMethod = "POST"
+            request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = data
+        case .lookup(let proof):
+            guard proof.valid else { throw Failure.invalidResponse }
+            request.setValue(proof.operation, forHTTPHeaderField: "X-Organization-Operation-Id")
+            request.setValue(proof.digest, forHTTPHeaderField: "X-Organization-Request-SHA256")
+        }
+        guard let url = request.url, serviceOrigin.contains(url), url.query == nil else { throw Failure.invalidOrigin }
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let stamp = generation
+        let reply = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.denied }
+        if reply.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        return reply
     }
 
     enum RestoreRoute: Sendable {

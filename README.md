@@ -41,7 +41,9 @@ In the internal feature profile, open Settings → Mail protection to inspect bl
 
 In the internal feature profile, regular mailbox rows show the first user label and the number of additional labels. Expand Message labels in an inbound reader to browse a label without enabling edits. Close the collection to return to the same message. If a label changed, refresh the directory and choose it again.
 
-In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session. Rename and deletion remain unavailable.
+In the internal feature profile, enable mailbox changes for this session and open Mail → Labels → New label. Review the service address and normalized name before creating it. If confirmation fails, refresh the catalog. The app blocks a name with an uncertain result for the remaining session.
+
+On a server supporting typed organization v1, Mail → Organize mail lets you rename a label or remove it from all linked mail without deleting any messages. For message changes choose one managed address and folder, select 1–8 items, review the current selection, then confirm one shared change to labels, stars, read status or Inbox archiving. Editing starts off. If the outcome is unclear, use Check receipt only. Confirmation lasts 24 hours from issuance. An unresolved operation keeps this organizer locked, including after expiry.
 
 In the internal self-hosted Inbox and Archive, group loaded conversations when linked messages are available. Counts include only visible loaded mail. Expand a group to open individual messages. Searches stay ungrouped.
 
