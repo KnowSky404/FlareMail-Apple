@@ -127,3 +127,10 @@ when linked rows are visible. Use a separate disclosure with the newest
 visible subject and loaded message and unread counts. Keep each original
 row and its own actions when expanded. Group controls have no mail actions.
 Changing scope restores the flat list.
+
+### Search by saved identity
+
+Keep the domain or address, folder and Inbox category visible while editing
+criteria. Apply explicitly. Put the active query and Clear search above
+results. Show verified user labels as secondary text with a tag symbol.
+Search summaries offer no body or mutation controls. Clear only the query.

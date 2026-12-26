@@ -29,6 +29,16 @@ private actor IdentityCountFixture {
         case "/api/workspace/mailbox/metrics":
             let metrics = BundledReadDemo.navigationMetrics(inbox: 12, unread: 8)
             return .init(status: metrics.status, body: metrics.data)
+        case "/api/workspace/mail-identities" where mode.hasPrefix("find"):
+            let calls = requests.filter { $0 == route }.count
+            if mode == "findLate" && calls == 1 { await withCheckedContinuation { release = $0 } }
+            if mode == "find401" && calls == 1 { return .init(status: 401, body: Data()) }
+            let user = mode == "findOwner" && calls > 0 ? "foreign" : "owner"
+            let name = mode == "findAddress" && calls > 1 ? "other" : "team"
+            payload = """
+            {"domains":[{"id":"same","owner_user_id":"\(user)","domain_name":"example.invalid"}],
+            "addresses":[{"id":"same","owner_user_id":"\(user)","domain_id":"same","email":"\(name)@example.invalid"}]}
+            """
         case "/api/workspace/mail-identities":
             let domain = #"{"id":"same","domain_name":"example.invalid"}"#
             let address = #"{"id":"same","domain_id":"same","email":"team@example.invalid","send_enabled":0,"signature":"private"}"#
@@ -80,8 +90,15 @@ private actor IdentityCountFixture {
             let unread = path.contains("&filter=unread")
             let category = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "category" })?.value ?? "all"
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "q" })?.value
+            if let query {
+                #expect(query == #"subject:"A+B & 旅行" label:"Work""#)
+                #expect(path.contains("A%2BB%20%26%20%E6%97%85%E8%A1%8C"))
+            }
             let expected = "/api/workspace/mailbox?folder=\(folder)&identity=\(kind):same&limit=20"
                 + (unread ? "&filter=unread" : "") + (category == "all" ? "" : "&category=\(category)")
+                + (query == nil ? "" : "&q=subject:%22A%2BB%20%26%20%E6%97%85%E8%A1%8C%22%20label:%22Work%22")
                 + (next ? "&cursor=next_2" : "")
             #expect(route == expected)
             if mode == "expiredPage" { return .init(status: 401, body: Data()) }
@@ -91,6 +108,37 @@ private actor IdentityCountFixture {
             let source = received && !next ? "inbound" : "workspace"
             let key = !received ? "shared" : mode == "duplicatePage" || !next ? "email:1" : "workspace-2"
             let linked = ["unlinked", "foreignPage"].contains(mode) ? "other" : "same"
+            if let query {
+                let entity = source == "inbound" ? "inbound" : folder == "drafts" ? "draft" : "message"
+                let owner = mode == "findForeign" ? "foreign" : "owner"
+                let name = mode == "findRename" && next ? "Changed" : "Work"
+                let item: [String: Any] = [
+                    "ownerUserId": owner, "entityKind": mode == "findKind" ? "other" : entity,
+                    "id": key, "source": source, "folder": received ? "inbox" : folder,
+                    "body": mode == "findBody" ? "hidden" : "", "read": false,
+                    "sentAt": "2026-01-03T00:00:00Z", "subject": "Found", "inboxCategory": category,
+                    "messageId": "<msg@example.invalid>", "envelopeRecipient": "team@example.invalid",
+                    "userLabels": [["id": "label-1", "name": name]],
+                    received ? "recipientAddressId" : "senderAddressId": mode == "findMissing" ? "unknown" : "same"
+                ]
+                var row = item
+                if folder == "archive" { row["archivedAt"] = "2026-01-04T00:00:00Z" }
+                if folder == "drafts" { row["deliveryStatus"] = "draft" }
+                if mode == "findUntyped" { row["entityKind"] = nil }
+                if mode == "findDuplicate" { row["userLabels"] = [["id":"a","name":"Work"],["id":"b","name":"work"]] }
+                var page: [String: Any] = [
+                    "folder": folder, "section": mode == "findSection" ? "label" : folder,
+                    "category": category, "filter": unread ? "unread" : "all",
+                    "query": mode == "findQuery" ? "" : query, "limit": 20, "hasMore": more,
+                    "identityFilter": ["kind":kind, "id":"same"], "deliveryStatus": NSNull(),
+                    "messages": [row], "labelId": NSNull(), "nextCursor": NSNull()
+                ]
+                if more { page["nextCursor"] = "next_2" }
+                if mode == "findLabel" { page["labelId"] = "other" }
+                if mode == "findLatePage" { await withCheckedContinuation { release = $0 } }
+                requests.append(route)
+                return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": page]]))
+            }
             let row = """
             {"source":"\(mode == "duplicatePage" ? "inbound" : source)","id":"\(key)",
              "folder":"\(received ? "inbox" : folder)","subject":"Scoped \(folder)","body":"private",
@@ -193,6 +241,108 @@ private actor IdentityCountFixture {
     await model.signOut()
     #expect(model.identityCounts.options.isEmpty && model.identityCounts.totals == nil)
 }
+private func fieldsForIdentity() -> MailboxSearchForm {
+    var form = MailboxSearchForm()
+    form.subject = "A+B & 旅行"
+    form.label = "Work"
+    return form
+}
+
+@Test @MainActor func identitySearchRetainsFolderQueryCategoryPagingAndOwnerBadge() async throws {
+    let (model, service) = try await countSession("find")
+    await model.showCountIdentities()
+    let options = model.identityCounts.options
+    #expect(options.count == 2)
+    for option in options {
+        await model.showCounts(for: option)
+        for scope in IdentityMail.Scope.allCases {
+            let category: IdentityMail.Category = scope.folder == "inbox" ? .updates : .all
+            await model.showIdentityMail(scope, category: category)
+            let page = try #require(model.identityCounts.mail)
+            await model.reviseIdentityMail(page, .search(fieldsForIdentity()))
+            let first = try #require(model.identityCounts.mail)
+            #expect(!first.failed && first.rows.first?.labels.map(\.name) == ["Work"])
+            #expect(first.rows.first?.canReadText == false && first.query == fieldsForIdentity().query)
+            #expect(first.category == category && first.scope == scope)
+            let before = await service.requests
+            await model.reviseIdentityMail(page, .clear)
+            if let stale = page.rows.first { await model.openIdentityText(stale) }
+            #expect(await service.requests == before)
+            if scope.folder == "inbox" {
+                await model.moreIdentityMail()
+                let second = try #require(model.identityCounts.mail)
+                #expect(second.rows.count == 2 && !second.hasMore)
+                await model.reviseIdentityMail(second, .category(.security))
+                #expect(model.identityCounts.mail?.category == .security)
+                #expect(await service.requests.last?.contains("cursor=") == false)
+            }
+            let active = try #require(model.identityCounts.mail)
+            await model.reviseIdentityMail(active, .reload)
+            let refreshed = try #require(model.identityCounts.mail)
+            #expect(refreshed.query == first.query && refreshed.rows.count == 1)
+            await model.reviseIdentityMail(refreshed, .clear)
+            #expect(model.identityCounts.mail?.query == "" && model.identityCounts.mail?.category == active.category)
+            #expect(model.identityCounts.selected == option && model.identityCounts.mail?.scope == scope)
+            model.backToCounts()
+        }
+        model.backToCountIdentities()
+    }
+    #expect(model.inboxUnreadCount == 8 && model.activeSearch == "" && !model.mailboxEditsEnabled)
+}
+
+@Test @MainActor func identitySearchRejectsDowngradeForeignRowsAndStaleDirectories() async throws {
+    for mode in ["", "findOwner", "findAddress", "find401", "findForeign", "findKind", "findUntyped",
+                 "findBody", "findSection", "findQuery", "findLabel", "findDuplicate", "findMissing", "findRename"] {
+        let (model, service) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first)
+        await model.showCounts(for: option)
+        await model.showIdentityMail(.inbox)
+        let page = try #require(model.identityCounts.mail)
+        let before = await service.requests
+        var oversized = MailboxSearchForm()
+        oversized.subject = String(repeating: "x", count: 200)
+        await model.reviseIdentityMail(page, .search(oversized))
+        #expect(await service.requests == before)
+        await model.reviseIdentityMail(page, .search(fieldsForIdentity()))
+        if mode.isEmpty {
+            #expect(await service.requests == before && !option.supportsSearch)
+        } else if mode == "find401" {
+            #expect(model.identityCounts.mail == nil && model.reader == nil)
+        } else {
+            if mode == "findAddress" || mode == "findRename" { await model.moreIdentityMail() }
+            let rejected = try #require(model.identityCounts.mail)
+            #expect(rejected.failed && rejected.rows.isEmpty && !rejected.hasMore && !rejected.query.isEmpty)
+            if mode == "findOwner" || mode == "findAddress" {
+                #expect(await service.requests.last == "/api/workspace/mail-identities")
+            }
+        }
+    }
+}
+
+@Test @MainActor func identitySearchLateDirectoryAndResultsNeverRestoreAnOldSelection() async throws {
+    for mode in ["findLate", "findLatePage"] {
+        let (model, service) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first)
+        await model.showCounts(for: option)
+        await model.showIdentityMail(.inbox)
+        let page = try #require(model.identityCounts.mail)
+        let task = Task { await model.reviseIdentityMail(page, .search(fieldsForIdentity())) }
+        for _ in 0..<10000 {
+            if await service.waiting { break }
+            await Task.yield()
+        }
+        try #require(await service.waiting)
+        model.backToCounts()
+        await model.showIdentityMail(.sent)
+        await service.resume()
+        await task.value
+        #expect(model.identityCounts.mail?.scope == .sent && model.identityCounts.mail?.query == "")
+        if mode == "findLate" { #expect(await service.requests.filter { $0.contains("&q=") }.isEmpty) }
+    }
+}
+
 @Test @MainActor func identityMailUsesSelectedScopeOnly() async throws {
     let (model, service) = try await countSession()
     await model.showIdentityMail(.inbox)

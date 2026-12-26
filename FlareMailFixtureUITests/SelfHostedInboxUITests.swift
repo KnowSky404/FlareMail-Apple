@@ -471,6 +471,50 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(inbox.value as? String, "1 unread")
     }
 
+    @MainActor func testIdentityLabelSearchRetainsCategoryAndClearsOnlyQuery() throws {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let counts = app.buttons["drawer-counts"]
+        XCTAssertTrue(counts.waitForExistence(timeout: 8))
+        if !counts.isHittable { app.swipeUp() }
+        counts.tap()
+        app.buttons["books.invalid"].tap()
+        let inbox = app.buttons["identity-inbox"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 8))
+        inbox.tap()
+        XCTAssertTrue(app.staticTexts["Rail tickets"].waitForExistence(timeout: 8))
+        app.buttons["identity-category"].tap()
+        app.buttons["Updates"].tap()
+        let original = app.staticTexts["Schedule change"]
+        XCTAssertTrue(original.waitForExistence(timeout: 8))
+        let search = app.buttons["identity-search"]
+        search.tap()
+        let apply = app.buttons["identity-search-apply"]
+        XCTAssertTrue(apply.waitForExistence(timeout: 6))
+        XCTAssertFalse(apply.isEnabled)
+        let label = app.textFields["search-criterion-label"]
+        _ = try XCTUnwrap(revealFormElement(app, label) ? label : nil)
+        label.tap()
+        label.typeText("Travel")
+        let match = app.staticTexts["Gate changed"]
+        XCTAssertFalse(match.exists)
+        XCTAssertTrue(apply.isEnabled)
+        apply.tap()
+        XCTAssertTrue(match.waitForExistence(timeout: 8))
+        let query = app.staticTexts["identity-applied-query"]
+        XCTAssertEqual(query.label, #"label:"Travel""#)
+        XCTAssertTrue(app.staticTexts["books.invalid"].exists && app.staticTexts["Travel"].exists)
+        XCTAssertFalse(original.exists || app.buttons["identity-read-text"].exists)
+        app.buttons["Refresh messages"].tap()
+        XCTAssertTrue(match.waitForExistence(timeout: 8))
+        XCTAssertEqual(query.label, #"label:"Travel""#)
+        app.buttons["identity-search-clear"].tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 8))
+        XCTAssertFalse(query.exists || match.exists || app.staticTexts["Rail tickets"].exists)
+    }
+
     @MainActor func testIdentityMailPagesStayInSelectedScope() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]

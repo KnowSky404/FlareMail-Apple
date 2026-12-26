@@ -129,12 +129,12 @@ private actor FixtureService {
         guard active else { return .init(status: 401, body: Data()) }
         directoryReads += 1
         return .init(status: 200, body: Data("""
-        {"ok":true,"data":{"domains":[{"id":"same","domain_name":"books.invalid","enabled":1,
+        {"ok":true,"data":{"domains":[{"id":"same","owner_user_id":"fixture","domain_name":"books.invalid","enabled":1,
         "unknown_recipient_policy":"collect","catch_all_target":"external","resend_status":"verified",
         "resend_sending_status":"\(directoryReads == 1 ? "disabled" : "enabled")","worker_name":"Hidden synthetic content"}],
-        "addresses":[{"id":"same","domain_id":"same","email":"desk@books.invalid",
+        "addresses":[{"id":"same","domain_id":"same","owner_user_id":"fixture","email":"desk@books.invalid",
         "receive_enabled":1,"send_enabled":0,"lifecycle_status":"active","routing_state":"imported",
-        "signature":"Hidden synthetic content"},{"id":"former","domain_id":"same","email":"old@books.invalid",
+        "signature":"Hidden synthetic content"},{"id":"former","domain_id":"same","owner_user_id":"fixture","email":"old@books.invalid",
         "receive_enabled":0,"send_enabled":0,"lifecycle_status":"deleted","routing_state":"deleted"}]}}
         """.utf8))
     }
@@ -574,6 +574,18 @@ extension SelfHostedInbox {
                     return await fixture.savedDirectory()
                 }
                 if url.path == "/api/workspace/mailbox", let query = url.query, query.contains("identity=") {
+                    if query == "folder=inbox&identity=domain:same&limit=20&category=updates&q=label:%22Travel%22" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","category":"updates",
+                        "query":"label:\\"Travel\\"","filter":"all","limit":20,"labelId":null,
+                        "identityFilter":{"kind":"domain","id":"same"},"deliveryStatus":null,
+                        "messages":[{"id":"email:5","folder":"inbox","source":"inbound","recipientAddressId":"same",
+                        "entityKind":"inbound","ownerUserId":"fixture","inboxCategory":"updates","body":"","read":false,
+                        "userLabels":[{"id":"label-1","name":"Travel"}],"messageId":"<gate@museum.invalid>",
+                        "envelopeRecipient":"desk@books.invalid","subject":"Gate changed","sentAt":"2026-03-01T00:00:00Z"}],
+                        "hasMore":false,"nextCursor":null}}}
+                        """.utf8))
+                    }
                     if query == "folder=drafts&identity=address:same&limit=20" {
                         return .init(status: 200, body: Data("""
                         {"ok":true,"data":{"page":{"folder":"drafts","category":"all","query":"","filter":"all","limit":20,

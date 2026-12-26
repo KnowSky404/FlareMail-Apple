@@ -3737,6 +3737,15 @@ private struct IdentityCountBrowser: View {
     @Environment(\.dismiss) private var dismiss
     @State private var request: Task<Void, Never>?
     @State private var started = false
+    @State private var editingSearch = false
+    @State private var criteria = MailboxSearchForm()
+
+    private func revise(_ page: IdentityMail, _ action: IdentityMail.Action) {
+        request?.cancel()
+        editingSearch = false
+        criteria = MailboxSearchForm()
+        request = Task { await model.reviseIdentityMail(page, action) }
+    }
 
     var body: some View {
         let state = model.identityCounts
@@ -3758,7 +3767,34 @@ private struct IdentityCountBrowser: View {
                         } else {
                             ProgressView()
                         }
+                    } else if editingSearch {
+                        MailSearchCriteriaFields(form: $criteria)
+                        if criteria.invalidDates {
+                            Text("Check the date range.")
+                        } else if !criteria.isEmpty && !IdentityMail.canSearch(criteria) {
+                            Text("Use a single line per field and up to 200 UTF-16 code units in total.")
+                        }
                     } else {
+                        if state.selected?.supportsSearch == true {
+                            Button {
+                                criteria = page.criteria ?? MailboxSearchForm()
+                                editingSearch = true
+                            } label: {
+                                Label("Search and filter", systemImage: "magnifyingglass")
+                                    .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                            }
+                            .disabled(page.loading)
+                            .accessibilityIdentifier("identity-search")
+                        }
+                        if page.criteria != nil {
+                            Section {
+                                Text(verbatim: page.query).accessibilityIdentifier("identity-applied-query")
+                                Button("Clear search") { revise(page, .clear) }
+                                    .accessibilityIdentifier("identity-search-clear")
+                            } header: { Text("Applied search") } footer: {
+                                Text("Search results show summaries only.")
+                            }
+                        }
                         messages(page)
                     }
                 } else if let selected = state.selected {
@@ -3797,7 +3833,9 @@ private struct IdentityCountBrowser: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let page = state.mail, let selected = state.selected {
                     VStack(alignment: .leading, spacing: 4) {
-                        if page.reading != nil {
+                        if editingSearch {
+                            Text("Search and filter").font(.subheadline)
+                        } else if page.reading != nil {
                             Button("Back to messages") {
                                 request?.cancel()
                                 model.closeIdentityText()
@@ -3811,14 +3849,13 @@ private struct IdentityCountBrowser: View {
                             .frame(minHeight: 44)
                         }
                         Text(verbatim: selected.name).font(.headline).accessibilityAddTraits(.isHeader)
-                        if page.reading != nil {
+                        if page.reading != nil || editingSearch {
                             if page.category != .all { Text(categoryTitle(page.category)).font(.subheadline) }
                         } else if page.scope == .inbox || page.scope == .unread {
                             Menu {
                                 ForEach(IdentityMail.Category.allCases, id: \.self) { category in
                                     Button(categoryTitle(category)) {
-                                        request?.cancel()
-                                        request = Task { await model.showIdentityMail(page.scope, category: category) }
+                                        revise(page, .category(category))
                                     }
                                 }
                             } label: {
@@ -3838,27 +3875,40 @@ private struct IdentityCountBrowser: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    if editingSearch {
+                        Button("Cancel") {
+                            editingSearch = false
+                            criteria = MailboxSearchForm()
+                        }
+                    } else { Button("Done") { dismiss() } }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        request = Task {
-                            if let page = state.mail {
-                                await model.showIdentityMail(page.scope, category: page.category)
-                            } else if let selected = state.selected {
-                                await model.showCounts(for: selected)
+                if editingSearch, let page = state.mail {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Search") { revise(page, .search(criteria)) }
+                            .disabled(!IdentityMail.canSearch(criteria))
+                            .accessibilityIdentifier("identity-search-apply")
+                    }
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            request = Task {
+                                if let page = state.mail {
+                                    await model.reviseIdentityMail(page, .reload)
+                                } else if let selected = state.selected {
+                                    await model.showCounts(for: selected)
+                                } else {
+                                    await model.showCountIdentities()
+                                }
+                            }
+                        } label: {
+                            if state.mail != nil {
+                                Label("Refresh messages", systemImage: "arrow.clockwise")
                             } else {
-                                await model.showCountIdentities()
+                                Label("Refresh counts", systemImage: "arrow.clockwise")
                             }
                         }
-                    } label: {
-                        if state.mail != nil {
-                            Label("Refresh messages", systemImage: "arrow.clockwise")
-                        } else {
-                            Label("Refresh counts", systemImage: "arrow.clockwise")
-                        }
+                        .disabled(state.loading || state.mail?.loading == true || state.mail?.reading != nil)
                     }
-                    .disabled(state.loading || state.mail?.loading == true || state.mail?.reading != nil)
                 }
             }
         }
@@ -3919,6 +3969,14 @@ private struct IdentityCountBrowser: View {
         ForEach(page.rows) { row in
             VStack(alignment: .leading, spacing: 4) {
                 summary(row)
+                if !row.labels.isEmpty {
+                    HStack(alignment: .firstTextBaseline) {
+                        Image(systemName: "tag").accessibilityHidden(true)
+                        Text(verbatim: row.labels.map(\.name).joined(separator: " · "))
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(FlareMailDesign.secondaryText)
+                }
                 if row.canReadText {
                     Button {
                         request = Task { await model.openIdentityText(row) }

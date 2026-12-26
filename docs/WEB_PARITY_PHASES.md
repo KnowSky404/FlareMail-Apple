@@ -1018,3 +1018,24 @@ the session edit switch. It cannot confer permission or submit a draft.
   receipt with lookup after an unknown outcome. Before enabling it require
   independent session edit permission, separate frozen confirmation,
   one-shot dispatch, same-ID read-back and no automatic replay.
+
+### P1-IS v1 · Search mail by saved identity · C2 / R2
+
+One Apple writer, separate exact review. Web a2969c27231cf36d27c551ff2f518a9e14c80c57
+docs/API.md, workspace/mailbox-query.ts and mailbox.ts, db/mail-identities.ts,
+db/labels.ts and search/fts.ts support combined fields with identity, folder,
+subset and Inbox category. Categories outside Inbox are rejected. A label
+name is a search term that may also match indexed labels. Only userLabels
+attests a user label on a row. No catalog revision or server snapshot across
+requests is promised.
+
+- IS1. Edit combined criteria locally. Apply, refresh, change category, page
+  or explicitly clear within the selected domain or address and folder.
+  Keep Unread and Inbox category. No free operators or implicit widening.
+- IS2. Recheck the saved Owner directory on every search page. Verify typed
+  rows, address linkage, query bytes, full section and paging scope. Reject
+  mixed Owners, mismatched label associations, late pages and downgrade.
+  A directory without ownership evidence keeps ordinary browsing only.
+- IS3. Show read-only summaries and bounded user labels. No body reads,
+  edits, notifications or changed global badges. Test literal Unicode,
+  escaped fields, stale directory, expiry, paging and cancellation locally.

@@ -617,6 +617,27 @@ public final class SelfHostedInbox {
         await fetchIdentityPage()
     }
 
+    /// A submitted search can be widened only through an explicit clear.
+    public func reviseIdentityMail(_ page: IdentityMail, _ action: IdentityMail.Action) async {
+        guard !retired, status == .ready, !Task.isCancelled,
+              identityCounts.mail?.stamp == page.stamp, identityCounts.mail?.reading == nil,
+              let option = identityCounts.selected, identityCounts.totals != nil else { return }
+        var category = page.category
+        var criteria = page.criteria
+        switch action {
+        case .reload: break
+        case .clear: criteria = nil
+        case .category(let next):
+            guard page.scope.folder == "inbox" else { return }
+            category = next
+        case .search(let form):
+            guard option.supportsSearch, IdentityMail.canSearch(form) else { return }
+            criteria = form
+        }
+        identityCounts.mail = IdentityMail(scope: page.scope, category: category, criteria: criteria)
+        await fetchIdentityPage()
+    }
+
     public func closeIdentityText() { identityCounts.mail?.reading = nil }
 
     public func openIdentityText(_ row: IdentityMail.Row) async {
@@ -650,13 +671,25 @@ public final class SelfHostedInbox {
             if identityCounts.mail?.stamp == page.stamp { identityCounts.mail?.loading = false }
         }
         do {
-            let data = try await session.identityMail(for: option, scope: page.scope, category: page.category, cursor: page.cursor)
+            if page.criteria != nil {
+                guard option.supportsSearch, !page.query.isEmpty else { throw PREPasswordSession.Failure.invalidResponse }
+                let directory = try await session.countIdentities()
+                guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
+                guard directory == identityCounts.options, directory.contains(option)
+                else { throw PREPasswordSession.Failure.invalidResponse }
+            }
+            let data = try await session.identityMail(for: option, scope: page.scope, category: page.category,
+                                                      query: page.query, cursor: page.cursor)
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
             let addresses = identityCounts.addressKeys(for: option)
             try identityCounts.mail?.receive(data, option: option, addresses: addresses)
         } catch {
             if !(await session.authenticated) { await signOut(); return }
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
+            if let criteria = page.criteria {
+                // A failed recheck also invalidates results from preceding pages.
+                identityCounts.mail = IdentityMail(scope: page.scope, category: page.category, criteria: criteria)
+            }
             identityCounts.mail?.failed = true
         }
     }
