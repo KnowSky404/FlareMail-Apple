@@ -27,6 +27,14 @@ public struct IdentityCounts: Sendable {
     public internal(set) var totals: Totals?
     public internal(set) var mail: IdentityMail?
 
+    public struct LabelCatalog: Sendable {
+        let stamp = UUID()
+        public internal(set) var labels: [MailCollection.Label] = []
+        public internal(set) var loading = true
+        public internal(set) var failed = false
+    }
+    public internal(set) var catalog: LabelCatalog?
+
     func addressKeys(for option: Option) -> Set<String> {
         if option.kind == .address { return [option.key] }
         return Set(options.filter { $0.kind == .address && $0.domainID == option.key }.map(\.key))

@@ -26,6 +26,13 @@ private actor IdentityCountFixture {
         let route = url.path + (url.query.map { "?" + $0 } ?? "")
         let payload: String
         switch route {
+        case "/api/workspace/labels" where mode.hasPrefix("findExact"):
+            let calls = requests.filter { $0 == route }.count
+            if mode == "findExactExpired" && calls == 1 { return .init(status: 401, body: Data()) }
+            if mode == "findExactLate" && calls == 1 { await withCheckedContinuation { release = $0 } }
+            let name = mode == "findExactRename" && calls == 2 ? "Changed" : "Work"
+            let tag = mode == "findExactInvalidID" ? "tag:1" : "tag-1"
+            payload = #"{"labels":[{"id":"\#(tag)","name":"\#(name)"}]}"#
         case "/api/workspace/mailbox/metrics":
             let metrics = BundledReadDemo.navigationMetrics(inbox: 12, unread: 8)
             return .init(status: metrics.status, body: metrics.data)
@@ -100,6 +107,33 @@ private actor IdentityCountFixture {
                 + (unread ? "&filter=unread" : "") + (category == "all" ? "" : "&category=\(category)")
                 + (query == nil ? "" : "&q=subject:%22A%2BB%20%26%20%E6%97%85%E8%A1%8C%22%20label:%22Work%22")
                 + (next ? "&cursor=next_2" : "")
+            if folder == "label" {
+                let subset = unread ? "unread" : path.contains("filter=starred") ? "starred" : "all"
+                let suffix = "&label=tag-1" + (subset == "all" ? "" : "&filter=" + subset)
+                #expect(route == expected.replacingOccurrences(of: "&limit=20" + (unread ? "&filter=unread" : ""),
+                                                                with: "&limit=20" + suffix))
+                var item: [String: Any] = [
+                    "id":next ? "second" : "first", "folder":"inbox", "ownerUserId":"owner",
+                    "entityKind":"message", "source":"workspace", "toEmail":"team@example.invalid",
+                    "recipientAddressId":"same", "body":"", "read":false, "starred":subset == "starred",
+                    "subject":"Scoped", "sentAt":"2026-01-03T00:00:00Z",
+                    "userLabels":[["id":"tag-1","name":"Work"]]
+                ]
+                if mode == "findExactWrongName" { item["userLabels"] = [["id":"tag-1","name":"Other"]] }
+                if mode == "findExactWrongID" { item["userLabels"] = [["id":"tag-2","name":"Work"]] }
+                if mode == "findExactNoStar" { item["starred"] = false }
+                if mode == "findExactRead" { item["read"] = true }
+                var page: [String: Any] = [
+                    "folder":folder, "section":folder, "category":"all", "filter":subset, "query":query ?? "",
+                    "limit":20, "hasMore":!next, "identityFilter":["kind":kind,"id":"same"], "deliveryStatus":NSNull(),
+                    "messages":[item], "labelId":"tag-1", "nextCursor":NSNull()
+                ]
+                if !next { page["nextCursor"] = "next_2" }
+                if mode == "findExactScope" { page["labelId"] = "tag-2" }
+                if mode == "findExactMissing" { page["labelId"] = nil }
+                requests.append(route)
+                return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok":true, "data":["page":page]]))
+            }
             #expect(route == expected)
             if mode == "expiredPage" { return .init(status: 401, body: Data()) }
             if mode == "latePage" && next { await withCheckedContinuation { release = $0 } }
@@ -276,6 +310,13 @@ private func fieldsForIdentity() -> MailboxSearchForm {
     for option in options {
         await model.showCounts(for: option)
         for scope in IdentityMail.Scope.allCases {
+            if scope == .label {
+                let before = await service.requests
+                await model.showIdentityMail(scope)
+                #expect(model.identityCounts.mail == nil)
+                #expect(await service.requests == before)
+                continue
+            }
             let category: IdentityMail.Category = scope.folder == "inbox" ? .updates : .all
             await model.showIdentityMail(scope, category: category)
             let page = try #require(model.identityCounts.mail)
@@ -374,7 +415,7 @@ private func fieldsForIdentity() -> MailboxSearchForm {
         await model.showCounts(for: option)
         #expect(model.identityCounts.mail == nil)
         for scope in IdentityMail.Scope.allCases {
-            if scope == .starred {
+            if scope == .starred || scope == .label {
                 let before = await service.requests
                 await model.showIdentityMail(scope)
                 #expect(model.identityCounts.mail == nil)
@@ -480,7 +521,7 @@ private func fieldsForIdentity() -> MailboxSearchForm {
     await model.showCountIdentities()
     for option in model.identityCounts.options {
         await model.showCounts(for: option)
-        for scope in IdentityMail.Scope.allCases where scope != .starred { // Untyped directory has no Starred action.
+        for scope in IdentityMail.Scope.allCases where scope != .starred && scope != .label { // Untyped directory has no collection actions.
             let category: IdentityMail.Category = scope == .unread ? .updates : .all
             await model.showIdentityMail(scope, category: category)
             let row = try #require(model.identityCounts.mail?.rows.first)
@@ -657,6 +698,108 @@ private func fieldsForIdentity() -> MailboxSearchForm {
         var changed = page
         changed["messages"] = items
         #expect(throws: PREPasswordSession.Failure.self) { try decode(changed) }
+    }
+}
+
+@Test @MainActor func identityLabelQueriesStayBoundAcrossNavigationAndSubsets() async throws {
+    let (model, service) = try await countSession("findExact")
+    await model.showCountIdentities()
+    for option in model.identityCounts.options {
+        await model.showCounts(for: option)
+        await model.showIdentityLabels(in: model.identityCounts)
+        let catalog = try #require(model.identityCounts.catalog)
+        #expect(await service.requests.last == "/api/workspace/labels")
+        let label = try #require(catalog.labels.first)
+        let before = await service.requests
+        await model.chooseIdentityLabel(.init(id: label.id, name: "Other"), in: catalog)
+        #expect(await service.requests == before)
+        await model.chooseIdentityLabel(label, in: catalog)
+        let initial = try #require(model.identityCounts.mail)
+        let row = try #require(initial.rows.first)
+        #expect(!row.canReadText && !initial.canVerify(row) && row.origin == .inbox)
+        await model.reviseIdentityMail(initial, .subset(.unread))
+        let unread = try #require(model.identityCounts.mail)
+        await model.reviseIdentityMail(unread, .search(fieldsForIdentity()))
+        let searched = try #require(model.identityCounts.mail)
+        #expect(searched.subset == .unread && searched.label == label && searched.rows.count == 1)
+        await model.reviseIdentityMail(searched, .subset(.starred))
+        await model.moreIdentityMail()
+        let next = try #require(model.identityCounts.mail)
+        #expect(next.rows.count == 2 && next.subset == .starred && next.query == searched.query)
+        await model.reviseIdentityMail(next, .clear)
+        let cleared = try #require(model.identityCounts.mail)
+        #expect(cleared.rows.count == 1 && cleared.subset == .starred && cleared.query.isEmpty && cleared.label == label)
+        let count = await service.requests.count
+        await model.openIdentityText(row)
+        await model.verifyIdentityText(row)
+        await model.reviseIdentityMail(initial, .reload)
+        #expect(await service.requests.count == count)
+        model.backToCounts()
+        model.closeIdentityLabels()
+        await model.chooseIdentityLabel(label, in: catalog)
+        #expect(await service.requests.count == count)
+        #expect(model.identityCounts.mail == nil && model.identityCounts.selected == option)
+        model.backToCountIdentities()
+    }
+    #expect(model.inboxUnreadCount == 8 && !model.mailboxEditsEnabled)
+}
+
+@Test @MainActor func identityLabelInvalidationDropsOldPages() async throws {
+    for mode in ["findExactLate", "findExactExpired", "findExactRename"] {
+        let (model, service) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first)
+        await model.showCounts(for: option)
+        await model.showIdentityLabels(in: model.identityCounts)
+        let catalog = try #require(model.identityCounts.catalog)
+        let label = try #require(catalog.labels.first)
+        let choose = Task { await model.chooseIdentityLabel(label, in: catalog) }
+        if mode == "findExactLate" {
+            for _ in 0..<4000 {
+                if await service.waiting { break }
+                await Task.yield()
+            }
+            try #require(await service.waiting)
+            model.backToCountIdentities()
+            await service.resume()
+        }
+        await choose.value
+        if mode == "findExactRename" {
+            #expect(model.identityCounts.mail?.rows.count == 1)
+            await model.moreIdentityMail()
+            #expect(model.identityCounts.mail?.rows.isEmpty == true && model.identityCounts.mail?.failed == true)
+            #expect(await service.requests.last == "/api/workspace/labels")
+        } else {
+            #expect(model.identityCounts.mail == nil && model.identityCounts.catalog == nil)
+            #expect((model.status == .ready) == (mode == "findExactLate"))
+            #expect(await service.requests.allSatisfy { !$0.contains("folder=label") })
+        }
+    }
+}
+
+@Test @MainActor func identityLabelRequiresExactCatalogIDNameEchoAndSubset() async throws {
+    for mode in ["findExactInvalidID", "findExactWrongName", "findExactWrongID", "findExactScope",
+                 "findExactMissing", "findExactRead", "findExactNoStar"] {
+        let (model, service) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first)
+        await model.showCounts(for: option)
+        await model.showIdentityLabels(in: model.identityCounts)
+        let catalog = try #require(model.identityCounts.catalog)
+        if mode == "findExactInvalidID" {
+            #expect(catalog.failed && catalog.labels.isEmpty)
+            #expect(await service.requests.last == "/api/workspace/labels")
+            continue
+        }
+        let label = try #require(catalog.labels.first)
+        await model.chooseIdentityLabel(label, in: catalog)
+        if mode == "findExactRead" || mode == "findExactNoStar" {
+            let initial = try #require(model.identityCounts.mail)
+            #expect(initial.rows.count == 1)
+            await model.reviseIdentityMail(initial, .subset(mode == "findExactRead" ? .unread : .starred))
+        }
+        let failed = try #require(model.identityCounts.mail)
+        #expect(failed.failed && failed.rows.isEmpty && !failed.hasMore && failed.label == label)
     }
 }
 #endif

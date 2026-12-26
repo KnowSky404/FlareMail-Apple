@@ -8,7 +8,8 @@ public struct IdentityMail: Sendable {
     }
 
     public enum Scope: String, CaseIterable, Sendable {
-        case inbox, unread, archive, sent, drafts, starred
+        case inbox, unread, archive, sent, drafts, starred, label
+        var isCollection: Bool { self == .starred || self == .label }
         var folder: String { self == .unread ? "inbox" : rawValue }
         var filter: String { self == .unread ? "unread" : "all" }
     }
@@ -42,14 +43,16 @@ public struct IdentityMail: Sendable {
     }
 
     public enum Action: Sendable {
-        case reload, clear, category(Category), search(MailboxSearchForm)
+        case reload, clear, category(Category), search(MailboxSearchForm), subset(MailCollection.Filter)
     }
     public static func canSearch(_ form: MailboxSearchForm) -> Bool {
         guard let query = form.query else { return false }
         return !query.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
     }
 
-    var requiresTypedPage: Bool { criteria != nil || scope == .starred }
+    var requiresTypedPage: Bool { criteria != nil || scope.isCollection }
+    public let label: MailCollection.Label?
+    public let subset: MailCollection.Filter
     public let criteria: MailboxSearchForm?
     public var query: String { criteria?.query ?? "" }
     public let scope: Scope
@@ -62,7 +65,10 @@ public struct IdentityMail: Sendable {
     private(set) var cursor: String?
     private var cursors: Set<String> = []
 
-    init(scope: Scope, category: Category, criteria: MailboxSearchForm? = nil) {
+    init(scope: Scope, category: Category, criteria: MailboxSearchForm? = nil,
+         label: MailCollection.Label? = nil, subset: MailCollection.Filter = .all) {
+        self.label = label
+        self.subset = subset
         self.criteria = criteria
         self.scope = scope
         self.category = category
@@ -95,7 +101,14 @@ public struct IdentityMail: Sendable {
         struct Payload: Decodable {
             struct Scope: Decodable {
                 let section: String
-                let labelId: Page.Null
+                struct LabelEcho: Decodable {
+                    let id: String?
+                    init(from decoder: Decoder) throws {
+                        let field = try decoder.singleValueContainer()
+                        id = field.decodeNil() ? nil : try field.decode(String.self)
+                    }
+                }
+                let labelId: LabelEcho
             }
             let page: Scope
         }
@@ -121,7 +134,7 @@ public struct IdentityMail: Sendable {
         func searchScope(_ page: IdentityMail, option: IdentityCounts.Option,
                          names: [String: String], addresses: Set<String>) -> ActiveSearchScope? {
             let inbox = page.scope.folder == "inbox"
-            guard page.criteria != nil, page.scope != .archive, page.scope != .starred,
+            guard page.criteria != nil, page.scope != .archive, !page.scope.isCollection,
                   let address = inbox ? recipientAddressId : senderAddressId,
                   let saved = names[address],
                   let mailbox = (inbox ? toEmail : fromEmail)?.value,
@@ -135,10 +148,16 @@ public struct IdentityMail: Sendable {
                                      read: read, starred: starred, deliveryStatus: deliveryStatus)
         }
 
-        // Cross-folder Starred rows never carry a text, proof or action target.
-        private func starredOrigin(names: [String: String]) throws -> MailCollection.Row.Folder {
+        // Neither cross-folder section grants a text, proof or action target.
+        private func collectionOrigin(_ page: IdentityMail, names: [String: String]) throws -> MailCollection.Row.Folder {
             let invalid = PREPasswordSession.Failure.invalidResponse
-            guard starred?.value == true else { throw invalid }
+            guard let isStarred = starred?.value else { throw invalid }
+            if page.scope == .label {
+                guard let label = page.label, let userLabels,
+                      userLabels.contains(where: { $0.id == label.id && $0.name.utf8.elementsEqual(label.name.utf8) }),
+                      page.subset != .unread || (!read && folder != "drafts"),
+                      page.subset != .starred || isStarred else { throw invalid }
+            } else if !isStarred { throw invalid }
             if source == "inbound" {
                 guard id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil else { throw invalid }
             } else {
@@ -172,9 +191,9 @@ public struct IdentityMail: Sendable {
             let target: MailCollection.Target?
             var origin: MailCollection.Row.Folder?
             switch scope {
-            case .starred:
+            case .starred, .label:
                 guard typedOwner != nil, proof == nil else { throw invalid }
-                origin = try starredOrigin(names: names)
+                origin = try collectionOrigin(page, names: names)
                 target = nil
             case .inbox, .archive, .unread:
                 guard folder == "inbox", let recipientAddressId, recipientAddressId.utf8.allSatisfy({ $0 < 128 }),
@@ -225,11 +244,12 @@ public struct IdentityMail: Sendable {
         if requiresTypedPage {
             let typed = try JSONDecoder().decode(Typed.self, from: data)
             guard option.owner != nil, directory.options.contains(option), criteria == nil || !query.isEmpty,
-                  typed.data.page.section == scope.folder
+                  typed.data.page.section == scope.folder, typed.data.page.labelId.id == label?.id,
+                  scope == .label ? (label?.valid == true && category == .all) : (label == nil && subset == .all)
             else { throw PREPasswordSession.Failure.invalidResponse }
         }
         guard envelope.ok, page.identityFilter.kind == option.kind, page.identityFilter.id == option.key,
-              page.folder == scope.folder, page.filter == scope.filter, page.category == category.rawValue, page.query.utf8.elementsEqual(query.utf8),
+              page.folder == scope.folder, page.filter == (scope == .label ? subset.rawValue : scope.filter), page.category == category.rawValue, page.query.utf8.elementsEqual(query.utf8),
               category == .all || page.messages.allSatisfy({ $0.inboxCategory == category.rawValue }),
               page.limit == 20, page.messages.count <= 20, page.hasMore == (page.nextCursor != nil),
               !page.hasMore || !page.messages.isEmpty,

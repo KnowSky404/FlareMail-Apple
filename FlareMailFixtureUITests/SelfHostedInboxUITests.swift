@@ -631,6 +631,61 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(inbox.value as? String, "1 unread")
     }
 
+    @MainActor func testIdentityLabelsKeepMembershipAndFilterAcrossSearch() throws {
+        let app = launchReadOnlyFixture(identityProof: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let counts = app.buttons["drawer-counts"]
+        XCTAssertTrue(counts.waitForExistence(timeout: 8))
+        if !counts.isHittable { app.swipeUp() }
+        counts.tap()
+        let domain = app.buttons["example.test"]
+        XCTAssertTrue(domain.waitForExistence(timeout: 8))
+        domain.tap()
+        let labels = app.buttons["identity-labels"]
+        XCTAssertTrue(labels.waitForExistence(timeout: 8))
+        labels.tap()
+        let travel = app.buttons["Travel"]
+        XCTAssertTrue(travel.waitForExistence(timeout: 8))
+        travel.tap()
+        let subject = app.staticTexts["Alpha incident"]
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        let name = app.staticTexts["identity-label-name"]
+        XCTAssertEqual(name.label, "Travel")
+        XCTAssertTrue(app.staticTexts["example.test"].exists)
+        XCTAssertFalse(app.buttons["identity-read-text"].exists || app.buttons["identity-search-verify"].exists)
+        let filter = app.buttons["identity-label-filter"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 8))
+        filter.tap()
+        app.buttons["Starred"].tap()
+        let draft = app.staticTexts["Draft alert"]
+        XCTAssertTrue(app.staticTexts["Inbound alert"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        app.buttons["identity-search"].tap()
+        let field = app.textFields["search-criterion-subject"]
+        _ = try XCTUnwrap(revealFormElement(app, field) ? field : nil)
+        field.tap()
+        field.typeText("alert")
+        app.buttons["identity-search-apply"].tap()
+        let applied = app.staticTexts["identity-applied-query"]
+        XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        XCTAssertEqual(applied.label, #"subject:"alert""#)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "starred-origin").allElementsBoundByIndex.map(\.label), ["Drafts"])
+        XCTAssertFalse(subject.exists || app.buttons["identity-read-text"].exists || app.buttons["identity-search-verify"].exists)
+        app.buttons["identity-search-clear"].tap()
+        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        XCTAssertTrue(draft.exists)
+        XCTAssertFalse(applied.exists || app.staticTexts["Inbound alert"].exists)
+        XCTAssertEqual(name.label, "Travel")
+        app.buttons["Back to labels"].tap()
+        XCTAssertTrue(travel.waitForExistence(timeout: 8))
+        app.buttons["Back to counts"].tap()
+        XCTAssertTrue(labels.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["example.test"].exists)
+    }
+
     @MainActor func testIdentityStarredPreservesScopeAcrossSearchAndClear() throws {
         let app = launchReadOnlyFixture(identityProof: true)
         let drawer = app.buttons["open-mailbox-drawer"]

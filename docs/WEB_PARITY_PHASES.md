@@ -1318,3 +1318,29 @@ and optional q and cursor. No new endpoint or permission.
   repeated or conflicting pages. Drop prior hits on failed recheck. Retire
   unauthorized sessions. Never open a generic detail, verify a different
   folder's proof, edit a draft, load a file or mark read from this list.
+
+### P1-IL v1 · Exact label browsing by identity · C2 / R2
+
+One Apple writer and independent exact review. Pinned Web
+758d8f820f59c90417e6c452a302727c07bd36f6, hooks.server.ts, workspace-api.ts,
+api/workspace/labels and mailbox GET, workspace/mailbox-query.ts,
+mailbox.ts (finishPage, loadCrossFolderMailboxPage), db/labels.ts and
+db/mailbox.ts. A label search expression can also match indexed text.
+An exact label section requires folder=label and the catalog ID.
+
+- IL1. From a saved identity with a verified Owner, explicitly open the
+  Owner's read-only label catalog. Keep this separate from editing labels
+  and the global collection. Opening the catalog requests no messages.
+  Retain the selected identity across selection, search, paging and Back.
+- IL2. Recheck directory and exact label ID and byte-for-byte name before
+  every mailbox page. Require the identity, folder, section, category,
+  label, query, subset and null delivery filter echo. Apply ISF2 mixed
+  folder checks with exact user label membership instead of requiring a
+  star. Reject ambiguous names, missing associations and cross-scope rows.
+  The directory, catalog and page have no shared revision. A concurrent
+  rename can require returning to the catalog and refreshing it.
+- IL3. All, Unread and Starred combine with a submitted field search.
+  Clearing terms preserves the subset and exact label. Invalidate old
+  requests and cursors on changes. Drop results on verification failure.
+  Require a new selection after leaving the identity. No proof, body,
+  attachment, automatic read, mailbox mutation or fallback to global mail.

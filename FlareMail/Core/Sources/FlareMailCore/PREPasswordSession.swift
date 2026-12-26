@@ -1541,13 +1541,21 @@ extension PREPasswordSession {
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
     func identityMail(for option: IdentityCounts.Option, scope: IdentityMail.Scope,
-                      category: IdentityMail.Category, query: String, cursor: String?) async throws -> Data {
+                      category: IdentityMail.Category, query: String, cursor: String?,
+                      label: MailCollection.Label?, subset: MailCollection.Filter) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         var items = [URLQueryItem(name: "folder", value: scope.folder),
                      URLQueryItem(name: "identity", value: option.id),
                      URLQueryItem(name: "limit", value: "20")]
-        if scope == .unread { items.append(.init(name: "filter", value: scope.filter)) }
+        if scope == .label {
+            guard option.supportsSearch, let label, label.valid else { throw Failure.invalidResponse }
+            items.append(.init(name: "label", value: label.id))
+            if subset != .all { items.append(.init(name: "filter", value: subset.rawValue)) }
+        } else {
+            guard label == nil, subset == .all else { throw Failure.invalidResponse }
+            if scope == .unread { items.append(.init(name: "filter", value: scope.filter)) }
+        }
         if category != .all {
             guard scope.folder == "inbox" else { throw Failure.invalidResponse }
             items.append(.init(name: "category", value: category.rawValue))

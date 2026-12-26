@@ -198,3 +198,11 @@ the selected name and Starred title visible. Show the original folder on
 each row with the subject, time, unread state and label names. Explain
 that this list contains summaries. Keep search and clear inside the same
 identity. Leave the Owner-wide All starred destination separate.
+
+### Labels by identity
+
+Open Labels from the counts toolbar so existing rows stay in place. The catalog
+belongs to the Owner. Keep the identity and selected label visible when
+browsing summaries or editing search fields. Show the origin folder and
+the current subset. Clear search keeps the subset. Back returns to labels
+and then to counts. Keep mutation controls out of this browser.
