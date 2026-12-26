@@ -158,3 +158,10 @@ server review beside the frozen preview. Name the instance and original draft
 at confirmation. Keep Bcc hidden. Distinguish historical commit, conflict and
 unknown outcome. Offer a receipt lookup only after uncertainty. Never suggest
 retrying or imply a message was sent.
+
+### Verified Sent text attachments
+
+Keep file metadata visible when the user checks an eligible file. Offer one
+download decision at a time, directly below its name, size and expected hash.
+Show verified UTF-8 text literally with an explicit hide control. Never show
+partial contents, launch a viewer or infer that integrity makes text trusted.

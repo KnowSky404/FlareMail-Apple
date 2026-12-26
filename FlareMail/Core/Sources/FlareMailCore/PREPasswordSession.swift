@@ -12,6 +12,9 @@ actor PREPasswordSession {
         let status: Int
         let body: Data
         var htmlUTF8 = false
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        var fileHeaders: [String: String] = [:]
+        #endif
     }
 
     typealias Transport = @Sendable (URLRequest) async throws -> Reply
@@ -988,6 +991,35 @@ extension PREPasswordSession {
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if url.path.hasSuffix("/export") {
+                    let binary = request.value(forHTTPHeaderField: "X-Attachment-Revision") != nil
+                    let bound = binary ? SentFileSelection.maximum : SentFileSelection.metadataLimit
+                    let (stream, response) = try await session.bytes(for: request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status: http.statusCode, body: Data()) }
+                    var headers: [String: String] = [:]
+                    for key in ["content-type", "content-length", "content-disposition", "content-digest",
+                                "x-attachment-revision", "content-encoding", "content-range"] {
+                        headers[key] = http.value(forHTTPHeaderField: key)
+                    }
+                    guard http.expectedContentLength <= bound, headers["content-range"] == nil else {
+                        throw Failure.invalidResponse
+                    }
+                    var limit = bound
+                    if binary {
+                        guard let length = headers["content-length"], let n = Int(length), (0...bound).contains(n),
+                              String(n) == length, headers["content-type"] == "application/octet-stream",
+                              headers["content-encoding"] == nil || headers["content-encoding"] == "identity",
+                              headers["x-attachment-revision"] == request.value(forHTTPHeaderField: "X-Attachment-Revision")
+                        else { throw Failure.invalidResponse }
+                        limit = n
+                    } else if http.mimeType?.lowercased() != "application/json" {
+                        throw Failure.invalidResponse
+                    }
+                    let data = try await SentFileSelection.boundedBytes(stream, exactLength: binary ? limit : nil)
+                    return Reply(status: 200, body: data, fileHeaders: headers)
+                }
                 if request.value(forHTTPHeaderField: "Accept") == "text/html" {
                     let (bytes, response) = try await session.bytes(for: request)
                     defer { bytes.task.cancel() }
@@ -1301,6 +1333,47 @@ extension PREPasswordSession {
         let result = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard result.status == 200 else { throw Failure.invalidResponse }
         return try SentDeliveryTimeline(result.data, target: target, status: status)
+    }
+
+    private func sentFileGET(_ target: SentDetailTarget, file: SentAttachmentSummary,
+                             selection: SentFileSelection?) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed, !target.isSearch, file.supportsTextDownload,
+              target.id.wholeMatch(of: #/[a-zA-Z0-9_-]{1,128}/#) != nil else { throw Failure.denied }
+        let path = "/api/workspace/messages/\(target.id)/attachments/\(file.id)/export"
+        let url = serviceOrigin.url.appending(path: path).appending(queryItems: [
+            .init(name: "entityKind", value: "message"), .init(name: "folder", value: "sent"),
+            .init(name: "mode", value: selection == nil ? "metadata" : "download")
+        ])
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if let selection {
+            request.setValue(selection.revision, forHTTPHeaderField: "X-Attachment-Revision")
+            request.setValue(file.sha256, forHTTPHeaderField: "X-Attachment-SHA256")
+        }
+        let stamp = generation
+        let response = try await exchange(request)
+        guard stamp == generation, authenticated, !closed else { throw Failure.denied }
+        if response.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+        }
+        try Task.checkCancellation()
+        guard response.status == 200 else { throw Failure.invalidResponse }
+        return response
+    }
+
+    func checkSentFile(_ target: SentDetailTarget, file: SentAttachmentSummary) async throws -> SentFileSelection {
+        let result = try await sentFileGET(target, file: file, selection: nil)
+        return try SentFileSelection(target, file, metadata: result.body)
+    }
+
+    func downloadSentText(_ selection: SentFileSelection) async throws -> String? {
+        let result = try await sentFileGET(selection.target, file: selection.file, selection: selection)
+        return selection.verifiedText(result.body, headers: result.fileHeaders)
     }
 
     func typedSentContent(_ target: SentDetailTarget) async throws -> SentMessageContent {
