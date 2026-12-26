@@ -6,7 +6,7 @@ public struct DraftRecipients: Decodable, Identifiable, Sendable {
     public let id = UUID()
     public let to, cc, bcc: [String]
 
-    private struct Entry: Decodable {
+    struct Entry: Decodable, Sendable {
         let name, email: String
 
         var valid: Bool {

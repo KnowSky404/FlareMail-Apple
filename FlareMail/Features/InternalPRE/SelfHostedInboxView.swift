@@ -2763,7 +2763,87 @@ private struct DraftRecipientReview: View {
     }
 }
 
+private struct LocalDraftStageView: View {
+    @State var draft: LocalDraftStage
+    let close: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var preview: LocalDraftStage.Preview?
+    @State private var discarding = false
+
+    var body: some View {
+        Group {
+            if phase == .active {
+                Form {
+                    Section {
+                        Text("Local changes only. Closing discards them. Nothing is saved or sent.")
+                            .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                        if let preview {
+                            Text(verbatim: preview.subject).font(.headline)
+                            if preview.body.isEmpty { Text("No plain text available.") }
+                            else { Text(verbatim: preview.body) }
+                        } else {
+                            TextField("Subject", text: $draft.subject, axis: .vertical)
+                                .accessibilityIdentifier("local-draft-subject")
+                            TextEditor(text: $draft.body)
+                                .accessibilityLabel("Message body")
+                                .frame(minHeight: 120)
+                            if draft.isDirty && draft.preview == nil {
+                                Text("Check text limits, leading or trailing spaces, and the subject. The subject must be named and fit 998 bytes. The body must fit 256 KiB.")
+                                    .font(.footnote).foregroundStyle(FlareMailDesign.warning)
+                            }
+                        }
+                    }
+                    Section("Saved headers") {
+                        field("From", draft.fromName, draft.fromEmail)
+                        field("Reply-To", "")
+                        DraftRecipientReview(recipients: draft.recipients).id(preview != nil)
+                        if let id = draft.messageID { field("Message ID", id) }
+                        if let parent = draft.inReplyTo { field("In-Reply-To", parent) }
+                        if let refs = draft.references { field("References", refs) }
+                    }
+                }
+                .autocorrectionDisabled()
+                .writingToolsBehavior(.disabled)
+                .scrollDismissesKeyboard(.interactively)
+                .privacySensitive()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") {
+                            if draft.isDirty { discarding = true } else { close() }
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if preview != nil {
+                            Button("Continue editing") { preview = nil }
+                        } else {
+                            Button("Preview changes") { preview = draft.preview }
+                                .disabled(draft.preview == nil)
+                        }
+                    }
+                }
+            } else {
+                Color.clear.accessibilityHidden(true)
+            }
+        }
+        .alert("Discard local changes?", isPresented: $discarding) {
+            Button("Keep editing", role: .cancel) {}
+            Button("Discard local changes", role: .destructive) { close() }
+        }
+    }
+
+    private func field(_ label: LocalizedStringKey, _ values: String...) -> some View {
+        VStack(alignment: .leading) {
+            Text(label).font(.caption).foregroundStyle(FlareMailDesign.secondaryText)
+            if values.allSatisfy(\.isEmpty) { Text("None") }
+            ForEach(values.indices, id: \.self) { index in
+                if !values[index].isEmpty { Text(verbatim: values[index]) }
+            }
+        }
+    }
+}
+
 private struct ServerDraftBrowser: View {
+    @State private var localID: UUID?
     let model: SelfHostedInbox
     @Environment(\.scenePhase) private var draftPhase
     @Environment(\.dismiss) private var dismiss
@@ -2847,13 +2927,22 @@ private struct ServerDraftBrowser: View {
     var body: some View {
         NavigationStack {
             Group {
-                if editingSearch {
+                if let localID, let stage = model.localDraftStage, stage.id == localID {
+                    LocalDraftStageView(draft: stage) { self.localID = nil }.id(localID)
+                } else if editingSearch {
                     searchForm
                 } else if let row = model.selectedServerDraft, let text = model.serverDraftText {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(verbatim: row.subject).font(.title2.bold())
                             if let token = model.draftCheckToken { versionReview(row, token: token) }
+                            if let stage = model.localDraftStage {
+                                Button("Edit locally") {
+                                    guard draftPhase == .active, model.localDraftStage?.id == stage.id else { return }
+                                    localID = stage.id
+                                }
+                                .buttonStyle(.bordered)
+                            }
                             if let recipients = model.serverDraftRecipients {
                                 DraftRecipientReview(recipients: recipients).id(recipients.id)
                             } else {
@@ -2907,7 +2996,9 @@ private struct ServerDraftBrowser: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if editingSearch {
+                    if localID != nil {
+                        EmptyView()
+                    } else if editingSearch {
                         Button("Cancel") { editingSearch = false }
                     } else if model.selectedServerDraft != nil {
                         Button("Back to drafts") { model.closeServerDraft() }
@@ -2944,8 +3035,12 @@ private struct ServerDraftBrowser: View {
         .onChange(of: model.status) { _, status in
             if status != .ready { dismiss() }
         }
+        .interactiveDismissDisabled(localID != nil)
+        .onChange(of: model.localDraftStage?.id) { _, current in
+            if current != localID { localID = nil }
+        }
         .onChange(of: draftPhase) { _, phase in
-            if phase != .active {
+            if phase != .active && localID == nil {
                 request?.cancel()
                 model.closeServerDraft()
             }

@@ -141,6 +141,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
         let text: String
         let recipients: DraftRecipients?
         let version: DraftVersion?
+        let localStage: LocalDraftStage?
     }
 
     func snapshot(_ data: Data, owner: String?, requireStar: Bool, comparing: Snapshot? = nil) throws -> Snapshot {
@@ -157,7 +158,16 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
             else { throw PREPasswordSession.Failure.invalidResponse }
         }
         let recipients = try? JSONDecoder().decode(Envelope<Fields>.self, from: data).data.message
+        let stage = version.flatMap { receipt in
+            recipients.flatMap { LocalDraftStage(data, version: receipt, recipients: $0,
+                                                 subject: row.subject, body: result.data.text) }
+        }
         if let previous = comparing {
+            if version == previous.version {
+                guard stage == nil && previous.localStage == nil ||
+                      (stage.flatMap { current in previous.localStage.map { current.agrees(with: $0) } } == true)
+                else { throw PREPasswordSession.Failure.invalidResponse }
+            }
             guard let version, let old = previous.version, old.ownerUserId == owner, old.id == row.id,
                   version.attachmentRevision >= old.attachmentRevision,
                   version.updatedAt > old.updatedAt || (version == old &&
@@ -167,7 +177,7 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
                     recipients?.bcc == previous.recipients?.bcc)
             else { throw PREPasswordSession.Failure.invalidResponse }
         }
-        return Snapshot(row: row, text: result.data.text, recipients: recipients, version: version)
+        return Snapshot(row: row, text: result.data.text, recipients: recipients, version: version, localStage: stage)
     }
 
     func text(_ data: Data, expectedSenderID: String? = nil, requireStar: Bool = false) throws -> String {

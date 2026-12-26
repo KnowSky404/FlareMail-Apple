@@ -828,6 +828,50 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Load more messages"].exists)
     }
 
+    @MainActor func testStageDraftPreviewReturnsToEditsAndConfirmsDiscard() throws {
+        let app = launchReadOnlyFixture(versionedDraft: true)
+        selectWorkspaceTab(app, "Drafts")
+        let browse = app.buttons["View server drafts"]
+        _ = try XCTUnwrap(revealFormElement(app, browse) ? browse : nil)
+        browse.tap()
+        let row = app.buttons["server-draft-row"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let edit = app.buttons["Edit locally"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        edit.tap()
+        let preview = app.buttons["Preview changes"]
+        let subject = app.textFields["local-draft-subject"]
+        let blind = app.staticTexts["blind@example.invalid"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertFalse(preview.isEnabled || blind.exists)
+        XCTAssertTrue(app.staticTexts["library@example.invalid"].exists)
+        XCTAssertTrue(app.staticTexts["<prev@example.invalid>"].exists)
+        app.buttons["Show Bcc"].tap()
+        XCTAssertTrue(blind.waitForExistence(timeout: 5))
+        subject.tap()
+        subject.typeText("[revised]")
+        let updated = try XCTUnwrap(subject.value as? String)
+        XCTAssertEqual(updated.components(separatedBy: "[revised]").count, 2)
+        XCTAssertEqual(updated.replacingOccurrences(of: "[revised]", with: ""), "Library request")
+        XCTAssertTrue(preview.isEnabled)
+        preview.tap()
+        XCTAssertTrue(app.staticTexts[updated].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Opened draft text"].exists)
+        XCTAssertFalse(blind.exists || app.buttons["Send"].exists || app.buttons["Save"].exists)
+        app.buttons["Continue editing"].tap()
+        XCTAssertTrue(subject.waitForExistence(timeout: 5))
+        XCTAssertEqual(subject.value as? String, updated)
+        app.buttons["Close"].tap()
+        app.buttons["Keep editing"].tap()
+        XCTAssertEqual(subject.value as? String, updated)
+        app.buttons["Close"].tap()
+        app.buttons["Discard local changes"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Library request"].exists)
+        XCTAssertFalse(app.staticTexts[updated].exists || blind.exists)
+    }
+
     @MainActor func testActiveDraftChecksAndSwitchesWithoutSaving() throws {
         let app = launchReadOnlyFixture(versionedDraft: true)
         selectWorkspaceTab(app, "Drafts")

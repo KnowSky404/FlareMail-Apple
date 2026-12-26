@@ -962,3 +962,30 @@ Never probe with a selector that an older deployment could ignore.
   confirmation, an immutable submission, preserved newer local edits and
   read-back reconciliation without replay on unknown outcomes. No durable
   command history or exactly-once creation is available.
+
+### P0-DS v1 · Stage a plain-text change locally · C2 / R2
+
+One Apple writer, synthetic tests and independent exact review. [Web
+a2969c2](https://github.com/KnowSky404/FlareMail/tree/a2969c27231cf36d27c551ff2f518a9e14c80c57)
+is source evidence. draft.ts reconstructs From and empties Reply-To.
+domain/mail/compose.ts trims text and normalizes RFC fields. shared.ts
+maps the unnamed subject to a placeholder. Attachment membership has a
+separate lifecycle. A successful read cannot attest the original database
+representation or the sender currently resolved on a future POST.
+
+- DS1. Only the current unfiltered DV1 opening with its Owner-bound
+  receipt may seed an in-memory text change. Keep the selected sender ID,
+  displayed From, validated named To/Cc/Bcc groups, canonical thread fields,
+  empty Reply-To, exact original text and version tuple immutable. Reject
+  HTML, files, incomplete groups, ambiguous identity, noncanonical inputs
+  and unknown message fields. Retain the existing reader for these cases.
+- DS2. Edit subject and body only. Detect byte changes. Freeze an explicit
+  preview, allow further edits and confirm discard. Keep the server reading
+  unchanged. Reset Bcc when switching views, mask on inactivity and clear
+  on exit or retirement. No persistence or additional requests.
+- DS3. Exercise a pure replacement encoder against synthetic Web validators
+  and mapping. Include explicit inline null, every recipient group, sender ID,
+  RFC fields and observed versions. No transport or save. A future update
+  needs separate session permission and consent, a fresh unchanged source
+  and sender check, CAS, acknowledgement validation and reconciliation on
+  uncertainty without replay. Preserve newer edits across all outcomes.

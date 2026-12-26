@@ -1119,6 +1119,12 @@ public final class SelfHostedInbox {
     public var selectedServerDraft: ActiveDraft? { visibleDraft?.row }
     public var serverDraftText: String? { visibleDraft?.text }
     public var serverDraftRecipients: DraftRecipients? { visibleDraft?.recipients }
+    public var localDraftStage: LocalDraftStage? {
+        guard !retired, status == .ready, !serverDraftLoading, draftCheckToken != nil,
+              draftComparison != .available, let visibleDraft,
+              visibleDraft.version?.ownerUserId == draftOwner else { return nil }
+        return visibleDraft.localStage
+    }
     public var draftCheckToken: UUID? {
         guard !draftSearch.applied, let openedDraft, openedDraft.version != nil else { return nil }
         return openedDraft.token

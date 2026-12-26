@@ -471,10 +471,12 @@ private actor DraftVersionFixture {
         return .init(status: 200, body: Data("""
         {"ok":true,"data":{"message":{"folder":"drafts","id":"draft-sample","source":"workspace","subject":"\(subject)",
         "deliveryStatus":"draft","sentAt":"\(stamp)","body":"\(text)","toEmail":"","cc":"","bcc":"blind@example.invalid",
+        "fromName":"Library","fromEmail":"library@example.invalid","senderAddressId":"sender-a",
+        "hasAttachments":false,"html":"","starred":true,"replyToAddresses":[],"inReplyTo":"<prev@example.invalid>",
         "toAddresses":[],"ccAddresses":[],"bccAddresses":[{"name":"","email":"blind@example.invalid"}]},
         "receipt":{"version":1,"entityKind":"draft","ownerUserId":"fixture","folder":"drafts","id":"draft-sample",
         "updatedAt":"\(stamp)","status":"active","bodyRevision":null,"attachmentRevision":0},
-        "bodyRevision":null,"attachmentRevision":0,"attachments":[]}}
+        "bodyRevision":null,"attachmentRevision":0,"html":"","attachments":[]}}
         """.utf8))
     }
 }
