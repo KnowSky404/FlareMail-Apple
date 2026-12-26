@@ -994,7 +994,8 @@ extension PREPasswordSession {
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" {
+                if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
+                    url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" {
                     let maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
                     let (stream, response) = try await session.bytes(for: request)
                     defer { stream.task.cancel() }
@@ -1010,7 +1011,7 @@ extension PREPasswordSession {
                     }
                     return Reply(status: 200, body: data)
                 }
-                if url.path.hasSuffix("/export") {
+                if url.path.hasSuffix("/export") || url.path.hasSuffix("/export/v3") {
                     let binary = request.value(forHTTPHeaderField: "X-Attachment-Revision") != nil
                     let bound = binary ? SentFileSelection.maximum : SentFileSelection.metadataLimit
                     let (stream, response) = try await session.bytes(for: request)
@@ -1019,7 +1020,7 @@ extension PREPasswordSession {
                     guard http.statusCode == 200 else { return Reply(status: http.statusCode, body: Data()) }
                     var headers: [String: String] = [:]
                     for key in ["content-type", "content-length", "content-disposition", "content-digest",
-                                "x-attachment-revision", "content-encoding", "content-range"] {
+                                "x-inbox-revision", "x-attachment-revision", "content-encoding", "content-range"] {
                         headers[key] = http.value(forHTTPHeaderField: key)
                     }
                     guard http.expectedContentLength <= bound, headers["content-range"] == nil else {
@@ -1368,9 +1369,13 @@ extension PREPasswordSession {
         var request = URLRequest(url: url)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let selection {
-            request.setValue(selection.revision, forHTTPHeaderField: "X-Attachment-Revision")
+            request.setValue(selection.pin.revision, forHTTPHeaderField: "X-Attachment-Revision")
             request.setValue(file.sha256, forHTTPHeaderField: "X-Attachment-SHA256")
         }
+        return try await checkedFileReply(request)
+    }
+
+    private func checkedFileReply(_ request: URLRequest) async throws -> Reply {
         let stamp = generation
         let response = try await exchange(request)
         guard stamp == generation, authenticated, !closed else { throw Failure.denied }
@@ -1393,6 +1398,62 @@ extension PREPasswordSession {
     func downloadSentText(_ selection: SentFileSelection) async throws -> String? {
         let result = try await sentFileGET(selection.target, file: selection.file, selection: selection)
         return selection.verifiedText(result.body, headers: result.fileHeaders)
+    }
+
+    func reviewInboundFile(_ target: InboundFileTarget, deadline: ContinuousClock.Instant) async throws -> InboundFileReview {
+        try Task.checkCancellation()
+        let url = serviceOrigin.url.appending(path: "/api/workspace/messages/\(target.id)/detail")
+            .appending(queryItems: [.init(name: "attachmentScope", value: "inbox-v3")])
+        guard authenticated, !closed, serviceOrigin.contains(url), .now < deadline else { throw Failure.denied }
+        let result = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        guard result.status == 200, .now < deadline else { throw Failure.invalidResponse }
+        return try InboundFileReview(target, data: result.data, session: generation, deadline: deadline)
+    }
+
+    private func current(_ review: InboundFileReview) -> Bool {
+        authenticated && !closed && !Task.isCancelled && generation == review.session && .now < review.deadline
+    }
+
+    func currentRecipient(_ review: InboundFileReview) async throws -> Bool {
+        guard current(review) else { return false }
+        let data = try await savedIdentityData()
+        guard current(review) else { return false }
+        return try review.matchesDirectory(data)
+    }
+
+    private func inboundFileGET(_ review: InboundFileReview, pin: TextFilePin?) async throws -> Reply {
+        guard current(review) else { throw Failure.denied }
+        let target = review.target
+        let path = "/api/workspace/messages/\(target.id)/attachments/\(target.file.id)/export/v3"
+        let url = serviceOrigin.url.appending(path: path).appending(queryItems: [
+            .init(name: "entityKind", value: "inbound"), .init(name: "folder", value: "inbox"),
+            .init(name: "mode", value: pin == nil ? "metadata" : "download")
+        ])
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue(review.inboxRevision, forHTTPHeaderField: "X-Inbox-Revision")
+        if let pin {
+            request.setValue(pin.revision, forHTTPHeaderField: "X-Attachment-Revision")
+            request.setValue(pin.sha256, forHTTPHeaderField: "X-Attachment-SHA256")
+        }
+        let result = try await checkedFileReply(request)
+        guard current(review) else { throw Failure.denied }
+        return result
+    }
+
+    func checkInboundFile(_ review: InboundFileReview) async throws -> TextFilePin {
+        let result = try await inboundFileGET(review, pin: nil)
+        let file = review.target.file
+        return try TextFilePin(owner: review.scope.ownerUserId, id: review.scope.id, scope: .inbox(review),
+                               fileID: file.id, filename: file.filename, size: file.size, metadata: result.body)
+    }
+
+    func downloadInboundText(_ choice: InboundFileSelection) async throws -> String? {
+        let reply = try await inboundFileGET(choice.review, pin: choice.pin)
+        guard reply.fileHeaders["x-inbox-revision"] == choice.review.inboxRevision else { return nil }
+        return choice.pin.verifiedText(reply.body, headers: reply.fileHeaders)
     }
 
     private func searchGET(_ scope: ActiveSearchScope, selection: ActiveSearchScope.Selection? = nil,

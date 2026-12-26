@@ -104,6 +104,7 @@ public actor ReadOnlyClient {
         fileprivate(set) var searchedHeaders: SentMetadata?
         fileprivate(set) var isSentSearchResult = false
         fileprivate(set) var inboxSearchScope: ActiveSearchScope?
+        fileprivate(set) var inboundFileScope: InboundFileScope?
         fileprivate var requiresSearchProof = false
 
         public var canShowSentMetadata: Bool {
@@ -252,6 +253,9 @@ public actor ReadOnlyClient {
 
         private enum CodingKeys: String, CodingKey { case body, envelopeRecipient, recipientAddressId, attachments, hasHtml }
         let hasHTML: Bool
+        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        let fileSet: InboundFileScope.Detail?
+        #endif
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -275,6 +279,9 @@ public actor ReadOnlyClient {
             }
             attachments = results
             hasOmittedAttachments = omitted
+            #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            fileSet = omitted || results.isEmpty ? nil : try? InboundFileScope.Detail(from: decoder)
+            #endif
         }
     }
 
@@ -415,7 +422,11 @@ public actor ReadOnlyClient {
             typedOwner = owner
             for index in page.messages.indices {
                 let row = page.messages[index]
-                page.messages[index].inboxSearchScope = ActiveSearchScope(inbox: projection, row: row, index: index)
+                if projection.query.isEmpty {
+                    page.messages[index].inboundFileScope = InboundFileScope(projection, row: row, index: index)
+                } else {
+                    page.messages[index].inboxSearchScope = ActiveSearchScope(inbox: projection, row: row, index: index)
+                }
             }
         }
         page.inboxProjection = nil

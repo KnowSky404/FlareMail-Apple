@@ -661,6 +661,87 @@ extension SelfHostedInbox {
                     "limit":20,"messages":[],"hasMore":false,"nextCursor":null}}}
                     """.utf8))
                 }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-inbound-file") {
+                    let base = "/api/workspace/messages/email:mail-1"
+                    if url.path == base + "/detail", url.query == "attachmentScope=inbox-v3",
+                       ProcessInfo.processInfo.arguments.contains("--fixture-file-unavailable") {
+                        return .init(status: 503, body: Data())
+                    }
+                    if url.path == "/api/workspace/mailbox", url.query == "folder=inbox" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox",
+                        "source":"inbound","inboxCategory":"primary","inboxCategoryOverride":null,"fromName":"sender",
+                        "fromEmail":"sender@example.test","toName":"owner","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test",
+                        "recipientAddressId":"addr","subject":"Field notes","preview":"原始邮件已写入 R2，后续可以补充正文解析与预览。","body":"",
+                        "sentAt":"2026-08-20T00:00:00Z","labels":["Inbound","Cloudflare"],"hasAttachments":true,"read":false,"starred":false,
+                        "messageId":"<notes@example.test>","inReplyTo":null,"references":null,"archivedAt":null,"searchHitFields":[],
+                        "entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"",
+                        "filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"metrics":{"inboxCount":1,
+                        "sentCount":0,"archiveCount":0,"draftsCount":0,"trashCount":0,"unreadCount":1,"starredCount":0,"queuedCount":0,
+                        "delayedCount":0,"failedCount":0,"bouncedCount":0,"complainedCount":0,"staleDeliveryCount":0}}}}
+                        """.utf8))
+                    }
+                    if url.path == base + "/detail", url.query == nil {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"detail":{"body":"Sample body","rawSize":0,"hasHtml":false,"envelopeRecipient":"owner@example.test",
+                        "recipientAddressId":"addr","toAddresses":[{"name":"","email":"owner@example.test"}],"ccAddresses":[],"replyTo":[],
+                        "date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>","inReplyTo":null,"references":null,"returnPath":null,
+                        "deliveredTo":null,"headers":[],"unsubscribe":null,"authenticationResults":[],"attachments":[{"id":"attachment-1",
+                        "filename":"中文.txt","contentType":"text/plain","size":21,"inline":false,"contentId":null,
+                        "downloadUrl":"/api/workspace/messages/email%3Amail-1/attachments/attachment-1"}]}}}
+                        """.utf8))
+                    }
+                    if url.path == "/api/workspace/mail-identities", url.query == nil {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"domains":[{"id":"domain","owner_user_id":"owner","domain_name":"example.test","enabled":1}],
+                        "addresses":[{"id":"addr","owner_user_id":"owner","domain_id":"domain","email":"owner@example.test","receive_enabled":1,
+                        "routing_state":"active","lifecycle_status":"active","deleted_at":null}]}}
+                        """.utf8))
+                    }
+                    if url.path == base + "/detail", url.query == "attachmentScope=inbox-v3" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"detail":{"inboxScope":{"version":3,"ownerUserId":"owner","id":"email:mail-1","entityKind":"inbound",
+                        "folder":"inbox","status":"active","recipientAddressId":"addr","domainId":"domain","envelopeRecipient":"owner@example.test",
+                        "sentAt":"2026-08-20T00:00:00Z","messageRevision":"c6a04c2dc5d92b876d4e0554e23a3a46fde937d1d4ff02a66cd5721ab2dbe4bb"},
+                        "body":"Sample body","rawSize":0,"hasHtml":false,"envelopeRecipient":"owner@example.test","recipientAddressId":"addr",
+                        "toAddresses":[{"name":"","email":"owner@example.test"}],"ccAddresses":[],"replyTo":[],"date":"2026-08-20T00:00:00Z",
+                        "messageId":"<notes@example.test>","inReplyTo":null,"references":null,"returnPath":null,"deliveredTo":null,"headers":[],
+                        "unsubscribe":null,"authenticationResults":[],"attachments":[{"id":"attachment-1",
+                        "inboxRevision":"i3.b4b2c1686694a14e631c4f6d2f35cf5995af22e191e48c32c868070c06278909","filename":"中文.txt",
+                        "contentType":"text/plain","size":21,"inline":false,"contentId":null,
+                        "downloadUrl":"/api/workspace/messages/email%3Amail-1/attachments/attachment-1"}]}}}
+                        """.utf8))
+                    }
+                    guard url.path == base + "/attachments/attachment-1/export/v3",
+                          request.value(forHTTPHeaderField: "X-Inbox-Revision") == "i3.b4b2c1686694a14e631c4f6d2f35cf5995af22e191e48c32c868070c06278909"
+                    else { return .init(status: 404, body: Data()) }
+                    if url.query == "entityKind=inbound&folder=inbox&mode=metadata" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"version":3,"inboxScope":{"version":3,"ownerUserId":"owner","id":"email:mail-1","entityKind":"inbound",
+                        "folder":"inbox","status":"active","recipientAddressId":"addr","domainId":"domain","envelopeRecipient":"owner@example.test",
+                        "sentAt":"2026-08-20T00:00:00Z","messageRevision":"c6a04c2dc5d92b876d4e0554e23a3a46fde937d1d4ff02a66cd5721ab2dbe4bb"},
+                        "inboxRevision":"i3.b4b2c1686694a14e631c4f6d2f35cf5995af22e191e48c32c868070c06278909","ownerUserId":"owner",
+                        "id":"email:mail-1","entityKind":"inbound","folder":"inbox","attachmentId":"attachment-1","filename":"中文.txt",
+                        "contentType":"text/plain","size":21,"inline":false,"contentId":null,"disposition":"attachment","state":"ready",
+                        "sha256":"fab9d3216a99294ef82ae2521e85f4422a11d145f280b7d2d4ecc62d02240d51",
+                        "exportRevision":"v3.64185f0d2d9dae32e0fc4190ef24790c61a300b6853e4def06c2c18d3f1efd27"}}
+                        """.utf8))
+                    }
+                    guard url.query == "entityKind=inbound&folder=inbox&mode=download",
+                          request.value(forHTTPHeaderField: "X-Attachment-Revision") == "v3.64185f0d2d9dae32e0fc4190ef24790c61a300b6853e4def06c2c18d3f1efd27",
+                          request.value(forHTTPHeaderField: "X-Attachment-SHA256") == "fab9d3216a99294ef82ae2521e85f4422a11d145f280b7d2d4ecc62d02240d51"
+                    else { return .init(status: 409, body: Data()) }
+                    let tamper = ProcessInfo.processInfo.arguments.contains("--fixture-file-tamper")
+                    return .init(status: 200, body: Data((tamper ? "合成 <b>text</b>✗" : "合成 <b>text</b>✓").utf8), fileHeaders: [
+                        "content-digest": "sha-256=:+rnTIWqZKU74KuJSHoX0QioR0UXygLfS1OzGLQIkDVE=:",
+                        "content-disposition": "attachment; filename=\"__.txt\"; filename*=UTF-8''%E4%B8%AD%E6%96%87.txt",
+                        "content-length": "21",
+                        "content-security-policy": "default-src 'none'; sandbox",
+                        "content-type": "application/octet-stream",
+                        "x-attachment-revision": "v3.64185f0d2d9dae32e0fc4190ef24790c61a300b6853e4def06c2c18d3f1efd27",
+                        "x-inbox-revision": "i3.b4b2c1686694a14e631c4f6d2f35cf5995af22e191e48c32c868070c06278909"
+                    ])
+                }
                 if ProcessInfo.processInfo.arguments.contains("--fixture-identity-proof") {
                     let mailbox = "/api/workspace/mailbox"
                     if url.path == mailbox, let page = identityLabelFixture(url) { return page }
