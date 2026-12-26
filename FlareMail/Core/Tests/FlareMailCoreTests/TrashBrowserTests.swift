@@ -38,6 +38,19 @@ private actor TrashServer {
         let draft = #"{"id":"shared","kind":"draft","deletedAt":"2026-01-01T10:00:00.000Z","originalFolder":"drafts","message":{"id":"shared","source":"workspace","folder":"drafts","subject":"Proposal","bcc":"private"}}"#
         var rows = first ? inbound + "," + sent : draft
         switch mode {
+        case "metadata", "badStamp", "badFlag", "deletion", "quarantine", "late401":
+            if mode == "late401" && !first {
+                await withCheckedContinuation { resume = $0 }
+                return .init(status: 401, body: Data())
+            }
+            rows = rows.replacingOccurrences(of: #""subject":"Return""#,
+                with: #""subject":"Réturn 旅行 +","sentAt":"2026-01-01T10:00:00Z","read":false,"starred":true"#)
+                .replacingOccurrences(of: #""subject":"Parcel""#, with: #""subject":"Parcel","read":true,"starred":false"#)
+                .replacingOccurrences(of: #""subject":"Proposal""#, with: #""subject":"Proposal","read":true,"starred":true"#)
+            if mode == "badStamp" { rows = rows.replacingOccurrences(of: "2026-01-01T10:00:00Z", with: "bad") }
+            if mode == "badFlag" { rows = rows.replacingOccurrences(of: #""read":false"#, with: #""read":1"#) }
+            if mode == "deletion" { rows = rows.replacingOccurrences(of: #""read":false"#, with: #""deletedAt":"other""#) }
+            if mode == "quarantine" { rows = rows.replacingOccurrences(of: #""read":false"#, with: #""quarantinedAt":"present""#) }
         case "empty": rows = ""
         case "duplicate": if !first { rows = sent }
         case "wrong": rows = rows.replacingOccurrences(of: "archive\"", with: "sent\"")
@@ -59,6 +72,75 @@ private actor TrashServer {
     await model.signIn(username: "fixture", password: "synthetic-only")
     try #require(model.status == .ready)
     return (model, fixture)
+}
+
+@Test @MainActor func trashFiltersAndMetadataStayOnLoadedRows() async throws {
+    let (model, server) = try await trashModel("metadata")
+    await model.loadTrash()
+    let first = try #require(model.trashRows.first)
+    #expect(first.kind == .inbound && first.read == false && first.starred == true)
+    #expect(first.messageTime == MailSummaryTimestamp.parse("2026-01-01T10:00:00Z"))
+    #expect(first.archiveTime == MailSummaryTimestamp.parse("2026-01-02T10:00:00.000Z"))
+    var filter = TrashSummary.Filter()
+    filter.subject = " return 旅行 + "
+    filter.folder = .archive
+    filter.flag = .unread
+    #expect(filter.results(in: model.trashRows).map(\.id) == [first.id])
+    filter.folder = .sent
+    #expect(filter.results(in: model.trashRows).isEmpty)
+    filter.folder = nil
+    for term in ["hidden", "is:trash", ".*", "email:1"] {
+        filter.subject = term
+        #expect(filter.results(in: model.trashRows).isEmpty)
+    }
+    filter.subject = ""
+    filter.flag = .starred
+    filter.folder = .drafts
+    #expect(filter.results(in: model.trashRows).isEmpty && model.hasMoreTrash)
+    #expect(await server.requests == ["limit=20"])
+    await model.loadTrash(more: true)
+    let draft = try #require(filter.results(in: model.trashRows).first)
+    #expect(draft.id == "draft:shared" && draft.kind == .draft && draft.read == nil)
+    filter.folder = nil
+    #expect(filter.results(in: model.trashRows).map(\.id) == ["inbound:email:1", "draft:shared"])
+    filter.flag = .all
+    #expect(!filter.active && filter.results(in: model.trashRows).count == 3)
+    #expect(await server.requests == ["limit=20", "limit=20&cursor=page_2-"])
+    await model.loadTrash()
+    #expect(model.trashRows.first?.observation != first.observation)
+    #expect(model.trashRows.first?.id == first.id && model.folder == .inbox)
+}
+
+@Test @MainActor func trashMissingFlagsNeverImplyUnreadOrStarred() async throws {
+    let (model, _) = try await trashModel("")
+    await model.loadTrash()
+    var filter = TrashSummary.Filter()
+    #expect(model.trashRows.count == 2)
+    for flag in [TrashSummary.Filter.Flag.unread, .starred] {
+        filter.flag = flag
+        #expect(filter.results(in: model.trashRows).isEmpty)
+    }
+    for mode in ["badStamp", "badFlag", "deletion", "quarantine"] {
+        let (invalid, _) = try await trashModel(mode)
+        await invalid.loadTrash()
+        #expect(invalid.trashRows.isEmpty && invalid.trashFailure)
+    }
+}
+
+@Test @MainActor func trashCancelledContinuationStillRetiresOnExpiry() async throws {
+    let (model, server) = try await trashModel("late401")
+    await model.loadTrash()
+    let task = Task { await model.loadTrash(more: true) }
+    for _ in 0..<10000 {
+        if await server.held { break }
+        await Task.yield()
+    }
+    try #require(await server.held)
+    model.clearTrash()
+    task.cancel()
+    await server.unblock()
+    await task.value
+    #expect(model.reader == nil && model.trashRows.isEmpty && !model.hasMoreTrash)
 }
 
 @Test @MainActor func trashReadsOnlyExplicitOwnerPages() async throws {

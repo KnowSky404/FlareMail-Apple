@@ -1039,3 +1039,29 @@ requests is promised.
 - IS3. Show read-only summaries and bounded user labels. No body reads,
   edits, notifications or changed global badges. Test literal Unicode,
   escaped fields, stale directory, expiry, paging and cancellation locally.
+
+### P2-T2 v1 · Find and inspect loaded Trash · C2 / R2
+
+One Apple writer and independent exact review. Web a2969c27231cf36d27c551ff2f518a9e14c80c57
+docs/API.md and server/workspace/trash.ts listWorkspaceTrash expose a
+session-scoped GET with limit and cursor only. Original folder, deletion
+time, kind, message time, archive time and flags are list observations.
+Draft sentAt maps updated_at or created_at. Its read flag is synthetic.
+Inbound rows may include text_body and recipient fields. Never project
+those values or claim the wire contains only metadata.
+
+- TF1. Match a literal subject, original folder and message state locally
+  across loaded pages. Preserve service order. Distinguish no matches from
+  empty Trash and leave manual paging reachable. Never add filter params.
+- TF2. Expand only the current typed observation. Reject conflicting
+  deletion markers, quarantine and invalid timestamps. Never infer missing
+  flags. Invalidate expansion across filter changes and refresh. Clear on
+  dismissal and expiry. Preserve the split reader dwell exclusion.
+- TF3. No detail fetch, restore, delete or automatic retry. The session
+  POST trash/[id] calls restoreWorkspaceTrash with only id. findTrashRow
+  prioritizes inbound prefixes and workspace before draft. The optional
+  expectedInboundDeletion in applyWorkspaceTrashRestore is not passed.
+  A safe restore needs an Owner-bound kind, ID, original folder and
+  deletion generation checked atomically, an exact result receipt and
+  reconciliation after uncertainty. It also requires session edit permission
+  and explicit target confirmation in a separate client change.

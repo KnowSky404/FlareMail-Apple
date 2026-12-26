@@ -851,6 +851,64 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testTrashFiltersLoadedPagesAndDiscardsOldDetails() throws {
+        let app = launchReadOnlyFixture()
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-trash"].tap()
+        let first = app.staticTexts["Library return"]
+        let sent = app.staticTexts["Ticket order"]
+        let draft = app.staticTexts["Museum proposal"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(sent.exists)
+        let folder = app.buttons["trash-folder"]
+        // The iPad tab bar also exposes Drafts while the picker menu is open.
+        let choices = app.collectionViews.cells.buttons
+        folder.tap()
+        choices["Drafts"].tap()
+        let empty = app.staticTexts["No matches in loaded Trash."]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertFalse(first.exists || sent.exists || draft.exists || app.staticTexts["Trash is empty."].exists)
+        let more = app.buttons["Load more deleted mail"]
+        _ = try XCTUnwrap(revealFormElement(app, more) ? more : nil)
+        more.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        XCTAssertFalse(sent.exists || first.exists || more.exists)
+        app.buttons["trash-flag"].tap()
+        choices["Unread"].tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        app.buttons["trash-flag"].tap()
+        choices["Starred"].tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        let details = app.buttons["trash-item-details"]
+        details.tap()
+        XCTAssertTrue(app.staticTexts["Draft"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["private@example.invalid"].exists || app.staticTexts["Hidden synthetic content"].exists)
+        app.buttons["trash-reset"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(sent.exists && draft.exists)
+        let subject = app.textFields["trash-subject"]
+        subject.tap()
+        subject.typeText("library\n")
+        XCTAssertTrue(sent.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(first.exists && !draft.exists)
+        details.tap()
+        let inbound = app.staticTexts["Inbound message"]
+        XCTAssertTrue(inbound.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Restore"].exists || app.buttons["Delete"].exists)
+        app.buttons["Refresh Trash"].tap()
+        XCTAssertTrue(inbound.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(more.exists && !sent.exists && !draft.exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 8))
+        drawer.tap()
+        app.buttons["drawer-trash"].tap()
+        XCTAssertTrue(sent.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["trash-reset"].exists || inbound.exists)
+    }
+
     @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
