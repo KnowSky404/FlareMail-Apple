@@ -617,6 +617,34 @@ extension SelfHostedInbox {
                     "limit":20,"messages":[],"hasMore":false,"nextCursor":null}}}
                     """.utf8))
                 }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-identity-proof") {
+                    let mailbox = "/api/workspace/mailbox"
+                    if url.path == "/api/workspace/mail-identities", url.query == nil {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"domains":[{"id":"zone","domain_name":"example.test","owner_user_id":"user-1","enabled":1}],"addresses":[{"id":"addr","domain_id":"zone","email":"ada@example.test","owner_user_id":"user-1","lifecycle_status":"active","deleted_at":null}]}}"#.utf8))
+                    }
+                    if url.path == mailbox + "/metrics", url.query == "identity=domain:zone" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"domain","id":"zone"}},"metrics":{"inboxCount":3,"unreadCount":2,"sentCount":1,"draftsCount":1,"archiveCount":0,"starredCount":2,"trashCount":0}}}"#.utf8))
+                    }
+                    if url.path == mailbox, url.query == "folder=inbox&identity=domain:zone&limit=20" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"labelId":null,"searchTotal":0,"searchHitFields":[]}}}"#.utf8))
+                    }
+                    if url.path == mailbox, url.query == "folder=inbox&identity=domain:zone&limit=20&q=subject:%22alert%22" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"carol@example.test","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","body":"","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"labelId":null,"searchTotal":1,"searchHitFields":["subject"]}}}"#.utf8))
+                    }
+                    let scope = "folder=inbox&query=subject:%22alert%22&filter=all&identity=domain:zone"
+                    if url.path == mailbox + "/search", url.query == scope + "&limit=40",
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == nil {
+                        if ProcessInfo.processInfo.arguments.contains("--fixture-search-unavailable") {
+                            return .init(status: 503, body: Data())
+                        }
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"page":{"version":1,"folder":"inbox","query":"subject:\"alert\"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"limit":40,"messages":[{"id":"email:incoming-1","entityKind":"inbound","folder":"inbox","ownerUserId":"user-1","domainId":"zone","addressId":"addr","status":"active","subject":"Inbound alert","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"deliveryStatus":null,"revision":"rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU","expiresAt":1700000300,"proof":"sp1.1700000300.rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU.CSBgalJNyY1w6jZVXcX2I6anCFQyROaWayBEJYCBoM0"}],"nextCursor":null,"hasMore":false}}}"#.utf8))
+                    }
+                    if url.path == mailbox + "/search/body",
+                       url.query == scope + "&id=email:incoming-1&entityKind=inbound&domainId=zone&addressId=addr",
+                       request.value(forHTTPHeaderField: "X-Search-Proof") == "sp1.1700000300.rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU.CSBgalJNyY1w6jZVXcX2I6anCFQyROaWayBEJYCBoM0" {
+                        return .init(status: 200, body: Data(#"{"ok":true,"data":{"version":1,"id":"email:incoming-1","entityKind":"inbound","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"rBR9HQUKHvo96ZV5ZGvH_3E51UN89yTWidUB-SprMRU","expiresAt":1700000300,"body":"incoming body","bodyState":"text"}}"#.utf8))
+                    }
+                }
                 // Synthetic Web #71 Inbox responses at their original fixture clock.
                 if ProcessInfo.processInfo.arguments.contains("--fixture-inbound-search") {
                     if ProcessInfo.processInfo.arguments.contains("--fixture-search-page-two"),

@@ -4131,6 +4131,7 @@ private struct SavedRoutingView: View {
 
 private struct IdentityCountBrowser: View {
     let model: SelfHostedInbox
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
     @State private var request: Task<Void, Never>?
     @State private var started = false
@@ -4151,16 +4152,24 @@ private struct IdentityCountBrowser: View {
                 if let page = state.mail {
                     if let reading = page.reading {
                         VStack(alignment: .leading, spacing: 4) { summary(reading.row) }
-                        if let text = reading.text {
+                        if phase != .active && page.criteria != nil {
+                            EmptyView()
+                        } else if let text = reading.text {
                             if text.isEmpty {
                                 Text("No plain text available.")
                             } else {
                                 Text(verbatim: text)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .privacySensitive()
                                     .accessibilityIdentifier("identity-plain-text")
                             }
                         } else if reading.failed {
-                            Text("Could not verify this message. Return to the list and refresh.")
+                            if page.criteria != nil {
+                                Text("Read-only summary. Active result unavailable. Refine your search or search again.")
+                                    .accessibilityIdentifier("identity-search-summary-only")
+                            } else {
+                                Text("Could not verify this message. Return to the list and refresh.")
+                            }
                         } else {
                             ProgressView()
                         }
@@ -4189,7 +4198,11 @@ private struct IdentityCountBrowser: View {
                                 Button("Clear search") { revise(page, .clear) }
                                     .accessibilityIdentifier("identity-search-clear")
                             } header: { Text("Applied search") } footer: {
-                                Text("Search results show summaries only.")
+                                if page.rows.contains(where: page.canVerify) {
+                                    Text("Check up to 120 active matches before reading. Requires server support.")
+                                } else {
+                                    Text("Search results show summaries only.")
+                                }
                             }
                         }
                         messages(page)
@@ -4314,6 +4327,12 @@ private struct IdentityCountBrowser: View {
             started = true
             await model.showCountIdentities()
         }
+        .onChange(of: phase) { _, next in
+            if next != .active, model.identityCounts.mail?.criteria != nil, model.identityCounts.mail?.reading != nil {
+                request?.cancel()
+                model.closeIdentityText()
+            }
+        }
         .onDisappear {
             request?.cancel()
             model.clearIdentityCounts()
@@ -4374,7 +4393,19 @@ private struct IdentityCountBrowser: View {
                     .font(.subheadline)
                     .foregroundStyle(FlareMailDesign.secondaryText)
                 }
-                if row.canReadText {
+                if page.canVerify(row) {
+                    Button("Verify and read text") {
+                        guard phase == .active else { return }
+                        request = Task { @MainActor in
+                            guard phase == .active else { return }
+                            await model.verifyIdentityText(row)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .buttonStyle(.borderless)
+                    .accessibilityHint(Text(verbatim: row.subject))
+                    .accessibilityIdentifier("identity-search-verify")
+                } else if row.canReadText {
                     Button {
                         request = Task { await model.openIdentityText(row) }
                     } label: {

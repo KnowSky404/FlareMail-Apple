@@ -810,6 +810,37 @@ public final class SelfHostedInbox {
         }
     }
 
+    /// An explicit proof read never enters the ordinary collection reader.
+    public func verifyIdentityText(_ row: IdentityMail.Row) async {
+        guard !retired, status == .ready, !Task.isCancelled, let option = identityCounts.selected,
+              let page = identityCounts.mail, page.canVerify(row),
+              let currentRow = page.rows.first(where: { $0.token == row.token }),
+              let scope = currentRow.proofScope else { return }
+        let opening = IdentityMail.Reading(row: currentRow)
+        identityCounts.mail?.attempted.insert(row.token)
+        identityCounts.mail?.reading = opening
+        let current: @MainActor @Sendable () -> Bool = {
+            !self.retired && self.status == .ready && !Task.isCancelled &&
+                self.identityCounts.selected == option && self.identityCounts.mail?.stamp == page.stamp &&
+                self.identityCounts.mail?.reading?.stamp == opening.stamp
+        }
+        do {
+            let catalog = try await session.countIdentities()
+            guard current(), catalog == identityCounts.options, catalog.contains(option)
+            else { throw PREPasswordSession.Failure.denied }
+            let selection = try await session.selectActiveSearch(scope, isCurrent: current)
+            guard current() else { return }
+            let text = try await session.readActiveSearch(selection)
+            guard current() else { return }
+            identityCounts.mail?.reading?.text = text
+            identityCounts.mail?.attempted.remove(row.token)
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard identityCounts.mail?.reading?.stamp == opening.stamp else { return }
+            identityCounts.mail?.reading?.failed = true
+        }
+    }
+
     public func moreIdentityMail() async {
         guard identityCounts.mail?.hasMore == true, identityCounts.mail?.failed == false else { return }
         await fetchIdentityPage()
@@ -833,8 +864,8 @@ public final class SelfHostedInbox {
             let data = try await session.identityMail(for: option, scope: page.scope, category: page.category,
                                                       query: page.query, cursor: page.cursor)
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
-            let addresses = identityCounts.addressKeys(for: option)
-            try identityCounts.mail?.receive(data, option: option, addresses: addresses)
+            let directory = identityCounts
+            try identityCounts.mail?.receive(data, option: option, directory: directory)
         } catch {
             if !(await session.authenticated) { await signOut(); return }
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }

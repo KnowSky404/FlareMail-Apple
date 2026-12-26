@@ -173,3 +173,10 @@ the verification limit before offering Verify and read text. Keep verified
 text literal and private. Preserve the applied criteria on Back. Unavailable
 results retain their summary and a suggestion to refine the search. Keep
 recipient, editor, save and send controls out of this route.
+
+### Search results by identity
+
+Keep the chosen identity and folder visible while reading. On supported
+results, offer Verify and read text beside the summary. Explain the limit
+once per list. Preserve the submitted search when returning. Show only a
+summary and recovery guidance if the verification fails.

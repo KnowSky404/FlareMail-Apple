@@ -10,7 +10,7 @@ public struct IdentityCounts: Sendable {
         let key: String
         let owner: String?
         public var supportsSearch: Bool { owner != nil }
-        fileprivate let domainID: String
+        let domainID: String
         public var id: String { kind.rawValue + ":" + key }
     }
 
