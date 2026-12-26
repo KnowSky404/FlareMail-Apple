@@ -537,8 +537,11 @@ public final class SelfHostedInbox {
 
     private func currentSentTarget(_ details: SentMetadata, pageToken: UUID) -> SentDetailTarget? {
         guard let target = details.detailTarget, !retired, !Task.isCancelled, status == .ready,
-              folder == .sent, activeSearch.isEmpty, let reader, reader.fixtureTriagePageToken == pageToken,
+              folder == .sent, target.isSearch == !activeSearch.isEmpty,
+              let reader, reader.fixtureTriagePageToken == pageToken,
               case .ready = reader.state, let page = reader.page, page.folder == .sent,
+              let proof = page.typedSent, proof.owner == target.owner,
+              proof.matches(query: activeSearch, filter: filter),
               page.messages.contains(where: { $0.sentDetailTarget == target && $0.canShowSentMetadata })
         else { return nil }
         return target
@@ -556,7 +559,7 @@ public final class SelfHostedInbox {
     }
 
     public func sentTimeline(_ details: SentMetadata, pageToken: UUID) async -> SentDeliveryTimeline? {
-        guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
+        guard details.canReadTimeline, let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
         let timeline = try? await session.typedSentTimeline(target, status: details.status)
         guard await session.authenticated else { await signOut(); return nil }
         return currentSentTarget(details, pageToken: pageToken) == target ? timeline : nil
@@ -568,6 +571,11 @@ public final class SelfHostedInbox {
               let page = reader.page, page.folder == .sent,
               let row = page.messages.first(where: { $0.id == rowID }), row.canShowSentMetadata
         else { return nil }
+        if row.isSentSearchResult || !activeSearch.isEmpty {
+            guard let headers = row.searchedHeaders, headers.isSearchResult else { return nil }
+            guard await session.authenticated else { await signOut(); return nil }
+            return currentSentTarget(headers, pageToken: pageToken) == nil ? nil : headers
+        }
         let result = try? await session.sentMetadata(for: row)
         guard await session.authenticated else { await signOut(); return nil }
         guard !retired, !Task.isCancelled, status == .ready, folder == .sent,

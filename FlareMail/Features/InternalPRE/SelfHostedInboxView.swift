@@ -2945,10 +2945,12 @@ private struct SentTextSection: View {
                         Text(verbatim: text)
                             .accessibilityIdentifier("sent-plain-text")
                     }
-                    if let files = content.attachments {
-                        if !files.isEmpty { SentAttachmentReview(files: files) }
-                    } else {
-                        Text("Attachment details unavailable.").foregroundStyle(FlareMailDesign.secondaryText)
+                    if !details.isSearchResult {
+                        if let files = content.attachments {
+                            if !files.isEmpty { SentAttachmentReview(files: files) }
+                        } else {
+                            Text("Attachment details unavailable.").foregroundStyle(FlareMailDesign.secondaryText)
+                        }
                     }
                 } else if failed {
                     Text("Could not verify this message. Refresh Sent and try again.")
@@ -3106,6 +3108,10 @@ private struct SentMetadataSheet: View {
                         if let date = MailSummaryTimestamp.parse(value.sentAt) {
                             Text(date, format: .dateTime.year().month().day().hour().minute())
                                 .foregroundStyle(FlareMailDesign.secondaryText)
+                        }
+                        if value.isSearchResult {
+                            Text("Recipients and status are from this search.")
+                                .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
                         }
                         LabeledContent("Delivery status") { Text(sentDeliveryStatusLabel(value.status)) }
                         LabeledContent("Submission attempts") { Text(verbatim: String(value.attempts)) }

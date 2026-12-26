@@ -25,6 +25,13 @@ private actor SentHeaderFixture {
         #expect(request.httpMethod == "GET" && request.httpBody == nil && signedIn)
         if url.path == "/api/workspace/mailbox/metrics" { return .init(status: 404, body: Data()) }
         if url.path == "/api/workspace/mailbox" {
+            if mode.hasPrefix("typed"), let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+               items.first?.value == "sent", let query = items.first(where: { $0.name == "q" })?.value {
+                let status = items.first(where: { $0.name == "status" })?.value
+                let echo = mode == "typed-badQuery" ? query.precomposedStringWithCanonicalMapping : query
+                return .init(status: 200, body: try typedPage(query: echo, fault: String(mode.dropFirst(6)),
+                                                              searchStatus: status))
+            }
             let response = try BundledReadDemo.response(for: url, paginated: true)
             if mode.hasPrefix("typed"), url.query == "folder=sent&status=submitted" {
                 return .init(status: 200, body: try typedPage())
@@ -171,14 +178,29 @@ private actor SentHeaderFixture {
 }
 
 private func typedPage(query: String = "", owner: String = "owner-1", id: String = "demo-sent",
-                       cursor: String? = nil, fault: String = "") throws -> Data {
+                       cursor: String? = nil, fault: String = "", searchStatus: String? = "submitted") throws -> Data {
     var message: [String: Any] = [
         "id": id, "source": "workspace", "folder": "sent", "body": "", "preview": "Not the body",
         "subject": "Thanks for holding the book", "sentAt": "2026-01-01T10:00:00Z", "read": true,
         "fromName": "Demo", "fromEmail": "reader@demo.example", "toEmail": "desk@juniper.example",
         "deliveryStatus": "submitted", "entityKind": "message", "ownerUserId": owner
     ]
+    if !query.isEmpty && fault != "incomplete" {
+        message["toAddresses"] = [["email": "desk@juniper.example"]]
+        message["ccAddresses"] = [["email": "cc@example.invalid"]]
+        message["bccAddresses"] = [["email": "blind@example.invalid"]]
+        message["deliveryAttempts"] = 1
+        message["archivedAt"] = NSNull()
+        message["senderAddressId"] = NSNull()
+        message["deliveryError"] = "private"
+        message["searchSnippet"] = "private"
+    }
     switch fault {
+    case "noBcc": message["bccAddresses"] = nil
+    case "unsafe": message["ccAddresses"] = [["email": "bad\n@example.invalid"]]
+    case "wrongTo": message["toAddresses"] = [["email": "other@example.invalid"]]
+    case "noArchive": message["archivedAt"] = nil
+    case "rowDeleted": message["deletedAt"] = "2026-04-01T00:00:00Z"
     case "kind": message["entityKind"] = "draft"
     case "no-kind": message["entityKind"] = nil
     case "no-owner": message["ownerUserId"] = nil
@@ -188,7 +210,7 @@ private func typedPage(query: String = "", owner: String = "owner-1", id: String
     }
     var page: [String: Any] = [
         "messages": [message], "folder": "sent", "section": "sent", "filter": "all", "category": "all",
-        "identityFilter": NSNull(), "labelId": NSNull(), "query": query, "deliveryStatus": "submitted",
+        "identityFilter": NSNull(), "labelId": NSNull(), "query": query, "deliveryStatus": searchStatus as Any? ?? NSNull(),
         "limit": 40, "nextCursor": cursor as Any? ?? NSNull(), "hasMore": cursor != nil
     ]
     if fault == "legacy" || fault == "no-section" { page["section"] = nil }
@@ -268,9 +290,14 @@ private func typedPage(query: String = "", owner: String = "owner-1", id: String
         let reader = OfflineReadPresentation(client: client)
         await reader.load(.sent, query: query, filter: .submitted)
         #expect(reader.page?.messages.count == 1 && reader.canLoadMore)
-        #expect(reader.page?.messages.first?.sentDetailTarget == nil)
+        #expect(reader.page?.messages.first?.sentDetailTarget?.isSearch == true)
         await reader.loadMore()
         #expect(reader.page?.messages.count == (fault.isEmpty ? 2 : 1))
+        if fault.isEmpty {
+            let rows = try #require(reader.page?.messages)
+            #expect(rows.allSatisfy { $0.canShowSentMetadata && $0.sentDetailTarget?.isSearch == true })
+            #expect(rows[0].sentDetailTarget?.nonce != rows[1].sentDetailTarget?.nonce)
+        }
         if !fault.isEmpty {
             guard case .failed(.invalidResponse) = reader.state else { Issue.record("Accepted \(fault)"); continue }
         }
@@ -383,6 +410,73 @@ private func timelineFixture(_ mode: String) throws -> Data {
         #expect(await task.value == nil)
         #expect((model.reader == nil) == (mode == "typed-401"))
         #expect(await fixture.paths.count == 2)
+    }
+}
+
+@Test @MainActor func searchedSentHeadersAreLocalAndRequireAnExplicitTypedRead() async throws {
+    for query in ["旅行+🚆e\u{301}", #"subject:"book" to:"desk" has:attachment"#] {
+        let fixture = SentHeaderFixture("typed-files")
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.search(query, in: .sent)
+        let token = try #require(model.reader?.fixtureTriagePageToken)
+        let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        #expect(details.to == ["desk@juniper.example"] && details.cc == ["cc@example.invalid"])
+        #expect(details.bcc == ["blind@example.invalid"] && details.status == .submitted)
+        #expect(details.canReadPlainText && !details.canReadTimeline)
+        #expect(await model.sentTimeline(details, pageToken: token) == nil)
+        #expect(await fixture.paths.isEmpty)
+        let content = try #require(await model.sentContent(details, pageToken: token))
+        #expect(content.text == "<b>原文</b>\n+" && content.attachments == nil)
+        #expect(await fixture.paths.count == 1)
+        await model.changeFilter(.submitted, in: .sent)
+        let changed = try #require(model.reader?.fixtureTriagePageToken)
+        #expect(await model.sentContent(details, pageToken: changed) == nil)
+        #expect(await model.sentHeaders(rowID: "demo-sent", pageToken: token) == nil)
+        #expect(await fixture.paths.count == 1)
+    }
+}
+
+@Test @MainActor func searchedSentNeverUsesBareIDsOrAmbiguousRows() async throws {
+    for (fault, query) in ["incomplete", "noBcc", "unsafe", "wrongTo", "noArchive", "legacy", "rowDeleted",
+                           "no-kind", "mixed", "badQuery"].map({ ($0, "旅行e\u{301}") }) +
+        ["is:trash", "IS:trash", #"i"s":trash"#, #"i\s:trash"#, #"is\:trash"#, #"subject:"x" is:trash"#,
+         "is:archived", "is:\u{301}trash"].map({ ("ok", $0) }) {
+        let fixture = SentHeaderFixture("typed-" + fault)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.search(query, in: .sent)
+        let reader = try #require(model.reader)
+        #expect(reader.page?.messages.first?.canShowSentMetadata != true)
+        #expect(await model.sentHeaders(rowID: "demo-sent", pageToken: reader.fixtureTriagePageToken) == nil)
+        #expect(await fixture.paths.isEmpty)
+    }
+}
+
+@Test @MainActor func searchedSentChecksResponseIdentityRefreshAndExpiry() async throws {
+    for fault in ["owner", "id", "draft", "folder", "deleted", "old", "late", "401"] {
+        let fixture = SentHeaderFixture("typed-" + fault)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.search("books", in: .sent)
+        let reader = try #require(model.reader)
+        let token = reader.fixtureTriagePageToken
+        let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        let task = Task { await model.sentPlainText(details, pageToken: token) }
+        if fault == "late" || fault == "401" {
+            for _ in 0..<2000 {
+                if await fixture.waiting { break }
+                await Task.yield()
+            }
+            try #require(await fixture.waiting)
+            await model.search(fault == "late" ? "books" : "other", in: .sent)
+            #expect(reader.fixtureTriagePageToken != token)
+            if fault == "401" { task.cancel() }
+            await fixture.resume()
+        }
+        #expect(await task.value == nil)
+        #expect((model.reader == nil) == (fault == "401"))
+        #expect(await fixture.paths.count == 1)
     }
 }
 
