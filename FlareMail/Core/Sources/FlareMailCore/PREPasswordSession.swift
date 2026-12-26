@@ -1352,7 +1352,7 @@ extension PREPasswordSession {
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 extension PREPasswordSession {
     func identityMail(for option: IdentityCounts.Option, scope: IdentityMail.Scope,
-                      category: IdentityMail.Category, cursor: String?) async throws -> Data {
+                      category: IdentityMail.Category, query: String, cursor: String?) async throws -> Data {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         var items = [URLQueryItem(name: "folder", value: scope.folder),
@@ -1363,12 +1363,20 @@ extension PREPasswordSession {
             guard scope.folder == "inbox" else { throw Failure.invalidResponse }
             items.append(.init(name: "category", value: category.rawValue))
         }
+        if !query.isEmpty {
+            guard option.supportsSearch, query.utf16.count <= 200 else { throw Failure.invalidResponse }
+            items.append(.init(name: "q", value: query))
+        }
         if let cursor {
             guard cursor.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil else { throw Failure.invalidResponse }
             items.append(.init(name: "cursor", value: cursor))
         }
-        let url = serviceOrigin.url.appending(path: "/api/workspace/mailbox").appending(queryItems: items)
-        guard serviceOrigin.contains(url) else { throw Failure.denied }
+        var parts = URLComponents(url: serviceOrigin.url.appending(path: "/api/workspace/mailbox"),
+                                  resolvingAgainstBaseURL: false)
+        parts?.queryItems = items
+        guard let encoded = parts?.percentEncodedQuery else { throw Failure.invalidResponse }
+        parts?.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts?.url, serviceOrigin.contains(url) else { throw Failure.denied }
         let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard reply.status == 200, reply.data.count <= 512 * 1024 else { throw Failure.invalidResponse }
         return reply.data

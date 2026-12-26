@@ -16,6 +16,7 @@ public struct IdentityMail: Sendable {
     public struct Row: Sendable, Identifiable {
         public let id, subject: String
         public let date: Date
+        public let labels: [MailCollection.Label]
         public let read: Bool
         let token = UUID()
         let target: MailCollection.Target?
@@ -31,6 +32,16 @@ public struct IdentityMail: Sendable {
 
     public internal(set) var reading: Reading?
 
+    public enum Action: Sendable {
+        case reload, clear, category(Category), search(MailboxSearchForm)
+    }
+    public static func canSearch(_ form: MailboxSearchForm) -> Bool {
+        guard let query = form.query else { return false }
+        return !query.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
+    }
+
+    public let criteria: MailboxSearchForm?
+    public var query: String { criteria?.query ?? "" }
     public let scope: Scope
     public let category: Category
     public private(set) var rows: [Row] = []
@@ -41,7 +52,8 @@ public struct IdentityMail: Sendable {
     private(set) var cursor: String?
     private var cursors: Set<String> = []
 
-    init(scope: Scope, category: Category) {
+    init(scope: Scope, category: Category, criteria: MailboxSearchForm? = nil) {
+        self.criteria = criteria
         self.scope = scope
         self.category = category
     }
@@ -68,13 +80,27 @@ public struct IdentityMail: Sendable {
         }
     }
 
+    // Decode the additional mandatory scope separately to preserve unsearched legacy pages.
+    private struct Typed: Decodable {
+        struct Payload: Decodable {
+            struct Scope: Decodable {
+                let section: String
+                let labelId: Page.Null
+            }
+            let page: Scope
+        }
+        let data: Payload
+    }
+
     private struct Message: Decodable {
+        let ownerUserId, entityKind, body: String?
+        let userLabels: [MailCollection.Label]?
         let inboxCategory, messageId, envelopeRecipient: String?
         let source, folder, subject, id, sentAt: String
         let recipientAddressId, senderAddressId, archivedAt, deliveryStatus, deletedAt, quarantinedAt: String?
         let read: Bool
 
-        func project(_ scope: Scope, addresses: Set<String>) throws -> Row {
+        func project(_ scope: Scope, addresses: Set<String>, searchOwner: String?) throws -> Row {
             let invalid = PREPasswordSession.Failure.invalidResponse
             guard id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   subject.utf8.count <= 4096, let date = MailSummaryTimestamp.parse(sentAt),
@@ -102,21 +128,46 @@ public struct IdentityMail: Sendable {
                     target = .draft(draft, senderID: senderAddressId)
                 } else { target = nil }
             }
-            return .init(id: source + ":" + id, subject: subject, date: date, read: read, target: target)
+            var labels: [MailCollection.Label] = []
+            if let searchOwner {
+                let kind = source == "inbound" ? "inbound" : scope == .drafts ? "draft" : "message"
+                guard ownerUserId == searchOwner, entityKind == kind, body == "",
+                      let userLabels, MailCollection.Label.validSet(userLabels)
+                else { throw invalid }
+                labels = userLabels
+            }
+            return .init(id: source + ":" + id, subject: subject, date: date, labels: labels,
+                         read: read, target: searchOwner == nil ? target : nil)
         }
     }
 
     mutating func receive(_ data: Data, option: IdentityCounts.Option, addresses: Set<String>) throws {
         let envelope = try JSONDecoder().decode(Envelope.self, from: data)
         let page = envelope.data.page
+        if criteria != nil {
+            let typed = try JSONDecoder().decode(Typed.self, from: data)
+            guard option.owner != nil, !query.isEmpty, typed.data.page.section == scope.folder
+            else { throw PREPasswordSession.Failure.invalidResponse }
+        }
         guard envelope.ok, page.identityFilter.kind == option.kind, page.identityFilter.id == option.key,
-              page.folder == scope.folder, page.filter == scope.filter, page.category == category.rawValue, page.query.isEmpty,
+              page.folder == scope.folder, page.filter == scope.filter, page.category == category.rawValue, page.query.utf8.elementsEqual(query.utf8),
               category == .all || page.messages.allSatisfy({ $0.inboxCategory == category.rawValue }),
               page.limit == 20, page.messages.count <= 20, page.hasMore == (page.nextCursor != nil),
               !page.hasMore || !page.messages.isEmpty,
               page.nextCursor.map({ !cursors.contains($0) && $0.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil }) ?? true
         else { throw PREPasswordSession.Failure.invalidResponse }
-        let combined = rows + (try page.messages.map { try $0.project(scope, addresses: addresses) })
+        let combined = rows + (try page.messages.map {
+            try $0.project(scope, addresses: addresses, searchOwner: criteria == nil ? nil : option.owner)
+        })
+        if criteria != nil {
+            var labels: [String: MailCollection.Label] = [:]
+            for label in combined.flatMap(\.labels) {
+                guard labels[label.id]?.name.utf8.elementsEqual(label.name.utf8) ?? true
+                else { throw PREPasswordSession.Failure.invalidResponse }
+                labels[label.id] = label
+            }
+            guard MailCollection.Label.validSet(Array(labels.values)) else { throw PREPasswordSession.Failure.invalidResponse }
+        }
         guard Set(combined.map(\.id)).count == combined.count else { throw PREPasswordSession.Failure.invalidResponse }
         rows = combined
         cursor = page.nextCursor
