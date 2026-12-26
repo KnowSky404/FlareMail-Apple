@@ -219,3 +219,10 @@ subject, labels and at least 44 pt targets. On iPad offer full-width reading
 or side-by-side reading with automatic, narrow or wide list widths. Leave at
 least 400 pt for the reader. Narrow windows and accessibility sizes take
 precedence. Retain a single scoped reader route. Reset choices on sign-out.
+
+### Single restore
+
+Inside Trash, keep eligible items separate from loaded summaries. Review
+one identity, subject, deletion time, kind, ID and destination in place.
+Keep the underlying reader suspended throughout. Show a dedicated receipt
+check after interruption. Never offer resubmission as a recovery action.

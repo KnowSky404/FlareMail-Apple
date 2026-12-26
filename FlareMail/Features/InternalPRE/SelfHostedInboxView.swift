@@ -5192,7 +5192,127 @@ private struct DeliveryNoticeBrowser: View {
     }
 }
 
+private struct SingleTrashRestore: View {
+    let model: SelfHostedInbox
+    @Binding var needsRefresh: Bool
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Text(verbatim: model.origin.url.absoluteString).font(.caption).foregroundStyle(.secondary)
+                switch model.restoreState {
+                case .idle:
+                    refresh
+                case .loading:
+                    ProgressView()
+                case .listing:
+                    Text("Only eligible items are listed. Other deleted mail stays in Trash.")
+                    if !model.mailboxEditsEnabled {
+                        Text("Enable mailbox changes in Settings for this session to restore mail.")
+                    }
+                    if model.restoreRows.isEmpty { Text("No eligible items.") }
+                    ForEach(model.restoreRows, id: \.key) { row in
+                        Section {
+                            summary(row)
+                            if model.mailboxEditsEnabled {
+                                Button("Review restore") {
+                                    request = Task { await model.reviewRestore(row) }
+                                }
+                                .accessibilityHint(Text(verbatim: row.subject))
+                            }
+                        }
+                    }
+                    if model.hasMoreRestore {
+                        Button("Load more eligible items") {
+                            request = Task { await model.loadRestore(more: true) }
+                        }
+                    }
+                    refresh
+                case .review:
+                    if let review = model.restoreReview {
+                        Section("Restore this item?") { summary(review.item) }
+                        Button("Confirm restore") {
+                            needsRefresh = true
+                            request = Task { await model.confirmRestore(review.token) }
+                        }
+                        Button("Cancel", role: .cancel) { model.cancelRestoreReview() }
+                    }
+                case .submitting:
+                    ProgressView("Restoring…")
+                case .unknown:
+                    Text("Restore unconfirmed. Check the original receipt before restoring another item.")
+                    Button("Check restore receipt") {
+                        needsRefresh = true
+                        request = Task { await model.checkRestoreReceipt() }
+                    }
+                case .expired:
+                    Text("Receipt expired. Restore remains unconfirmed. Further restores are blocked for this account.")
+                case .changed:
+                    Text("Restore conflicted. Refresh and review the current item.")
+                    refresh
+                case .unavailable:
+                    Text("Cannot verify restore. You can still browse Trash.")
+                    refresh
+                case .confirmed:
+                    Text("Restore confirmed. Refresh the destination to see the current status.")
+                }
+            }
+            .privacySensitive()
+            .navigationTitle("Restorable items")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back to Trash") { dismiss() }
+                }
+            }
+        }
+        .task { if phase == .active { await model.loadRestore() } }
+        .onChange(of: phase) {
+            if phase != .active { request?.cancel(); model.clearRestore() }
+        }
+        .onDisappear { request?.cancel(); model.clearRestore() }
+    }
+
+    private var refresh: some View {
+        Button("Refresh eligible items") { request = Task { await model.loadRestore() } }
+    }
+
+    @ViewBuilder private func summary(_ row: TrashRestoreItem) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
+            if row.subject.isEmpty { Text("No subject").font(.headline) }
+            else { Text(verbatim: row.subject).font(.headline) }
+            Text(verbatim: row.email)
+            HStack {
+                switch row.entityKind {
+                case "draft": Text("Draft")
+                case "inbound": Text("Inbound")
+                default: Text("Message")
+                }
+                Text(verbatim: row.id)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        LabeledContent("Deleted") { Text(verbatim: row.deletedAt) }
+        LabeledContent("Restore to") {
+            switch row.originalFolder {
+            case "archive": Text("Archive")
+            case "sent": Text("Sent")
+            case "drafts": Text("Drafts")
+            case "inbox": Text("Inbox")
+            default: EmptyView()
+            }
+        }
+    }
+}
+
 private struct OwnerTrashBrowser: View {
+    @State private var restoring = false
+    @State private var refreshAfterRestore = false
     let model: SelfHostedInbox
     @Environment(\.dismiss) private var dismiss
     @State private var started = false
@@ -5257,6 +5377,13 @@ private struct OwnerTrashBrowser: View {
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: filter) { expanded = nil }
             .navigationTitle("Trash")
+            .sheet(isPresented: $restoring, onDismiss: {
+                guard refreshAfterRestore else { return }
+                refreshAfterRestore = false
+                request = Task { await model.loadTrash() }
+            }) {
+                SingleTrashRestore(model: model, needsRefresh: $refreshAfterRestore)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -5264,6 +5391,16 @@ private struct OwnerTrashBrowser: View {
                     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
                     .accessibilityValue(Text(verbatim: FixtureReadAudit.shared.summary))
                     #endif
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        expanded = nil
+                        searching = false
+                        restoring = true
+                    } label: {
+                        Label("Restorable items", systemImage: "arrow.uturn.backward.circle")
+                    }
+                    .disabled(model.trashLoading)
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Refresh Trash") {

@@ -85,8 +85,9 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
-                                                 unavailableFile: Bool = false, layoutAudit: Bool = false) -> XCUIApplication {
+                                                 unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if restore { app.launchArguments.append("--fixture-trash-restore") }
         if layoutAudit { app.launchArguments.append("--fixture-layout-audit") }
         if inboundFile { app.launchArguments += ["--fixture-inbound-file"] }
         if tamper { app.launchArguments += ["--fixture-file-tamper"] }
@@ -1347,6 +1348,58 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["trash-reset"].exists || inbound.exists)
     }
 
+    @MainActor private func openEligibleTrash(_ app: XCUIApplication) {
+        for name in ["open-mailbox-drawer", "drawer-trash", "Restorable items"] {
+            let button = app.buttons[name]
+            XCTAssertTrue(button.waitForExistence(timeout: 8))
+            if name == "Restorable items" { XCTAssertTrue(app.staticTexts["Library return"].waitForExistence(timeout: 8)) }
+            button.tap()
+        }
+        XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["owner@example.test"].exists)
+        XCTAssertTrue(app.staticTexts["Archive"].exists)
+    }
+
+    @MainActor func testEligibleTrashIsReadOnlyByDefault() {
+        let app = launchReadOnlyFixture(restore: true)
+        openEligibleTrash(app)
+        XCTAssertTrue(app.staticTexts["Enable mailbox changes in Settings for this session to restore mail."].exists)
+        XCTAssertFalse(app.buttons["Review restore"].exists || app.buttons["Confirm restore"].exists)
+        app.buttons["Back to Trash"].tap()
+        XCTAssertTrue(app.staticTexts["Library return"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testSingleTrashRestoreCancelAndLostReceipt() throws {
+        let app = try launchEditableFixture(restore: true)
+        selectWorkspaceTab(app, "Mail")
+        openEligibleTrash(app)
+        let review = app.buttons["Review restore"]
+        XCTAssertTrue(revealFormElement(app, review))
+        review.tap()
+        let confirm = app.buttons["Confirm restore"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Archive"].exists && app.staticTexts["Field notes"].exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        review.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        confirm.tap()
+        let lookup = app.buttons["Check restore receipt"]
+        XCTAssertTrue(lookup.waitForExistence(timeout: 8))
+        XCTAssertFalse(confirm.exists || review.exists)
+        app.buttons["Back to Trash"].tap()
+        XCTAssertTrue(app.staticTexts["Library return"].waitForExistence(timeout: 8))
+        app.buttons["Restorable items"].tap()
+        XCTAssertTrue(lookup.waitForExistence(timeout: 8))
+        lookup.tap()
+        XCTAssertTrue(app.staticTexts["Restore confirmed. Refresh the destination to see the current status."].waitForExistence(timeout: 8))
+        XCTAssertFalse(confirm.exists || lookup.exists)
+        app.buttons["Back to Trash"].tap()
+        XCTAssertTrue(app.staticTexts["Library return"].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["open-mailbox-drawer"].waitForExistence(timeout: 8))
+    }
+
     @MainActor func testExplicitReadOnlyTrashPreservesMailbox() {
         let app = launchReadOnlyFixture()
         let drawer = app.buttons["open-mailbox-drawer"]
@@ -1651,8 +1704,9 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
-                                                  paging: Bool = false) throws -> XCUIApplication {
+                                                  paging: Bool = false, restore: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
+        if restore { app.launchArguments.append("--fixture-trash-restore") }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if audit { app.launchArguments.append("--fixture-read-audit") }
         if inboxSearch { app.launchArguments.append("--fixture-inbound-search") }
@@ -2023,7 +2077,7 @@ final class SelfHostedInboxUITests: XCTestCase {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { dwell.fulfill() }
             wait(for: [dwell], timeout: 8)
         }
-        let app = try launchEditableFixture(audit: true)
+        let app = try launchEditableFixture(audit: true, restore: true)
         let probe = app.staticTexts["fixture-read-audit"]
         let drawer = app.buttons["open-mailbox-drawer"]
         selectWorkspaceTab(app, "Mail")
@@ -2042,6 +2096,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Library return"].waitForExistence(timeout: 8))
         waitPastDwell()
         let done = app.buttons["Done"]
+        XCTAssertEqual(done.value as? String, "0")
+        app.buttons["Restorable items"].tap()
+        XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 8))
+        waitPastDwell()
+        app.buttons["Back to Trash"].tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
         XCTAssertEqual(done.value as? String, "0")
         let closing = ProcessInfo.processInfo.systemUptime
         done.tap()

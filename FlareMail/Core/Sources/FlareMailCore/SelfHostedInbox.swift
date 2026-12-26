@@ -437,6 +437,7 @@ public final class SelfHostedInbox {
         #endif
         cancelNewLabel()
         cancelTextReview()
+        clearRestore()
         mailboxEditsEnabled = enabled
         fixtureTriageScope = UUID()
         fixtureTriageStatus = .idle
@@ -1404,6 +1405,169 @@ public final class SelfHostedInbox {
         }
     }
 
+    public enum RestoreState: Equatable {
+        case idle, loading, listing, review, submitting, unknown, expired, unavailable, changed, confirmed
+    }
+    public struct RestoreReview {
+        public let item: TrashRestoreItem
+        public let token = UUID()
+        fileprivate let grant: UUID
+    }
+
+    public private(set) var restoreState: RestoreState = .idle
+    public private(set) var restoreRows: [TrashRestoreItem] = []
+    public private(set) var restoreReview: RestoreReview?
+    public var hasMoreRestore: Bool { restoreCursor != nil }
+    private var restoreCursor: String?
+    private var restoreCursors = Set<String>()
+    private var restoreStamp = UUID()
+    private var restoreOwner: String?
+    var restoreRoot: URL?
+
+    public func clearRestore() {
+        restoreStamp = UUID()
+        restoreState = .idle
+        restoreReview = nil
+        restoreRows = []
+        restoreCursor = nil
+        restoreCursors = []
+        restoreOwner = nil
+    }
+
+    public func cancelRestoreReview() {
+        guard restoreState == .review else { return }
+        restoreReview = nil
+        restoreState = .listing
+    }
+
+    private enum RestoreAction {
+        case load, more, review(TrashRestoreItem), confirm(TrashRestoreItem), lookup
+    }
+
+    public func loadRestore(more: Bool = false) async {
+        guard ![.loading, .submitting, .review].contains(restoreState),
+              !more || (restoreState == .listing && hasMoreRestore) else { return }
+        if !more { clearRestore() }
+        await restoreAction(more ? .more : .load)
+    }
+
+    public func reviewRestore(_ row: TrashRestoreItem) async {
+        guard restoreState == .listing, mailboxEditsEnabled, restoreRows.contains(row) else { return }
+        await restoreAction(.review(row))
+    }
+
+    public func confirmRestore(_ token: UUID) async {
+        guard restoreState == .review, let review = restoreReview, token == review.token,
+              review.grant == fixtureTriageScope, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              restoreRows.contains(review.item) else { return }
+        restoreReview = nil
+        await restoreAction(.confirm(review.item))
+    }
+
+    public func checkRestoreReceipt() async {
+        guard restoreState == .unknown else { return }
+        await restoreAction(.lookup)
+    }
+
+    // One scoped operation at a time. Invalidation never erases an in-flight
+    // marker. A subsequent opening discovers it without resending anything.
+    private func restoreAction(_ action: RestoreAction) async {
+        guard !retired, status == .ready, !Task.isCancelled else { return }
+        let stamp = UUID(), grant = fixtureTriageScope
+        restoreStamp = stamp
+        restoreState = .loading
+        var unresolved = false
+        func current() -> Bool {
+            !retired && status == .ready && restoreStamp == stamp && fixtureTriageScope == grant && !Task.isCancelled
+        }
+        func check() throws {
+            guard current() else { throw CancellationError() }
+        }
+        defer {
+            if stamp == restoreStamp && !current() { clearRestore() }
+        }
+        do {
+            let options = try await session.countIdentities()
+            try check()
+            guard let owner = options.first?.owner, restoreOwner == nil || restoreOwner == owner,
+                  restoreRows.allSatisfy({ $0.matches(options) }) else { throw PREPasswordSession.Failure.invalidResponse }
+            restoreOwner = owner
+            let ledger = try RestoreLedger(origin: origin.url, owner: owner, root: restoreRoot)
+            let proof: RestoreProof
+            let route: PREPasswordSession.RestoreRoute
+            if let existing = try ledger.load() {
+                unresolved = true
+                restoreRows = []
+                guard Int(Date().timeIntervalSince1970) < existing.expires else { restoreState = .expired; return }
+                guard case .lookup = action else { restoreState = .unknown; return }
+                proof = existing
+                route = .lookup(existing)
+            } else {
+                switch action {
+                case .lookup:
+                    restoreState = .unknown
+                    return
+                case .load, .more:
+                    let reply = try await session.restoreExchange(.list(restoreCursor))
+                    try check()
+                    guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+                    let page = try TrashRestoreItem.page(reply.body, options)
+                    let rows = restoreRows + page.items
+                    guard Set(rows.map(\.key)).count == rows.count,
+                          page.nextCursor.map({ !restoreCursors.contains($0) }) ?? true
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    restoreRows = rows
+                    restoreCursor = page.nextCursor
+                    if let cursor = restoreCursor { restoreCursors.insert(cursor) }
+                    restoreState = .listing
+                    return
+                case .review(let row), .confirm(let row):
+                    let reply = try await session.restoreExchange(.detail(row))
+                    try check()
+                    guard reply.status == 200 else {
+                        if reply.status == 409 { restoreState = .changed; return }
+                        throw PREPasswordSession.Failure.invalidResponse
+                    }
+                    try row.checkDetail(reply.body)
+                    guard row.ownerUserId == owner, row.matches(options), mailboxEditsEnabled,
+                          fixtureTriageStatus != .pending else { throw CancellationError() }
+                    if case .review = action {
+                        restoreReview = RestoreReview(item: row, grant: grant)
+                        restoreState = .review
+                        return
+                    }
+                    let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+                    proof = try RestoreProof(row, operation: operation)
+                    try ledger.reserve(proof)
+                    unresolved = true
+                    restoreRows = []
+                    restoreState = .submitting
+                    route = .commit(row, proof)
+                }
+            }
+            let result = try await session.restoreExchange(route)
+            try check()
+            if result.status == 200, proof.confirms(result.body, owner: owner) {
+                try ledger.finish(proof)
+                restoreState = .confirmed
+                // Refresh the legacy list independently of this historical
+                // receipt. Do not open or mark the destination message read.
+                await refreshNavigationMetrics()
+            } else if case .confirm = action, result.status == 409,
+                      RestoreConflict.isDefinitive(result.body) {
+                try ledger.finish(proof)
+                restoreState = .changed
+            } else {
+                restoreState = result.status == 410 ? .expired : .unknown
+            }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard current() else { return }
+            restoreRows = []
+            restoreState = unresolved ? .unknown : .unavailable
+        }
+    }
+
     public private(set) var trashRows: [TrashSummary] = []
     public private(set) var trashLoading = false
     public private(set) var trashFailure = false
@@ -1413,6 +1577,7 @@ public final class SelfHostedInbox {
     private var trashStamp = UUID()
 
     public func clearTrash() {
+        clearRestore()
         trashStamp = UUID()
         trashRows = []
         trashLoading = false
