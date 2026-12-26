@@ -117,7 +117,15 @@ public struct TrashRestoreItem: Decodable, Sendable, Equatable {
     }
 }
 
-struct RestoreProof: Codable, Sendable, Equatable {
+protocol LedgerProof: Codable, Sendable, Equatable {
+    static var namespace: String { get }
+    static var fixture: String { get }
+    var valid: Bool { get }
+}
+
+struct RestoreProof: LedgerProof {
+    static let namespace = "TrashReceipt-v1"
+    static let fixture = "--fixture-trash-restore"
     let kind, id, operation, digest, folder: String
     let archivedAt: String?
     private var issued: Int { Int(operation.prefix(10)) ?? 0 }
@@ -163,13 +171,14 @@ struct RestoreProof: Codable, Sendable, Equatable {
 
 /// One outstanding operation per service and Owner. No authorization to
 /// resubmit can be reconstructed from this record, even after relaunch.
-@MainActor struct RestoreLedger {
+typealias RestoreLedger = OperationLedger<RestoreProof>
+@MainActor struct OperationLedger<Proof: LedgerProof> {
     private let file: URL
     init(origin: URL, owner: String, root: URL?) throws {
         let manager = FileManager.default
         let base = try root ?? manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                            appropriateFor: nil, create: true)
-        var directory = base.appending(path: "TrashReceipt-v1", directoryHint: .isDirectory)
+        var directory = base.appending(path: Proof.namespace, directoryHint: .isDirectory)
         try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
         var flags = URLResourceValues()
@@ -180,16 +189,16 @@ struct RestoreProof: Codable, Sendable, Equatable {
         file = directory.appending(path: sha(Data((origin.absoluteString + "\n" + owner).utf8)))
     }
 
-    func load() throws -> RestoreProof? {
+    func load() throws -> Proof? {
         do {
             let data = try Data(contentsOf: file)
-            let proof = try JSONDecoder().decode(RestoreProof.self, from: data)
+            let proof = try JSONDecoder().decode(Proof.self, from: data)
             guard proof.valid else { throw invalidRestore }
             return proof
         } catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
-    func reserve(_ proof: RestoreProof) throws {
+    func reserve(_ proof: Proof) throws {
         var flags: Data.WritingOptions = [.withoutOverwriting]
         #if os(iOS)
         flags.insert(.completeFileProtection)
@@ -206,7 +215,7 @@ struct RestoreProof: Codable, Sendable, Equatable {
             // may lack hardware Data Protection metadata. Never accept a
             // different reported level or apply this exception to app builds.
             guard level == .complete || (attrs[.protectionKey] == nil &&
-                ProcessInfo.processInfo.arguments.contains("--fixture-trash-restore")) else { throw invalidRestore }
+                ProcessInfo.processInfo.arguments.contains(Proof.fixture)) else { throw invalidRestore }
             #else
             guard level == .complete else { throw invalidRestore }
             #endif
@@ -222,7 +231,7 @@ struct RestoreProof: Codable, Sendable, Equatable {
         }
     }
 
-    func finish(_ proof: RestoreProof) throws {
+    func finish(_ proof: Proof) throws {
         guard try load() == proof else { throw invalidRestore }
         try FileManager.default.removeItem(at: file)
         try syncDirectory()

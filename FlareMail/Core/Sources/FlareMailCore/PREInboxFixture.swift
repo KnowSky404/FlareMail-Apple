@@ -647,6 +647,7 @@ extension SelfHostedInbox {
     }
 
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
+        let organize = OrganizationFixture()
         let restore = RestoreUIFixture()
         let versions = DraftVersionFixture()
         let issue = IssueUIFixture()
@@ -656,6 +657,8 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-organization"),
+               let reply = await organize.respond(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-verified-collection"),
                let reply = CollectionUIFixture.reply(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-trash-restore"),
@@ -1199,6 +1202,86 @@ extension SelfHostedInbox {
 #endif
 
 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+import CryptoKit
+
+private actor OrganizationFixture {
+    private var label: String? = "Travel"
+    private var starred = false
+
+    func respond(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard let url = request.url else { return nil }
+        let path = "/api/workspace/organization/v1"
+        let invalid = PREPasswordSession.Reply(status: 400, body: Data())
+        func reply(_ data: [String:Any]) -> PREPasswordSession.Reply {
+            .init(status: 200, body: (try? JSONSerialization.data(withJSONObject:
+                ["ok":true, "requestId":"fixture", "data":data])) ?? Data())
+        }
+        if url.path == "/api/workspace/mail-identities" {
+            return reply(["domains":[["id":"domain","owner_user_id":"owner","domain_name":"example.test","enabled":1]],
+                "addresses":[["id":"addr","owner_user_id":"owner","domain_id":"domain","email":"owner@example.test",
+                    "receive_enabled":1,"send_enabled":1,"routing_state":"active","lifecycle_status":"active","deleted_at":NSNull()]]])
+        }
+        let targets = ["email:one","email:two"].map { ["id":$0,"entityKind":"inbound","folder":"inbox",
+                                                        "addressId":"addr","domainId":"domain"] }
+        let revision = String(repeating:"a", count:64)
+        let labels = label.map { [["id":"travel","name":$0,"nameKey":$0.lowercased(),"revision":revision]] } ?? []
+        if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") == true {
+            let messages: [[String:Any]] = targets.map { target in
+                ["ownerUserId":"owner","id":target["id"]!,"entityKind":"inbound","source":"inbound","folder":"inbox",
+                 "subject":"Ticket " + target["id"]!,"recipientAddressId":"addr","toEmail":"owner@example.test",
+                 "fromEmail":"guest@example.test","envelopeRecipient":"owner@example.test","sentAt":"2026-08-01T12:00:00Z",
+                 "read":false,"starred":starred,"userLabels":[],"archivedAt":NSNull()]
+            }
+            return reply(["page":["messages":messages,"identityFilter":["kind":"address","id":"addr"],"section":"inbox",
+                 "folder":"inbox","category":"all","query":"","filter":"all","limit":20,"nextCursor":NSNull(),
+                 "labelId":NSNull(),"deliveryStatus":NSNull(),"hasMore":false]])
+        }
+        guard url.path.hasPrefix(path) else { return nil }
+        if request.httpMethod == "GET" {
+            return reply(["version":1,"ownerUserId":"owner","labels":labels,"items":[]])
+        }
+        guard let body = request.httpBody,
+              let row = try? JSONSerialization.jsonObject(with: body) as? [String:Any],
+              let chosen = row["targets"] as? [[String:String]], row["ownerUserId"] as? String == "owner"
+        else { return invalid }
+        if url.path == path + "/selection" {
+            guard chosen == targets else { return invalid }
+            let items: [[String:Any]] = chosen.map { target in
+                var value: [String:Any] = target
+                value["addressEmail"] = "owner@example.test"
+                value["subject"] = "Ticket " + target["id"]!
+                value["starred"] = starred
+                value["read"] = false
+                value["archivedAt"] = NSNull()
+                value["labelIds"] = [String]()
+                value["revision"] = revision
+                return value
+            }
+            return reply(["version":1,"ownerUserId":"owner","labels":labels,"items":items])
+        }
+        guard let op = row["operationId"] as? String, let action = row["action"] as? String else { return invalid }
+        switch action {
+        case "star":
+            guard !starred, chosen == targets.map({ $0.merging(["revision":revision]) { _, v in v } }) else { return invalid }
+            starred = true
+        case "renameLabel", "deleteLabel":
+            guard chosen.isEmpty, row["labelId"] as? String == "travel", row["labelRevision"] as? String == revision
+            else { return invalid }
+            label = row["name"] as? String
+        default: return invalid
+        }
+        let keys = chosen.map { item in ["entityKind","id","folder","addressId","domainId","revision"].compactMap { item[$0] } }
+        let fields: [Any] = ["organization-v1",op,"owner",action,row["labelId"]!,row["labelRevision"]!,row["name"]!,keys]
+        guard let bytes = try? JSONSerialization.data(withJSONObject: fields, options: .withoutEscapingSlashes),
+              let issued = Int(op.prefix(10)) else { return invalid }
+        let digest = SHA256.hash(data: bytes).map { String(format:"%02x",$0) }.joined()
+        return reply(["operation":["version":1,"ownerUserId":"owner","outcome":"committed","operationId":op,
+            "action":action,"requestSha256":digest,"affected":max(1,chosen.count),
+            "committedAt":ISO8601DateFormatter().string(from: Date()),"expiresAt":issued+86400]])
+    }
+}
+
+
 private enum CollectionUIFixture {
     static func reply(_ request: URLRequest) -> PREPasswordSession.Reply? {
         guard let url = request.url else { return nil }

@@ -1431,3 +1431,28 @@ No service availability, configuration or deployment assumed.
 - CD4. Exercise mixed typed IDs, paging, missing configuration, membership
   loss and late reads with local synthetic fixtures. Check all three entries,
   return to list and no read mutation in the simulator. Physical acceptance pending.
+
+### P2-ORG v1 — Organize mail (C3/R3)
+
+Single Apple author. Independent exact-source review required after serial local
+validation. Pinned Web 61f36c7142ffd4dd86b460dd56872a4afc7c9186,
+docs/API.md, organization/v1, schema 47 (e1ea8a6 also accepts 48).
+No deployment assumed. This opt-in drawer does not change existing readers.
+
+- OR1. Fetch the Owner catalog. Rename one exact label or remove that label
+  from all links. Require a current generation, canonical NFC name, editable
+  session (off by default), frozen review and a separate explicit confirmation.
+- OR2. Choose one managed address and folder. Select 1–8 active typed rows,
+  never all implicitly. Verify the ordered selection response, directory,
+  subjects, flags, archive state and labels. Offer only actions that change
+  every target. Archive only underlying Inbox, read only non-drafts.
+  No message deletion, implicit read, thread expansion or legacy fallback.
+- OR3. Recheck scope and revisions before the single conditional submission.
+  Reserve protected per-service and Owner evidence before sending. Match
+  request digest, operation, action, count, Owner and 24-hour receipt.
+  Refresh separately from historical confirmation. On uncertainty keep
+  the lock across dismissal and relaunch. Only explicit GET reconciliation,
+  including after cancellation or ambiguous conflict. Never replay or split.
+- OR4. Synthetic checks include stale versions, scope and type confusion,
+  duplicates, invalid receipts, loss, revocation, races, exact wire vectors,
+  iPhone and iPad paths. Physical testing and deployed integration pending.

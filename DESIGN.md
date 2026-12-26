@@ -234,3 +234,11 @@ label. Present the eligible list separately. Show the collection, any identity
 filter, original folder, unread state and managed address. A tap opens one
 read-only message with visible headers and complete plain text. Back retains
 the list. Keep the ordinary split reader suspended until dismissal.
+
+### Organize mail
+
+Use a separate drawer sheet. Keep the chosen managed address and folder visible.
+Select rows individually with checkmarks and a count. Show current states and
+the exact requested change in a separate confirmation step. Label deletion
+must explain the effect on every link and preservation of messages. Keep
+uncertain results visible with a receipt lookup as the only recovery action.

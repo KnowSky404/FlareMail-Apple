@@ -1705,8 +1705,9 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
                                                   paging: Bool = false, restore: Bool = false,
-                                                  verified: Bool = false) throws -> XCUIApplication {
+                                                  verified: Bool = false, organize: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
+        if organize { app.launchArguments.append("--fixture-organization") }
         if verified { app.launchArguments.append("--fixture-verified-collection") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -1732,6 +1733,54 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(revealFormElement(app, allow) ? allow : nil)
         allow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         return app
+    }
+
+    @MainActor func testOrganizationRequiresExplicitReview() throws {
+        let app = try launchEditableFixture(audit: true, organize: true)
+        selectWorkspaceTab(app, "Mail")
+        func tap(_ id: String, index: Int = 0) throws {
+            let item = app.buttons.matching(identifier: id).element(boundBy: index)
+            XCTAssertTrue(item.waitForExistence(timeout: 8), id)
+            _ = try XCTUnwrap(revealFormElement(app, item) ? item : nil, id)
+            item.tap()
+        }
+        try tap("open-mailbox-drawer")
+        try tap("drawer-organize")
+        try tap("org-address")
+        XCTAssertTrue(app.buttons["org-preview"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["org-preview"].isEnabled)
+        try tap("org-item")
+        try tap("org-item", index: 1)
+        try tap("org-preview")
+        try tap("org-star")
+        try tap("org-cancel")
+        XCTAssertFalse(app.staticTexts["org-confirmed"].exists)
+        try tap("org-star")
+        try tap("org-confirm")
+        XCTAssertTrue(app.staticTexts["org-confirmed"].waitForExistence(timeout: 8))
+        try tap("org-refresh")
+        try tap("org-label")
+        let field = app.textFields["org-name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Tickets")
+        try tap("org-rename")
+        try tap("org-confirm")
+        XCTAssertTrue(app.staticTexts["org-confirmed"].waitForExistence(timeout: 8))
+        try tap("org-refresh")
+        XCTAssertTrue(app.buttons["org-label"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["org-label"].label, "Tickets")
+        try tap("org-label")
+        try tap("org-delete")
+        XCTAssertTrue(app.staticTexts["This removes the label from every linked message. All messages are kept."].exists)
+        try tap("org-confirm")
+        XCTAssertTrue(app.staticTexts["org-confirmed"].waitForExistence(timeout: 8))
+        try tap("org-refresh")
+        XCTAssertTrue(app.buttons["org-address"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["org-label"].exists)
+        try tap("org-done")
+        XCTAssertTrue(app.staticTexts["fixture-read-audit"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
     }
 
     @MainActor func testVerifiedCollectionsOpenOnlyExactPlainText() throws {

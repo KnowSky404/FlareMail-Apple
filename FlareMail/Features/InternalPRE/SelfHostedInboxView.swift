@@ -260,11 +260,12 @@ struct SelfHostedInboxView: View {
     }
     @State private var draftEditor: DraftEditorRoute?
     private enum DrawerBrowser: Identifiable {
-        case trash, starred, labels, counts, notices, blocked, quarantine, verifiedArchive
+        case trash, starred, labels, counts, notices, blocked, quarantine, verifiedArchive, organize
         case messageLabel(SelfHostedInbox.MessageLabelLink)
         var id: String {
             switch self {
             case .trash: "trash"
+            case .organize: "organize"
             case .verifiedArchive: "verified-archive"
             case .starred: "starred"
             case .labels: "labels"
@@ -403,6 +404,7 @@ struct SelfHostedInboxView: View {
             if let model, model.status == .ready {
                 switch browser {
                 case .counts: IdentityCountBrowser(model: model)
+                case .organize: OrganizationBrowser(model: model)
                 case .trash: OwnerTrashBrowser(model: model)
                 case .verifiedArchive: VerifiedCollectionReader(model: model, source: .archive)
                 case .notices: DeliveryNoticeBrowser(model: model)
@@ -1472,6 +1474,7 @@ struct SelfHostedInboxView: View {
                         drawerBrowserButton(.labels, title: "Labels", icon: "tag")
                         drawerBrowserButton(.counts, title: "Mail by identity", icon: "person.crop.rectangle")
                         drawerBrowserButton(.notices, title: "Delivery issues", icon: "exclamationmark.bubble")
+                        drawerBrowserButton(.organize, title: "Organize mail", icon: "checklist")
                         #endif
                         Divider().accessibilityHidden(true)
                         Text("Workspaces").font(.caption.weight(.semibold))
@@ -4656,6 +4659,242 @@ private struct IdentityCountBrowser: View {
             .accessibilityIdentifier("identity-\(id)")
     }
 }
+
+private struct OrganizationBrowser: View {
+    let model: SelfHostedInbox
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var request: Task<Void, Never>?
+    @State private var editing: Organization.Label?
+    @State private var name = ""
+    @State private var folder: IdentityMail.Scope = .inbox
+
+    private var page: Organization { model.organization }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                switch page.state {
+                case .idle, .loading, .submitting: ProgressView()
+                case .catalog:
+                    if model.mailboxEditsEnabled { catalog(page) }
+                    else { Text("Enable mailbox editing for this session to organize mail.") }
+                case .list, .preview:
+                    if let address = page.address {
+                        Text(verbatim: address.name).font(.headline)
+                        folderText(page.scope)
+                    }
+                    if page.state == .list { rows(page) }
+                    else { actions(page) }
+                    refresh
+                case .review:
+                    if let review = page.review { confirmation(review) }
+                case .unknown:
+                    Text("The result is unknown. Do not repeat this operation.")
+                    Button("Check receipt") { request = Task { await model.checkOrganizationReceipt() } }
+                case .expired:
+                    Text("The receipt expired. The outcome is unresolved. Further organizing is locked.")
+                case .confirmed:
+                    Text("Operation confirmed. Refresh for current labels and mail.")
+                        .accessibilityIdentifier("org-confirmed")
+                    refresh
+                case .changed:
+                    Text("The selection changed. Refresh before reviewing again.")
+                    refresh
+                case .unavailable:
+                    Text("Could not verify the current labels or messages.")
+                    refresh
+                }
+            }
+            .id(page.state)
+            .navigationTitle("Organize mail")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { close(); dismiss() }.accessibilityIdentifier("org-done")
+                }
+            }
+        }
+        .task { if phase == .active { await model.loadOrganization() } }
+        .onChange(of: phase) { if phase != .active { close(); dismiss() } }
+        .onDisappear { close() }
+    }
+
+    private func close() {
+        request?.cancel()
+        editing = nil
+        name = ""
+        model.clearOrganization()
+    }
+
+    private var refresh: some View {
+        Button("Refresh labels and mail") {
+            editing = nil
+            name = ""
+            request = Task { await model.loadOrganization() }
+        }.accessibilityIdentifier("org-refresh")
+    }
+
+    @ViewBuilder private func folderText(_ scope: IdentityMail.Scope) -> some View {
+        switch scope {
+        case .inbox: Text("Inbox")
+        case .archive: Text("Archive")
+        case .sent: Text("Sent")
+        default: Text("Drafts")
+        }
+    }
+
+    @ViewBuilder private func catalog(_ snapshot: Organization) -> some View {
+        if let label = editing {
+            Section("Labels") {
+                Text(verbatim: label.name)
+                TextField("New label name", text: $name)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("org-name")
+                Text("Use 1–48 characters, up to 96 UTF-8 bytes, with single spaces and a unique name.")
+                    .font(.footnote)
+                Button("Review rename") {
+                    model.reviewOrganization(.renameLabel, label: label, name: name, stamp: snapshot.stamp)
+                }
+                .disabled(!snapshot.allows(.renameLabel, label: label, name: name))
+                .accessibilityIdentifier("org-rename")
+                Button("Review label deletion") {
+                    model.reviewOrganization(.deleteLabel, label: label, stamp: snapshot.stamp)
+                }.accessibilityIdentifier("org-delete")
+                Button("Cancel") { editing = nil; name = "" }
+            }
+        } else {
+            Section("Choose a folder and address") {
+                Picker("Folder", selection: $folder) {
+                    ForEach([IdentityMail.Scope.inbox, .archive, .sent, .drafts], id: \.self) { scope in
+                        folderText(scope).tag(scope)
+                    }
+                }
+                ForEach(snapshot.options) { option in
+                    Button {
+                        let chosen = folder
+                        request = Task { await model.browseOrganization(option, scope: chosen, stamp: snapshot.stamp) }
+                    } label: { Text(verbatim: option.name) }
+                        .accessibilityIdentifier("org-address")
+                }
+            }
+            Section("Labels") {
+                ForEach(snapshot.labels) { label in
+                    Button { editing = label; name = "" } label: { Text(verbatim: label.name) }
+                        .accessibilityIdentifier("org-label")
+                }
+            }
+            refresh
+        }
+    }
+
+    @ViewBuilder private func rows(_ snapshot: Organization) -> some View {
+        Section {
+            Text("Selected messages").font(.headline)
+            Text(verbatim: "\(snapshot.selected.count) / 8")
+            Button("Review selection") {
+                request = Task { await model.previewOrganization(stamp: snapshot.stamp) }
+            }.disabled(snapshot.selected.isEmpty).accessibilityIdentifier("org-preview")
+        }
+        if snapshot.rows.isEmpty { Text("No matching messages.") }
+        ForEach(snapshot.rows) { row in
+            let selected = snapshot.selected.contains(row)
+            Button { model.toggleOrganization(row.id, stamp: snapshot.stamp) } label: {
+                HStack {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle").accessibilityHidden(true)
+                    summary(row)
+                }
+            }
+            .disabled(!selected && snapshot.selected.count >= 8)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("org-item")
+        }
+        if snapshot.hasMore {
+            Button("Load more messages") {
+                request = Task { await model.moreOrganization(stamp: snapshot.stamp) }
+            }
+        }
+    }
+
+    private func summary(_ item: Organization.Item) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+            if item.subject.isEmpty { Text("No subject") }
+            else { Text(verbatim: item.subject) }
+            Text(verbatim: item.addressEmail)
+            Text(verbatim: item.id).font(.caption2)
+            if item.read { Text("Read") } else { Text("Unread") }
+            if item.starred { Text("Starred") }
+            if item.archived { Text("Archive") }
+            ForEach(item.labels) { label in Text(verbatim: label.name) }
+        }
+        .font(.subheadline).foregroundStyle(FlareMailDesign.primaryText)
+        .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func title(_ action: Organization.Action) -> LocalizedStringKey {
+        switch action {
+        case .renameLabel: "Rename label"
+        case .deleteLabel: "Delete label"
+        case .addLabel: "Add label"
+        case .removeLabel: "Remove label"
+        case .star: "Star"
+        case .unstar: "Unstar"
+        case .read: "Mark as read"
+        case .unread: "Mark as unread"
+        case .archive: "Archive"
+        case .unarchive: "Move to Inbox"
+        }
+    }
+
+    @ViewBuilder private func actions(_ snapshot: Organization) -> some View {
+        Section("Selected messages") {
+            ForEach(snapshot.selected) { summary($0) }
+        }
+        Section("Changes available for every selected message") {
+            ForEach(Organization.Action.allCases, id: \.self) { action in
+                if snapshot.allows(action) {
+                    Button(title(action)) { model.reviewOrganization(action, stamp: snapshot.stamp) }
+                        .accessibilityIdentifier("org-\(action.rawValue)")
+                }
+            }
+            ForEach(snapshot.labels) { label in
+                ForEach([Organization.Action.addLabel, .removeLabel], id: \.self) { action in
+                    if snapshot.allows(action, label: label) {
+                        Button { model.reviewOrganization(action, label: label, stamp: snapshot.stamp) } label: {
+                            VStack(alignment: .leading) { Text(title(action)); Text(verbatim: label.name) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func confirmation(_ review: Organization.Review) -> some View {
+        Section {
+            Text(title(review.action)).font(.headline)
+            Text(verbatim: model.origin.url.absoluteString).font(.caption)
+            if let owner = page.ownerID { Text(verbatim: owner).font(.caption) }
+            if let label = review.label { Text(verbatim: label.name) }
+            if let name = review.name {
+                Text("New label name")
+                Text(verbatim: name)
+            }
+            if review.action == .deleteLabel {
+                Text("This removes the label from every linked message. All messages are kept.")
+            }
+            if !review.items.isEmpty { folderText(page.scope) }
+            ForEach(review.items) { summary($0) }
+        }
+        Section {
+            Button("Confirm change", role: review.action == .deleteLabel ? .destructive : nil) {
+                request = Task { await model.confirmOrganization(review.id) }
+            }.accessibilityIdentifier("org-confirm")
+            Button("Cancel") { model.cancelOrganizationReview() }.accessibilityIdentifier("org-cancel")
+        }
+    }
+}
+
 
 private struct VerifiedCollectionReader: View {
     let model: SelfHostedInbox
