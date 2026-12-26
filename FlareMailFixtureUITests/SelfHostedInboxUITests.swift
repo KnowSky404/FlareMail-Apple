@@ -465,6 +465,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testOwnerAuditShowsOnlySummariesAndKeepsMailbox() throws {
+        let app = launchReadOnlyFixture()
+        let message = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        selectWorkspaceTab(app, "Settings")
+        let link = app.buttons["owner-audit"]
+        _ = try XCTUnwrap(revealFormElement(app, link) ? link : nil)
+        link.tap()
+        XCTAssertTrue(app.staticTexts["MCP enabled"].waitForExistence(timeout: 8))
+        let successful = app.staticTexts["Successful calls, 20"]
+        XCTAssertTrue(successful.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Access denied, 0"].exists)
+        let older = app.buttons["Older activity"]
+        _ = try XCTUnwrap(revealFormElement(app, older) ? older : nil)
+        older.tap()
+        XCTAssertTrue(app.staticTexts["Access denied, 1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Successful calls, 0"].exists)
+        XCTAssertFalse(older.exists || successful.exists)
+        let active = app.staticTexts["Active grants, 1"]
+        _ = try XCTUnwrap(revealFormElement(app, active, requireHittable: false) ? active : nil)
+        let scope = app.staticTexts["Mail metadata"]
+        _ = try XCTUnwrap(revealFormElement(app, scope, requireHittable: false) ? scope : nil)
+        let privateText = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Hidden synthetic content", "00000000-")
+        XCTAssertFalse(app.descendants(matching: .any).matching(privateText).firstMatch.exists)
+        XCTAssertFalse(app.buttons["Revoke"].exists || app.buttons["Connect"].exists)
+        app.buttons["Latest activity"].tap()
+        XCTAssertTrue(revealFormElement(app, successful, towardBottom: false, requireHittable: false))
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        app.buttons["open-mailbox-drawer"].tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
     @MainActor func testSavedRoutingFiltersAndRefreshWithoutMailboxChanges() throws {
         let app = launchReadOnlyFixture()
         let row = app.buttons["Your library hold is ready"]
