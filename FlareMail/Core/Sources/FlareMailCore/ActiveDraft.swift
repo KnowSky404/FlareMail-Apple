@@ -1,8 +1,8 @@
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 import Foundation
 
-/// A read snapshot, never a draft editor receipt. No recipient, HTML or file
-/// fields are retained. Only the active endpoint can supply the selected text.
+/// The list snapshot retains no recipient, HTML or file fields. Only the active
+/// endpoint can supply selected text and optional recipient details.
 public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
     public let id, subject, sentAt: String
     private let folder, source, deliveryStatus: String
@@ -108,9 +108,20 @@ public struct ActiveDraft: Identifiable, Sendable, Equatable, Decodable {
         }
     }
 
+    /// The main browser alone opts in after verifying the selected text snapshot.
+    /// Older servers may omit structured fields. Never reconstruct them from strings.
+    func reviewedDetail(_ data: Data, requireStar: Bool) throws -> (text: String, recipients: DraftRecipients?) {
+        struct Fields: Decodable { let message: DraftRecipients }
+        let body = try text(data, requireStar: requireStar)
+        let recipients = try? JSONDecoder().decode(Envelope<Fields>.self, from: data).data.message
+        return (body, recipients)
+    }
+
     func text(_ data: Data, expectedSenderID: String? = nil, requireStar: Bool = false) throws -> String {
         let result = try JSONDecoder().decode(Envelope<Detail>.self, from: data)
-        guard result.ok, valid, result.data.message == self, !requireStar || result.data.starred == true,
+        guard result.ok, valid, result.data.message == self,
+              result.data.message.subject.utf8.elementsEqual(subject.utf8),
+              !requireStar || result.data.starred == true,
               result.data.text.utf8.count <= 256 * 1024
         else { throw PREPasswordSession.Failure.invalidResponse }
         if let expectedSenderID {

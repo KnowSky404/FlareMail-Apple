@@ -63,7 +63,10 @@ private actor DraftServer {
             if mode == "wrong" { data = data.replacingOccurrences(of: "drafts", with: "sent") }
             if mode == "unsafe" { data = data.replacingOccurrences(of: "draft-a", with: "../other") }
         case "/api/workspace/drafts/draft-a?active=1":
-            if mode == "delayed" { await withCheckedContinuation { release = $0 } }
+            if ["delayed", "delayedRecipients", "delayedExpiry"].contains(mode) {
+                await withCheckedContinuation { release = $0 }
+            }
+            if mode == "delayedExpiry" { return .init(status: 401, body: Data()) }
             if mode == "expired" || mode == "deleted" {
                 requests.append(route)
                 return .init(status: mode == "expired" ? 401 : 404, body: Data())
@@ -72,7 +75,13 @@ private actor DraftServer {
             data = """
             {"message":\(detail),"html":"never","attachments":[{"downloadUrl":"https://blocked.invalid"}],"bodyRevision":"opaque","attachmentRevision":2}
             """
-            if mode == "search" { data = data.replacingOccurrences(of: #""body":"#, with: #""starred":true,"body":"#) }
+            if ["recipients", "delayedRecipients", "lostStar", "searchRecipients", "staleRecipients", "conflict"].contains(mode) {
+                let group = #""toEmail":"main@example.invalid","toAddresses":[{"email":"main@example.invalid","name":""}],"cc":"Team <copy@example.invalid>","ccAddresses":[{"email":"copy@example.invalid","name":"Team"}],"bccAddresses":[{"email":"hidden@example.invalid","name":""}]"#
+                data = data.replacingOccurrences(of: #""body":"#, with: group + #","body":"#)
+                if mode == "staleRecipients" { data = data.replacingOccurrences(of: "Alpha", with: "Other") }
+                if mode == "conflict" { data = data.replacingOccurrences(of: #""bcc":"hidden"#, with: #""bcc":"unexpected"#) }
+            }
+            if mode == "search" || mode == "searchRecipients" { data = data.replacingOccurrences(of: #""body":"#, with: #""starred":true,"body":"#) }
             if mode == "mismatch" { data = data.replacingOccurrences(of: "draft-a", with: "draft-b") }
             if mode == "oversized" { data = data.replacingOccurrences(of: "literal", with: String(repeating: "a", count: 262145)) }
             if mode == "changed" { data = data.replacingOccurrences(of: "2026", with: "2025") }
@@ -203,6 +212,110 @@ private func draftCriteria() -> MailboxSearchForm {
         await read.value
         #expect(!model.draftSearch.applied && !model.serverDraftLoading && model.serverDrafts.isEmpty)
         #expect((model.reader == nil) == (mode == "late401"))
+    }
+}
+
+@Test @MainActor func draftRecipientsUseOnlyTheSelectedDetailAndClearOnExit() async throws {
+    let (model, server) = try await draftBrowser("recipients")
+    await model.loadServerDrafts()
+    #expect(model.serverDraftRecipients == nil)
+    #expect(!String(reflecting: model.serverDrafts).contains("hidden@example.invalid"))
+    await model.openServerDraft(id: "draft-a")
+    let value = try #require(model.serverDraftRecipients)
+    #expect(value.to == ["main@example.invalid"])
+    #expect(value.cc == ["copy@example.invalid"])
+    #expect(value.bcc == ["hidden@example.invalid"])
+    #expect(await server.requests == ["/api/workspace/mailbox?folder=drafts&limit=20",
+                                       "/api/workspace/drafts/draft-a?active=1"])
+    #expect(!model.mailboxEditsEnabled)
+    model.closeServerDraft()
+    #expect(model.serverDraftRecipients == nil && model.serverDraftText == nil)
+    await model.openServerDraft(id: "draft-a")
+    #expect(model.serverDraftRecipients?.id != value.id && model.serverDraftRecipients != nil)
+    await model.signOut()
+    #expect(model.serverDraftRecipients == nil && model.selectedServerDraft == nil)
+}
+
+@Test @MainActor func draftRecipientsRespectSearchAndLegacyText() async throws {
+    for mode in ["", "conflict", "staleRecipients", "lostStar", "searchRecipients"] {
+        let (model, _) = try await draftBrowser(mode)
+        if mode == "lostStar" || mode == "searchRecipients" {
+            await model.searchServerDrafts(draftCriteria(), starredOnly: true)
+        } else {
+            await model.loadServerDrafts()
+        }
+        await model.openServerDraft(id: "draft-a")
+        #expect((model.serverDraftRecipients != nil) == (mode == "searchRecipients"))
+        if mode == "staleRecipients" || mode == "lostStar" {
+            #expect(model.serverDraftText == nil && model.serverDraftFailure)
+        } else {
+            #expect(model.serverDraftText == "<b>literal</b>" && !model.serverDraftFailure)
+        }
+    }
+}
+
+@Test @MainActor func draftRecipientsRejectLateResponsesAndRetireDelayedExpiry() async throws {
+    for mode in ["delayedRecipients", "delayedExpiry"] {
+        let (model, server) = try await draftBrowser(mode)
+        await model.loadServerDrafts()
+        let read = Task { await model.openServerDraft(id: "draft-a") }
+        for _ in 0..<2000 {
+            if await server.pending { break }
+            await Task.yield()
+        }
+        try #require(await server.pending)
+        model.clearServerDrafts()
+        if mode == "delayedExpiry" { read.cancel() }
+        await server.resumeDetail()
+        await read.value
+        #expect(model.serverDraftText == nil && model.serverDraftRecipients == nil)
+        #expect(model.selectedServerDraft == nil && !model.serverDraftLoading)
+        #expect((model.reader == nil) == (mode == "delayedExpiry"))
+    }
+}
+
+@Test func draftRecipientsRequireCompleteConsistentGroups() throws {
+    let first = ["name": "", "email": "a@example.invalid"]
+    let copy = ["name": "Team, East", "email": "b@example.invalid"]
+    let blind = ["name": "测试", "email": "c@example.invalid"]
+    let base: [String: Any] = ["toEmail": first["email"]!, "toAddresses": [first],
+        "cc": #""Team, East" <b@example.invalid>"#, "ccAddresses": [copy],
+        "bcc": "测试 <c@example.invalid>", "bccAddresses": [blind]]
+    func decode(_ fields: [String: Any]) throws -> DraftRecipients? {
+        try? JSONDecoder().decode(DraftRecipients.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+    let good = try #require(try decode(base))
+    #expect(good.to == ["a@example.invalid"] && good.bcc == ["c@example.invalid"])
+    #expect(!String(reflecting: good).contains("Team, East"))
+    for key in base.keys {
+        var missing = base
+        missing[key] = nil
+        #expect(try decode(missing) == nil)
+    }
+    var empty: [String: Any] = ["toEmail": "", "cc": "", "bcc": "", "toAddresses": [], "ccAddresses": [], "bccAddresses": []]
+    let blank = try #require(try decode(empty))
+    #expect(blank.to.isEmpty && blank.cc.isEmpty && blank.bcc.isEmpty)
+    empty["bcc"] = base["bcc"]
+    empty["bccAddresses"] = [blind]
+    #expect(try decode(empty)?.bcc == ["c@example.invalid"])
+    for change: [String: Any] in [
+        ["toEmail": "hidden@example.invalid"], ["cc": ""], ["bcc": ""], ["bccAddresses": []],
+        ["bcc": "a@example.invalid", "bccAddresses": [first]], ["ccAddresses": [first, copy]],
+        ["ccAddresses": "b@example.invalid"], ["toAddresses": [first, first]], ["bccAddresses": [NSNull()]]
+    ] {
+        #expect(try decode(base.merging(change) { _, new in new }) == nil)
+    }
+    for bad in ["a\n@example.invalid", "a\u{202E}@example.invalid", "bad", "a..b@example.invalid", "a@example..invalid"] {
+        var row = base
+        row["toEmail"] = bad
+        row["toAddresses"] = [["name": "", "email": bad]]
+        #expect(try decode(row) == nil)
+    }
+    for count in [50, 51] {
+        var rows = empty
+        rows["bccAddresses"] = (0..<count).map { ["name": "", "email": "n\($0)@example.invalid"] }
+        rows["bcc"] = (0..<count).map { "n\($0)@example.invalid" }.joined(separator: ", ")
+        #expect(try decode(rows)?.bcc.count == (count == 50 ? 50 : nil))
     }
 }
 #endif

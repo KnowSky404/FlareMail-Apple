@@ -14,7 +14,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P0 authority | Offline Release, separate self-hosted reads, internal session edit gate and separately authorized outbound profile | Never infer write or send authority from a read. No hidden retries after uncertain writes |
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent body. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-L message labels and reader navigation, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
-| P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
+| P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts, P1-D3 explicit recipient review | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
 | P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent) | messages/:id/body resolves a draft when a message is absent. findOwnedWorkspaceMessage does not require active Sent. Need typed owner/active Sent proof upstream before enabling |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
@@ -38,7 +38,7 @@ and active state and resolves an owned canonical body when needed.
   limit=20. Support empty, refresh and opaque cursor paging. Reject wrong
   scope, duplicate rows, cursor cycles and malformed responses.
 - D2. Only a displayed row requests drafts/:id?active=1. Verify ID, type,
-  timestamp and subject. Display literal text only. Ignore HTML, Bcc and URLs.
+  timestamp and subject. Display literal text. Ignore HTML and URLs. See P1-D3 for recipient review.
   Never attach editor authority or treat attachment revisions as write grants.
 - D3. Reject stale, deleted, changed or oversized responses. No fallback to
   generic body. Clear volatile reads on dismissal or retirement. Retire on 401.
@@ -794,3 +794,27 @@ lib/domain/mail/ai.ts. Scope this to saved configuration only.
   GET. lib/server/db/telegram.ts:654–675 selects them without excluding
   deleted and quarantined mail. Require a separate subject-free settings
   projection and appropriate active-mail constraints for any delivery view.
+
+## P1-D3 · Review active draft recipients · C2 / R2
+
+Single native writer, serial synthetic validation and separate exact review.
+Web c655e89, routes/api/workspace/drafts/[id]/+server.ts, db/drafts.ts:12–18,
+workspace/shared.ts:365–395, domain/mail/compose.ts:42–53,96–122 and
+domain/mail/addresses.ts. The response represents the server's normalized
+draft, not an outbound envelope or an authorization to send.
+
+- DR1. Only the main draft browser's existing active=1 GET for a selected
+  row may supply recipients. Validate the same ID, source, folder, draft
+  status, timestamp, exact subject and any required star. Keep identity
+  and collection text views separate. Never decode recipients into lists.
+- DR2. Show literal addresses only from complete structured To, Cc and Bcc
+  arrays. Require a matching primary address and consistent serialized copies.
+  Reject malformed addresses, duplicates across groups and over 50 recipients.
+  Empty groups and unavailable metadata are distinct. Never guess from raw
+  strings. Legacy or ambiguous metadata must not suppress valid body text.
+- DR3. Each detail starts with Bcc absent from the visual and accessibility
+  trees. Reveal only on explicit request. Conceal on inactivity and clear on
+  back, dismissal, refresh, sign-out or session invalidation. Reject delayed
+  results. No persistence, extra request, editing, file access or submission.
+  Validate with synthetic role, selection, lifecycle and UI checks. Physical
+  app-switcher and spoken VoiceOver acceptance remain separate.

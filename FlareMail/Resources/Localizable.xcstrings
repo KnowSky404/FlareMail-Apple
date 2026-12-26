@@ -1,6 +1,7 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Draft recipients unavailable." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认草稿收件人。" } } } },
     "AI overview" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "AI 配置概览" } } } },
     "Refresh to view AI settings." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请刷新以查看 AI 设置。" } } } },
     "AI switch is on" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "AI 开关已打开" } } } },

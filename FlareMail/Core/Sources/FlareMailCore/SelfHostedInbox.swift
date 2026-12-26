@@ -1076,6 +1076,7 @@ public final class SelfHostedInbox {
     public private(set) var serverDrafts: [ActiveDraft] = []
     public private(set) var selectedServerDraft: ActiveDraft?
     public private(set) var serverDraftText: String?
+    public private(set) var serverDraftRecipients: DraftRecipients?
     public private(set) var serverDraftLoading = false
     public private(set) var serverDraftFailure = false
     public var hasMoreDrafts: Bool { draftCursor != nil }
@@ -1101,6 +1102,7 @@ public final class SelfHostedInbox {
     public func closeServerDraft() {
         selectedServerDraft = nil
         serverDraftText = nil
+        serverDraftRecipients = nil
     }
 
     public func searchServerDrafts(_ criteria: MailboxSearchForm, starredOnly: Bool) async {
@@ -1144,7 +1146,9 @@ public final class SelfHostedInbox {
             let bytes = try await session.readServerDrafts(request)
             guard !retired, stamp == draftReadStamp, !Task.isCancelled else { return }
             if let row {
-                serverDraftText = try row.text(bytes, requireStar: draftSearch.starredOnly)
+                let detail = try row.reviewedDetail(bytes, requireStar: draftSearch.starredOnly)
+                serverDraftText = detail.text
+                serverDraftRecipients = detail.recipients
                 selectedServerDraft = row
             } else {
                 let page = try ActiveDraft.page(bytes, search: draftSearch)
