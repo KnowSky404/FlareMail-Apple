@@ -1190,3 +1190,27 @@ workspace/active-search.ts and db/active-search.ts. Source only.
 - AI3. Changed page, late cancellation, expiry, mixed identity, status drift,
   503 or unavailable key stops the flow. Require a fresh search after failure.
   Clear on dismissal or scene exit and retire late 401. Synthetic fixtures only.
+
+### P4-IF v1 · Verified Inbox text attachments · C3 / R3
+
+One Apple writer. Web cc0cff24609a5111b70ed36b88c7f547cbaff341, unchanged
+export contract at 758d8f820f59c90417e6c452a302727c07bd36f6. See API.md,
+mailbox + shared.mapInboundRow, inbound detail, db/mail-read, db/attachments
+and workspace/attachment-export. Source and synthetic acceptance only.
+
+- IF1. Limit eligibility to the current unsearched typed Inbox reader. Bind
+  the session, page, Owner and email: row. Match the managed address ID,
+  literal envelope and timestamp to detail. Require unique file IDs, exact
+  attachment paths and unmodified names. Keep legacy metadata on ambiguity.
+  Search hits keep their separate read-only flow. Ordinary dwell is unchanged.
+- IF2. Check only a selected non-inline, CID-free text/plain .txt up to
+  256 KiB. Show the reported digest and size. Only separate confirmation
+  requests bytes with both v2 pins. Match the full response, length, filename,
+  digest and valid UTF-8 before showing literal text. No URL following,
+  opening, saving, sharing, auto-fetch, fallback or mailbox mutation.
+- IF3. Drop late, canceled, conflicting and malformed responses. Consume the
+  selection once. Clear on hide, navigation or scene exit. Retire on 401.
+  Web excludes deleted and quarantined rows and pins archive state at check.
+  It does not echo the recipient or exclude an earlier remote archive. The
+  client binds the recipient and Inbox membership to the observed page and
+  detail. Atomic revalidation of both would require a stronger server pin.

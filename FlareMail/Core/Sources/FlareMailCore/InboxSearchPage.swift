@@ -5,6 +5,8 @@ import Foundation
 struct InboxSearchPage: Sendable {
     struct Row: Decodable, Sendable {
         let ownerUserId, entityKind, body: String
+        let hasAttachments: Bool?
+        let envelopeRecipient: String?
         let recipientAddressId, inboxCategory, deletedAt, quarantinedAt, deliveryStatus: String?
     }
     let query, filter, category: String
@@ -18,7 +20,7 @@ struct InboxSearchPage: Sendable {
     init?(decoder: Decoder, page: ReadOnlyClient.Page) throws {
         let fields = try decoder.container(keyedBy: Key.self)
         query = try fields.decode(String.self, forKey: .query)
-        guard page.folder == .inbox, TypedSentPage.supportsSearch(query),
+        guard page.folder == .inbox, query.isEmpty || TypedSentPage.supportsSearch(query),
               !query.contains("\u{fffd}"), try fields.decode(String.self, forKey: .section) == "inbox",
               try fields.decodeNil(forKey: .identityFilter), try fields.decodeNil(forKey: .deliveryStatus),
               try fields.decodeNil(forKey: .labelId), try fields.decode(Int.self, forKey: .limit) == 40,

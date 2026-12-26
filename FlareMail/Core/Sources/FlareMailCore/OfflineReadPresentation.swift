@@ -119,6 +119,8 @@ public final class OfflineReadPresentation {
         return LoadedConversation.groups(page.messages.filter { filter.subset != .unread || !$0.read })
     }
 
+    private(set) var inboundFiles: [Int: InboundFileTarget] = [:]
+
     public var offersFormatting: Bool { hasHTML && !closed && body != nil }
 
     func formattedText(rowID: String, pageToken: UUID) async throws -> AttributedString? {
@@ -170,6 +172,9 @@ public final class OfflineReadPresentation {
             let omittedAttachments: Bool
             let recipients: InboundRecipientMetadata
             let technical: InboundTechnicalDetails?
+            #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            var files: [Int: InboundFileTarget] = [:]
+            #endif
             switch row.source {
             case .inbound:
                 let detail = try await client.inboundDetail(for: row)
@@ -180,6 +185,11 @@ public final class OfflineReadPresentation {
                 omittedAttachments = detail.hasOmittedAttachments
                 recipients = detail.recipientMetadata
                 technical = detail.technicalDetails
+                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                if page.folder == .inbox, query?.isEmpty != false, let scope = row.inboundFileScope {
+                    files = scope.targets(detail)
+                }
+                #endif
             case .workspace:
                 text = try await client.sentBody(for: row).body
                 recipient = nil
@@ -197,6 +207,9 @@ public final class OfflineReadPresentation {
             hasOmittedAttachments = omittedAttachments
             recipientMetadata = recipients
             technicalDetails = technical
+            #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            inboundFiles = files
+            #endif
             state = .ready
         } catch {
             await finish(error, token: token)
@@ -217,6 +230,9 @@ public final class OfflineReadPresentation {
         hasHTML = false
         envelopeRecipient = nil
         attachments = []
+        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        inboundFiles = [:]
+        #endif
         hasOmittedAttachments = false
         recipientMetadata = .unavailable
         technicalDetails = nil
@@ -231,6 +247,9 @@ public final class OfflineReadPresentation {
         hasHTML = false
         envelopeRecipient = nil
         attachments = []
+        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        inboundFiles = [:]
+        #endif
         hasOmittedAttachments = false
         recipientMetadata = .unavailable
         technicalDetails = nil

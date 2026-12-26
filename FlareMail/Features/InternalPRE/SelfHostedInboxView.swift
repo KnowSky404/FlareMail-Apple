@@ -1610,6 +1610,22 @@ struct SelfHostedInboxView: View {
         }
     }
 
+    private func fileContext(for route: ReaderRoute) -> NativeMailReader.Files? {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        let token = route.reader.fixtureTriagePageToken
+        guard phase(for: route).isReady, route.folder == .inbox, route.query.isEmpty,
+              route.reader.attachments.indices.contains(where: {
+                  route.model.canCheckInboundFile($0, rowID: route.rowID, pageToken: token)
+              }) else { return nil }
+        return .init(model: route.model, page: token) {
+            readerRoute?.id == route.id && phase(for: route).isReady &&
+                route.reader.fixtureTriagePageToken == token && scenePhase == .active
+        }
+        #else
+        return nil
+        #endif
+    }
+
     private func formatting(for route: ReaderRoute) -> NativeMailReader.Formatting? {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         guard route.reader.offersFormatting, phase(for: route).isReady,
@@ -1646,7 +1662,7 @@ struct SelfHostedInboxView: View {
             #endif
             NativeMailReader(summary: row, origin: route.model.origin.url.absoluteString,
                              phase: presentation, replyUnavailable: replyUnavailable, close: close,
-                             formatting: formatting(for: route)) { labelID in
+                             files: fileContext(for: route), formatting: formatting(for: route)) { labelID in
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 guard readerRoute?.id == route.id, scopedSummary(route) != nil,
                       let link = route.model.messageLabelLink(labelID, rowID: row.id, pageToken: labelPage)

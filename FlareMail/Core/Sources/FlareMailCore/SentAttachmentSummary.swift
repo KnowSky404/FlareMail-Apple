@@ -20,7 +20,11 @@ public struct SentAttachmentSummary: Sendable {
     /// A local eligibility hint only. The server must attest the exact selection again.
     public var supportsTextDownload: Bool {
         !inline && noContentID && mediaType == "text/plain" && byteCount <= SentFileSelection.maximum &&
-            filename.utf8.elementsEqual(filename.precomposedStringWithCompatibilityMapping.utf8) &&
+            Self.safeTextName(filename)
+    }
+
+    static func safeTextName(_ filename: String) -> Bool {
+        safeName(filename) && filename.utf8.elementsEqual(filename.precomposedStringWithCompatibilityMapping.utf8) &&
             filename.lowercased().hasSuffix(".txt") && !filename.hasPrefix("_") &&
             filename.rangeOfCharacter(from: CharacterSet(charactersIn: "<>\"|?*")) == nil
     }
@@ -29,7 +33,7 @@ public struct SentAttachmentSummary: Sendable {
         case id, filename, contentType, size, inline, disposition, state, sha256, contentId
     }
 
-    private struct Key: CodingKey {
+    struct Key: CodingKey {
         let stringValue: String
         var intValue: Int? { nil }
         init?(intValue: Int) { return nil }
@@ -55,14 +59,18 @@ public struct SentAttachmentSummary: Sendable {
             sha256.wholeMatch(of: #/[a-f0-9]{64}/#) != nil,
             mediaType.utf8.count <= 127,
             mediaType.wholeMatch(of: #/[a-zA-Z0-9!$&^_.+#-]+\/[a-zA-Z0-9!$&^_.+#-]+/#) != nil,
-            (1...255).contains(filename.utf8.count),
-            filename == filename.trimmingCharacters(in: .whitespacesAndNewlines),
-            !filename.hasPrefix("."), !filename.hasSuffix("."),
-            !filename.contains(where: { "/\\:".contains($0) }),
+            Self.safeName(filename)
+        else { throw PREPasswordSession.Failure.invalidResponse }
+    }
+
+    private static func safeName(_ filename: String) -> Bool {
+        (1...255).contains(filename.utf8.count) &&
+            filename == filename.trimmingCharacters(in: .whitespacesAndNewlines) &&
+            !filename.hasPrefix(".") && !filename.hasSuffix(".") &&
+            !filename.contains(where: { "/\\:".contains($0) }) &&
             !filename.unicodeScalars.contains(where: {
                 [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
             })
-        else { throw PREPasswordSession.Failure.invalidResponse }
     }
 
     struct List: Decodable {
@@ -86,6 +94,12 @@ public struct SentAttachmentSummary: Sendable {
 
     /// Verify both the service digest and independently reviewed metadata against the bytes.
     func matchesContent(_ bytes: Data, mediaType: String, length: String, digest: String) -> Bool {
+        Self.matchesContent(bytes, mediaType: mediaType, length: length, digest: digest,
+                            byteCount: byteCount, sha256: sha256)
+    }
+
+    static func matchesContent(_ bytes: Data, mediaType: String, length: String, digest: String,
+                               byteCount: Int, sha256: String) -> Bool {
         guard mediaType == "application/octet-stream", length == String(byteCount),
               bytes.count == byteCount, digest.utf8.count == 54 else { return false }
         let computed = Data(SHA256.hash(data: bytes))
