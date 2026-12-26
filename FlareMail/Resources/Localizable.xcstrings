@@ -1,6 +1,14 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Full messages" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "完整邮件" } } } },
+    "Message headers" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件头" } } } },
+    "Plain text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "纯文本" } } } },
+    "Empty message body" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件正文为空" } } } },
+    "All identities" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部身份" } } } },
+    "Could not verify these messages. Refresh and select again, or return to the original list." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法核验这些邮件。请刷新后重新选择，或返回原列表。" } } } },
+    "Only current matches are listed. Opening a message here keeps its read status." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这里只列出当前符合条件的邮件。在这里阅读不会改变已读状态。" } } } },
+    "No matching messages." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有符合条件的邮件。" } } } },
     "Restorable items" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "可恢复邮件" } } } },
     "Back to Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "返回回收站" } } } },
     "Restore to" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "恢复到" } } } },

@@ -256,7 +256,13 @@ public final class SelfHostedInbox {
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
     public enum FixtureTriageStatus: Equatable { case idle, pending, confirmed, unconfirmed }
-    private var fixtureTriageScope = UUID()
+    private var fixtureTriageScope = UUID() {
+        didSet {
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            closeVerifiedCollection()
+            #endif
+        }
+    }
     public private(set) var fixtureTriageStatus: FixtureTriageStatus = .idle
     public var showsFixtureTriage: Bool {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -1022,6 +1028,132 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var verifiedCollection: VerifiedCollection?
+    private var collectionExpiry: Task<Void, Never>?
+
+    public func closeVerifiedCollection() {
+        collectionExpiry?.cancel()
+        collectionExpiry = nil
+        verifiedCollection = nil
+    }
+
+    private func supports(_ source: VerifiedCollection.Source) -> Bool {
+        guard !retired, status == .ready else { return false }
+        if source == .archive { return folder == .archive && activeSearch.isEmpty && filter == .all }
+        guard !collection.loading, !collection.failed, collection.reading == nil,
+              collection.query.isEmpty, collection.filter == .all else { return false }
+        switch source {
+        case .starred: return collection.section == .starred
+        case .label(let label): return collection.section == .labels && collection.selected == label
+        case .archive: return false
+        }
+    }
+
+    public func startVerifiedCollection(_ source: VerifiedCollection.Source) async {
+        guard supports(source), !Task.isCancelled else { return }
+        closeVerifiedCollection()
+        await fetchVerified(VerifiedCollection(source: source))
+    }
+
+    public func reloadVerifiedCollection(identity: IdentityCounts.Option?, stamp: UUID) async {
+        guard let page = verifiedCollection, page.stamp == stamp, !page.loading, page.selection == nil,
+              identity == page.identity || identity.map(page.options.contains) ?? true else { return }
+        var fresh = VerifiedCollection(source: page.source, identity: identity)
+        fresh.owner = page.owner
+        await fetchVerified(fresh)
+    }
+
+    public func moreVerifiedMessages(stamp: UUID) async {
+        guard let page = verifiedCollection, page.stamp == stamp, page.hasMore, !page.loading,
+              !page.failed, page.selection == nil else { return }
+        await fetchVerified(page)
+    }
+
+    public func readVerifiedMessage(_ id: UUID) async {
+        guard let page = verifiedCollection, !page.loading, !page.failed, page.selection == nil,
+              let item = page.rows.first(where: { $0.id == id }) else { return }
+        await fetchVerified(page, selection: item)
+    }
+
+    public func backToVerifiedList() {
+        guard var page = verifiedCollection, page.selection != nil else { return }
+        page.selection = nil
+        page.detail = nil
+        page.loading = false
+        page.stamp = UUID()
+        publishVerified(page)
+    }
+
+    private func failVerified(_ page: VerifiedCollection) {
+        closeVerifiedCollection()
+        var failed = VerifiedCollection(source: page.source, identity: page.identity)
+        failed.owner = page.owner
+        failed.loading = false
+        failed.failed = true
+        verifiedCollection = failed
+    }
+
+    private func publishVerified(_ page: VerifiedCollection) {
+        collectionExpiry?.cancel()
+        if let deadline = page.rows.map(\.deadline).min(),
+           let expires = page.rows.map(\.wire.expiresAt).min() {
+            guard deadline > .now, Double(expires) > Date().timeIntervalSince1970 else { failVerified(page); return }
+            let stamp = page.stamp
+            collectionExpiry = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, let current = self.verifiedCollection, current.stamp == stamp else { return }
+                self.failVerified(current)
+            }
+        }
+        verifiedCollection = page
+    }
+
+    private func fetchVerified(_ snapshot: VerifiedCollection, selection: VerifiedCollection.Item? = nil) async {
+        guard supports(snapshot.source), !Task.isCancelled else { return }
+        let stamp = UUID(), parent = collection.stamp, grant = fixtureTriageScope
+        var page = snapshot
+        page.stamp = stamp
+        page.selection = selection
+        page.loading = true
+        publishVerified(page)
+        func check() throws {
+            guard verifiedCollection?.stamp == stamp, collection.stamp == parent, grant == fixtureTriageScope,
+                  !Task.isCancelled, supports(page.source) else { throw CancellationError() }
+        }
+        func verifyLabel() async throws {
+            if let label = page.source.label {
+                let catalog = try await verifiedLabelCatalog()
+                try check()
+                guard catalog.labels.contains(where: { $0.id == label.id && $0.name.utf8.elementsEqual(label.name.utf8) })
+                else { throw PREPasswordSession.Failure.invalidResponse }
+            }
+        }
+        do {
+            try check()
+            try await verifyLabel()
+            let directory = try await session.collectionDirectory()
+            try check()
+            try page.check(directory)
+            let response = try await session.verifiedCollectionGET(page, selection: selection)
+            try check()
+            if let selection {
+                let after = try await session.collectionDirectory()
+                try check()
+                try await verifyLabel()
+                try check()
+                page.detail = try page.read(response, item: selection, directory: after, now: Int(Date().timeIntervalSince1970))
+            } else {
+                try page.receive(response, directory: directory, now: Int(Date().timeIntervalSince1970))
+            }
+            try check()
+            page.loading = false
+            publishVerified(page)
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            if verifiedCollection?.stamp == stamp { failVerified(page) }
+        }
+    }
+
     public private(set) var collection = MailCollection()
 
     public enum LabelCreation: Equatable { case idle, pending, confirmed, rejected, uncertain }
@@ -1113,6 +1245,7 @@ public final class SelfHostedInbox {
     }
 
     public func clearCollection() {
+        closeVerifiedCollection()
         cancelNewLabel()
         collection = MailCollection()
         if labelCreation == .confirmed { labelCreation = .idle }
@@ -1219,6 +1352,7 @@ public final class SelfHostedInbox {
               section == .labels ? collection.selected != nil : filter != .starred,
               let query = Self.reviewSearch(draft) else { return }
         // A new generation discards both the cursor and any old reader tokens.
+        closeVerifiedCollection()
         var page = MailCollection()
         page.section = section
         page.labels = collection.labels

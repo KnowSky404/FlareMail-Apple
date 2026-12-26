@@ -260,11 +260,12 @@ struct SelfHostedInboxView: View {
     }
     @State private var draftEditor: DraftEditorRoute?
     private enum DrawerBrowser: Identifiable {
-        case trash, starred, labels, counts, notices, blocked, quarantine
+        case trash, starred, labels, counts, notices, blocked, quarantine, verifiedArchive
         case messageLabel(SelfHostedInbox.MessageLabelLink)
         var id: String {
             switch self {
             case .trash: "trash"
+            case .verifiedArchive: "verified-archive"
             case .starred: "starred"
             case .labels: "labels"
             case .counts: "counts"
@@ -403,6 +404,7 @@ struct SelfHostedInboxView: View {
                 switch browser {
                 case .counts: IdentityCountBrowser(model: model)
                 case .trash: OwnerTrashBrowser(model: model)
+                case .verifiedArchive: VerifiedCollectionReader(model: model, source: .archive)
                 case .notices: DeliveryNoticeBrowser(model: model)
                 case .blocked: ProtectionBrowser(model: model, kind: .blocked)
                 case .quarantine: ProtectionBrowser(model: model, kind: .quarantine)
@@ -1154,6 +1156,16 @@ struct SelfHostedInboxView: View {
                             .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
                     }
                     .accessibilityIdentifier("inbox-category")
+                } else if model.folder == .archive && model.activeSearch.isEmpty && model.filter == .all {
+                    Button {
+                        presentBrowser(.verifiedArchive)
+                    } label: {
+                        Label("Full messages", systemImage: "doc.text.magnifyingglass")
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(editorPresentationBusy)
+                    .accessibilityIdentifier("verified-collection-open")
                 }
                 #endif
                 if searchFieldChoice == .advanced {
@@ -4645,7 +4657,160 @@ private struct IdentityCountBrowser: View {
     }
 }
 
+private struct VerifiedCollectionReader: View {
+    let model: SelfHostedInbox
+    let source: VerifiedCollection.Source
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                switch source {
+                case .archive: Text("Archive").font(.headline)
+                case .starred: Text("All starred").font(.headline)
+                case .label(let label): Text(verbatim: label.name).font(.headline)
+                }
+                if let page = model.verifiedCollection, page.source == source {
+                    if let item = page.selection {
+                        if let identity = page.identity { Text(verbatim: identity.name) }
+                        summary(item)
+                        if let detail = page.detail {
+                            Section("Message headers") {
+                                addresses("From", [detail.from])
+                                addresses("To", detail.to)
+                                addresses("Cc", detail.cc)
+                                addresses("Reply-To", detail.replyTo)
+                            }
+                            Section("Plain text") {
+                                if detail.body.isEmpty { Text("Empty message body") }
+                                else {
+                                    Text(verbatim: detail.body)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityIdentifier("verified-message-body")
+                                }
+                            }
+                        }
+                    } else if page.failed {
+                        if let identity = page.identity { Text(verbatim: identity.name) }
+                        Text("Could not verify these messages. Refresh and select again, or return to the original list.")
+                        Button("Refresh messages") { reload(page, identity: page.identity) }
+                    } else if !page.rows.isEmpty || !page.loading {
+                        Menu {
+                            Button("All identities") { reload(page, identity: nil) }
+                            ForEach(page.options) { option in
+                                Button { reload(page, identity: option) } label: { Text(verbatim: option.name) }
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: "line.3.horizontal.decrease.circle")
+                                if let identity = page.identity { Text(verbatim: identity.name) }
+                                else { Text("All identities") }
+                            }
+                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                        }
+                        .disabled(page.loading)
+                        .accessibilityIdentifier("verified-identity")
+                        Text("Only current matches are listed. Opening a message here keeps its read status.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if page.rows.isEmpty { Text("No matching messages.") }
+                        ForEach(page.rows) { item in
+                            Button {
+                                request = Task { await model.readVerifiedMessage(item.id) }
+                            } label: {
+                                summary(item)
+                            }
+                            .disabled(page.loading)
+                            .accessibilityIdentifier("verified-message")
+                        }
+                        if page.hasMore {
+                            Button("Load more messages") {
+                                request = Task { await model.moreVerifiedMessages(stamp: page.stamp) }
+                            }
+                            .disabled(page.loading)
+                        }
+                    }
+                    if page.loading { ProgressView() }
+                } else {
+                    Button("Refresh messages") { request = Task { await model.startVerifiedCollection(source) } }
+                }
+            }
+            .privacySensitive()
+            .navigationTitle("Full messages")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.accessibilityIdentifier("verified-close")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if let page = model.verifiedCollection {
+                        if page.selection != nil {
+                            Button("Back to messages") {
+                                request?.cancel()
+                                model.backToVerifiedList()
+                            }
+                        } else if !page.failed {
+                            Button { reload(page, identity: page.identity) } label: {
+                                Label("Refresh messages", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(page.loading)
+                        }
+                    }
+                }
+            }
+        }
+        .task { if phase == .active { await model.startVerifiedCollection(source) } }
+        .onChange(of: phase) {
+            if phase != .active { request?.cancel(); model.closeVerifiedCollection() }
+        }
+        .onDisappear { request?.cancel(); model.closeVerifiedCollection() }
+    }
+
+    private func reload(_ page: VerifiedCollection, identity: IdentityCounts.Option?) {
+        request = Task { await model.reloadVerifiedCollection(identity: identity, stamp: page.stamp) }
+    }
+
+    private func summary(_ item: VerifiedCollection.Item) -> some View {
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+            if item.subject.isEmpty { Text("No subject").font(.headline) }
+            else { Text(verbatim: item.subject).font(.headline) }
+            Text(verbatim: item.address).font(.subheadline)
+            HStack {
+                switch item.folder {
+                case "sent": Text("Sent")
+                case "drafts": Text("Drafts")
+                default: Text("Inbox")
+                }
+                if item.archived { Image(systemName: "archivebox").accessibilityLabel("Archive") }
+                if item.starred { Image(systemName: "star.fill").accessibilityLabel("Starred") }
+                if item.unread { Text("Unread") }
+            }
+            if let date = item.date { Text(date, format: .dateTime.year().month().day().hour().minute()) }
+        }
+        .font(.caption)
+        .foregroundStyle(FlareMailDesign.primaryText)
+        .frame(maxWidth: .infinity, minHeight: FlareMailDesign.Spacing.minimumHitTarget, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func addresses(_ title: LocalizedStringKey, _ values: [VerifiedCollection.Address]) -> some View {
+        if !values.isEmpty {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                ForEach(values.indices, id: \.self) { index in
+                    let value = values[index]
+                    if !value.name.isEmpty { Text(verbatim: value.name) }
+                    Text(verbatim: value.email).font(.subheadline)
+                }
+            }
+        }
+    }
+}
+
 private struct MailCollectionBrowser: View {
+    @State private var fullMessages = false
     @State private var editingLabel = false
     @State private var draftLabel = ""
     @State private var labelInputInvalid = false
@@ -4734,6 +4899,13 @@ private struct MailCollectionBrowser: View {
                 }
             }
             .navigationTitle(section == .starred ? Text("All starred") : Text("Labels"))
+            .sheet(isPresented: $fullMessages) {
+                if section == .starred {
+                    VerifiedCollectionReader(model: model, source: .starred)
+                } else if let label = page.selected {
+                    VerifiedCollectionReader(model: model, source: .label(label))
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -4742,6 +4914,15 @@ private struct MailCollectionBrowser: View {
                     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG
                     .accessibilityValue(Text(verbatim: FixtureReadAudit.shared.summary))
                     #endif
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !catalog, !page.loading, !page.failed, !editingSearch, page.reading == nil,
+                       page.query.isEmpty, page.filter == .all {
+                        Button { fullMessages = true } label: {
+                            Label("Full messages", systemImage: "doc.text.magnifyingglass")
+                        }
+                        .accessibilityIdentifier("verified-collection-open")
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     if page.reading != nil {
@@ -4787,7 +4968,7 @@ private struct MailCollectionBrowser: View {
         }
         .onDisappear {
             request?.cancel()
-            model.clearCollection()
+            if !fullMessages { model.clearCollection() }
         }
     }
 

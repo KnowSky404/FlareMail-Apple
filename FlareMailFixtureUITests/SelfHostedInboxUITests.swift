@@ -1704,8 +1704,10 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
-                                                  paging: Bool = false, restore: Bool = false) throws -> XCUIApplication {
+                                                  paging: Bool = false, restore: Bool = false,
+                                                  verified: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
+        if verified { app.launchArguments.append("--fixture-verified-collection") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if audit { app.launchArguments.append("--fixture-read-audit") }
@@ -1730,6 +1732,49 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(revealFormElement(app, allow) ? allow : nil)
         allow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         return app
+    }
+
+    @MainActor func testVerifiedCollectionsOpenOnlyExactPlainText() throws {
+        let app = try launchEditableFixture(audit: true, verified: true)
+        selectWorkspaceTab(app, "Mail")
+        let drawer = app.buttons["open-mailbox-drawer"]
+        for source in ["starred", "label", "archive"] {
+            XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+            drawer.tap()
+            let entry = app.buttons[source == "archive" ? "Archive" : source == "label" ? "drawer-labels" : "drawer-starred"]
+            XCTAssertTrue(entry.waitForExistence(timeout: 8))
+            entry.tap()
+            if source == "label" {
+                XCTAssertTrue(app.buttons["Travel"].waitForExistence(timeout: 8))
+                app.buttons["Travel"].tap()
+            }
+            let open = app.buttons["verified-collection-open"]
+            XCTAssertTrue(open.waitForExistence(timeout: 8))
+            open.tap()
+            let item = app.buttons["verified-message"]
+            XCTAssertTrue(item.waitForExistence(timeout: 8))
+            let body = app.staticTexts["verified-message-body"]
+            XCTAssertFalse(body.exists)
+            item.tap()
+            XCTAssertTrue(app.staticTexts["copy@example.test"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["team@example.test"].exists)
+            XCTAssertTrue(revealFormElement(app, body, requireHittable: false))
+            XCTAssertEqual(body.label, "Full \(source) <b>ticket</b>")
+            XCTAssertFalse(app.webViews.firstMatch.exists || app.links.firstMatch.exists)
+            XCTAssertFalse(app.staticTexts["Hidden synthetic content"].exists)
+            app.buttons["Back to messages"].tap()
+            XCTAssertTrue(item.waitForExistence(timeout: 8))
+            XCTAssertFalse(body.exists)
+            app.buttons["verified-close"].tap()
+            XCTAssertTrue(open.waitForExistence(timeout: 8))
+            if source != "archive" {
+                XCTAssertTrue(app.staticTexts[source == "label" ? "Arrival time" : "Museum tickets"].exists)
+                XCTAssertEqual(app.buttons["Done"].value as? String, "0")
+                app.buttons["Done"].tap()
+            }
+        }
+        XCTAssertTrue(app.buttons["Archived test message"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
     }
 
     @MainActor func testCrossFolderCollectionsPreserveSplitReader() throws {

@@ -996,8 +996,14 @@ extension PREPasswordSession {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
                     url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
-                    url.path == "/api/workspace/trash/restore/v1" {
-                    let maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
+                    url.path == "/api/workspace/trash/restore/v1" ||
+                    url.path == "/api/workspace/collections/v1" || url.path == "/api/workspace/collections/v1/detail" {
+                    let maximum: Int
+                    switch url.path {
+                    case "/api/workspace/collections/v1/detail": maximum = 7 * 1024 * 1024
+                    case "/api/workspace/collections/v1": maximum = 768 * 1024
+                    default: maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
+                    }
                     let (stream, response) = try await session.bytes(for: request)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
@@ -1548,6 +1554,54 @@ extension PREPasswordSession {
         try Task.checkCancellation()
         guard response.status == 200 else { throw Failure.invalidResponse }
         return response.body
+    }
+
+    func collectionDirectory() async throws -> VerifiedCollection.Directory {
+        try await VerifiedCollection.Directory(savedIdentityData())
+    }
+
+    func verifiedCollectionGET(_ page: VerifiedCollection, selection: VerifiedCollection.Item?) async throws -> Data {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let path = "/api/workspace/collections/v1" + (selection == nil ? "" : "/detail")
+        var fields = [("collection", page.source.key)]
+        if let label = page.source.label {
+            guard label.valid else { throw Failure.invalidResponse }
+            fields.append(("label", label.id))
+        }
+        if let identity = page.identity { fields.append(("identity", identity.id)) }
+        if let selection {
+            guard page.rows.contains(where: { $0.id == selection.id }), selection.deadline > .now,
+                  selection.wire.expiresAt > Int(Date().timeIntervalSince1970) else { throw Failure.invalidResponse }
+            let row = selection.wire
+            fields += [("entityKind", row.entityKind), ("id", row.id), ("folder", row.folder),
+                       ("addressId", row.addressId), ("domainId", row.domainId)]
+        } else {
+            fields.append(("limit", "20"))
+            if let cursor = page.cursor { fields.append(("cursor", cursor)) }
+        }
+        guard var parts = URLComponents(url: serviceOrigin.url.appending(path: path), resolvingAgainstBaseURL: false)
+        else { throw Failure.invalidOrigin }
+        parts.queryItems = fields.map { URLQueryItem(name: $0.0, value: $0.1) }
+        let encoded = parts.percentEncodedQuery?.replacingOccurrences(of: ":", with: "%3A")
+        parts.percentEncodedQuery = encoded
+        guard let url = parts.url, serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if let selection { request.setValue(selection.proof, forHTTPHeaderField: "X-Collection-Proof") }
+        let stamp = generation
+        let reply = try await exchange(request)
+        guard stamp == generation, authenticated, !closed else { throw Failure.denied }
+        if reply.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard reply.status == 200 else { throw Failure.invalidResponse }
+        return reply.body
     }
 
     func selectActiveSearch(
