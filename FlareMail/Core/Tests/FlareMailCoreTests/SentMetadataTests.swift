@@ -46,6 +46,7 @@ private actor SentHeaderFixture {
                 "ownerUserId": "owner-1", "bodyState": "text", "body": "<b>原文</b>\n+",
                 "attachments": [["downloadUrl": "https://blocked.invalid/never"]]]
             switch mode {
+            case "typed-files": data["attachments"] = [sentFile()]
             case "typed-empty": data["bodyState"] = "empty"; data["body"] = ""
             case "typed-draft": data["entityKind"] = "draft"
             case "typed-folder": data["folder"] = "inbox"
@@ -383,5 +384,86 @@ private func timelineFixture(_ mode: String) throws -> Data {
         #expect((model.reader == nil) == (mode == "typed-401"))
         #expect(await fixture.paths.count == 2)
     }
+}
+
+private let abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+private func sentFile(_ id: String = "file-1", size: Int = 3) -> [String: Any] {
+    ["id": id, "filename": "旅行.txt", "size": size, "contentType": "text/plain", "state": "ready",
+     "inline": false, "disposition": "attachment", "sha256": abcHash,
+     "downloadUrl": "https://blocked.invalid/never", "contentId": "untrusted"]
+}
+
+private func sentProjection(_ files: [[String: Any]]) throws -> SentMessageContent {
+    let target = SentDetailTarget(owner: "owner-1", id: "demo-sent")
+    let payload: [String: Any] = [
+        "ownerUserId": "owner-1", "id": "demo-sent", "folder": "sent", "entityKind": "message",
+        "body": "Independent body", "bodyState": "text", "attachments": files
+    ]
+    return try target.verify(JSONSerialization.data(withJSONObject: ["ok": true, "data": payload]))
+}
+
+@Test @MainActor func sentFilesUseOnlyTheCurrentExplicitBodyRequest() async throws {
+    let fixture = SentHeaderFixture("typed-files")
+    let model = try await sentHeaderSession(fixture)
+    await model.show(.sent)
+    await model.changeFilter(.submitted, in: .sent)
+    let token = try #require(model.reader?.fixtureTriagePageToken)
+    let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+    #expect(await fixture.paths.count == 1)
+    let content = try #require(await model.sentContent(details, pageToken: token))
+    let item = try #require(content.attachments?.first)
+    #expect(content.text == "<b>原文</b>\n+")
+    #expect(item.filename == "旅行.txt" && item.mediaType == "text/plain" && item.byteCount == 3)
+    #expect(item.sha256 == abcHash && !item.inline)
+    #expect(!String(reflecting: item).contains("blocked.invalid"))
+    await model.show(.inbox)
+    #expect(await model.sentContent(details, pageToken: token) == nil)
+    #expect(await fixture.paths.count == 2)
+}
+
+@Test func sentFilesRejectAmbiguityWithoutLosingPlainText() throws {
+    let bad: [(String, Any)] = [
+        ("filename", "../bad"), ("filename", "x\\y"), ("filename", "a\u{202e}txt"), ("filename", " "),
+        ("filename", String(repeating: "文", count: 86)), ("filename", "x\nname"),
+        ("id", "a/b"), ("id", ".."), ("contentType", "text/plain; charset=utf-8"),
+        ("state", "uploading"), ("disposition", "inline"), ("inline", true), ("size", -1),
+        ("size", 8388609), ("size", 1.5), ("sha256", NSNull()), ("sha256", abcHash.uppercased()),
+        ("sha256", String(abcHash.dropLast())), ("ownerUserId", "other"), ("relationType", "draft")
+    ]
+    for (key, value) in bad {
+        var row = sentFile("other")
+        row[key] = value
+        let content = try sentProjection([sentFile(), row])
+        #expect(content.text == "Independent body" && content.attachments == nil, "Accepted \(key)")
+    }
+    #expect(try sentProjection([]).attachments?.isEmpty == true)
+    #expect(try sentProjection([sentFile(), sentFile()]).attachments == nil)
+    let files = (0..<10).map { sentFile("f\($0)") }
+    #expect(try sentProjection(files).attachments?.count == 10)
+    #expect(try sentProjection(files + [sentFile()]).attachments == nil)
+    #expect(try sentProjection([sentFile("a", size: 8388608), sentFile("b", size: 4194304)]).attachments?.count == 2)
+    #expect(try sentProjection([sentFile("a", size: 8388608), sentFile("b", size: 4194305)]).attachments == nil)
+}
+
+@Test func sentFilesIntegrityCheckRequiresExactBytesAndDigest() throws {
+    let file = try #require(try sentProjection([sentFile()]).attachments?.first)
+    let digest = "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:"
+    let bytes = Data("abc".utf8)
+    func matches(_ body: Data, mime: String = "application/octet-stream", length: String = "3",
+                 header: String = digest) -> Bool {
+        file.matchesContent(body, mediaType: mime, length: length, digest: header)
+    }
+    #expect(matches(bytes))
+    #expect(!matches(Data("abd".utf8)))
+    #expect(!matches(Data("ab".utf8)))
+    #expect(!matches(bytes, mime: "text/html"))
+    #expect(!matches(bytes, length: "03"))
+    #expect(!matches(bytes, header: ""))
+    #expect(!matches(bytes, header: digest + ", " + digest))
+    var other = sentFile()
+    other["sha256"] = String(repeating: "0", count: 64)
+    let stale = try #require(try sentProjection([other]).attachments?.first)
+    #expect(!stale.matchesContent(bytes, mediaType: "application/octet-stream", length: "3", digest: digest))
 }
 #endif

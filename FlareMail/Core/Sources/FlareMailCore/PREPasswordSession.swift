@@ -1260,7 +1260,7 @@ extension PREPasswordSession {
         return try SentDeliveryTimeline(result.data, target: target, status: status)
     }
 
-    func typedSentText(_ target: SentDetailTarget) async throws -> String {
+    func typedSentContent(_ target: SentDetailTarget) async throws -> SentMessageContent {
         try Task.checkCancellation()
         guard authenticated, !closed, target.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil
         else { throw Failure.denied }

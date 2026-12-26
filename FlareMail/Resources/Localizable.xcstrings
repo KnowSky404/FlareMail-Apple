@@ -1,6 +1,12 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Attachment details unavailable." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂时无法核对附件详情。" } } } },
+    "Server metadata only. File contents have not been verified." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅显示服务端提供的信息，文件内容尚未验证。" } } } },
+    "Size in bytes" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "字节数" } } } },
+    "Reported SHA-256" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务端报告的 SHA-256" } } } },
+    "Hide attachment details" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起附件详情" } } } },
+    "Review attachments" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核对附件" } } } },
     "Click reported" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "报告了点击事件" } } } },
     "Open reported" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "报告了打开事件" } } } },
     "Sent by provider" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务商已发出" } } } },

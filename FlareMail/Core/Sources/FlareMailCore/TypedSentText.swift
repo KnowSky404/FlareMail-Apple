@@ -61,16 +61,15 @@ struct SentDetailTarget: Sendable, Equatable {
 
     private struct Response: Decodable {
         struct Payload: Decodable {
-            struct Attachment: Decodable {}
             let id, ownerUserId, entityKind, folder, body, bodyState: String
-            let attachments: [Attachment]
+            let attachments: SentAttachmentSummary.List
             let deletedAt, quarantinedAt: String?
         }
         let ok: Bool
         let data: Payload
     }
 
-    func verify(_ bytes: Data) throws -> String {
+    func verify(_ bytes: Data) throws -> SentMessageContent {
         guard bytes.count <= 2 * 1024 * 1024 else { throw PREPasswordSession.Failure.invalidResponse }
         let result = try JSONDecoder().decode(Response.self, from: bytes)
         let value = result.data
@@ -79,7 +78,7 @@ struct SentDetailTarget: Sendable, Equatable {
               value.ownerUserId.utf8.elementsEqual(owner.utf8), value.id.utf8.elementsEqual(id.utf8),
               value.body.utf8.count <= 256 * 1024, value.bodyState == (value.body.isEmpty ? "empty" : "text")
         else { throw PREPasswordSession.Failure.invalidResponse }
-        return value.body
+        return SentMessageContent(text: value.body, attachments: value.attachments.files)
     }
 }
 #endif

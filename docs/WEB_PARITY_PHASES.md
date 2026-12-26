@@ -15,7 +15,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P1 navigation | Mail drawer, Inbox/Archive/Sent, cursor, one Owner-wide unread metric, scoped filters, appearance, P1-S cross-folder Starred and Label summaries with P2-R inbound and active draft text, P1-I per-domain and per-address folder counts, P1-B scoped summaries, P1-C identity Inbox categories and P2-I verified identity text | typed Sent text outside the main list. Reset cursors on scope changes |
 | P1 search | Current folder q, From/To/Subject, unread/star/attention subsets, P1-Q combined Cc, label, attachment and UTC dates, P1-S2 selected label and Starred search with filters, P1-L message labels and reader navigation, P1-SF Sent delivery status and P1-IC Owner-wide Inbox categories | global hits and source preservation |
 | P1 drafts | Internal explicit plain text save, narrow conflict handling. Active list and selected text, P1-D2 structured search and Starred drafts, P1-D3 explicit recipient review | No existing-draft edit, rich content, delete, restoration, attachments or send from list |
-| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent), P0-ST explicit plain text on typed unsearched pages | Legacy generic body lookup can resolve a draft. Keep it disabled. Search, identity and collection Sent text remain separate |
+| P1 Sent | Summary, attention filter and explicit active Sent recipients and status (P1-Sent), P0-ST explicit plain text and P4-S attachment metadata on typed unsearched pages | Legacy generic body lookup can resolve a draft. Keep it disabled. Search, identity and collection Sent text remain separate |
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
@@ -252,7 +252,7 @@ CID capabilities. No source document, attributes or URLs enter a browser.
   metadata and existing reader behavior. Full visual fidelity, images,
   attachment export and Sent remain separate work.
 
-## P4-A dependency · Verified inbound export
+## P4-A historical dependency · Verified inbound export at c655e89
 
 Web c655e89 does verify owned attachment bytes server-side for new rows.
 However, src/lib/server/db/attachments.ts listAttachmentsForMessage selects
@@ -877,3 +877,30 @@ message in the batch. The typed delivery handler projects timeline fields.
   retire 401 sessions, clear on inactivity or dismissal and require another
   explicit request on return. Preserve Bcc and plain-text separation.
   Local synthetic contract, Core and UI tests only.
+
+### P4-S v1 · Sent attachment review · C2 / R2
+
+Single writer and independent review. [Web 69ebed5](https://github.com/KnowSky404/FlareMail/tree/69ebed590d7fceb6307ee66ae07f44c108e7c2f9)
+is source evidence only. This updates P4-A. The typed Sent body GET already
+lists ready files scoped by Owner, message relation and ID via
+db/attachments.ts listAttachmentsForEntity. The body lookup separately
+requires the active Sent entity. These reads do not form a single snapshot.
+
+- S1. Reuse the existing explicit, current, unsearched P0-ST read and
+  require a second disclosure for filenames and reported checksums. No
+  attachment request, download URL use, preview, persistence, share or save.
+  Clear with the body on inactivity, dismissal and row changes.
+- S2. Accept at most ten distinct ready files, 8 MiB each, 12 MiB total.
+  Validate names, MIME, disposition, size and SHA-256. Reject ambiguous
+  metadata as a set while retaining independently verified plain text.
+  The checksum is a server claim. Test content matching with synthetic
+  bytes only. It cannot authorize a transfer or prove a storage revision.
+- S3. The typed export handler rechecks D1 and R2 during a request and
+  returns octet-stream, length and Content-Digest, but neither the Sent
+  summary nor download binds the revision at selection to that response.
+  The older P0-2 summary has the same fields. Inbound detail also lacks
+  the expected checksum. Keep byte transfers disabled. A future typed
+  summary needs an opaque export revision bound to Owner, kind, folder,
+  message, file, metadata, digest and object version, required and echoed
+  by download, with changes rejected. Require bounded streaming, exact
+  content verification, explicit save consent and protected cleanup then.

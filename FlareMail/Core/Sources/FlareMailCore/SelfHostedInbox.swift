@@ -545,10 +545,14 @@ public final class SelfHostedInbox {
     }
 
     public func sentPlainText(_ details: SentMetadata, pageToken: UUID) async -> String? {
+        await sentContent(details, pageToken: pageToken)?.text
+    }
+
+    public func sentContent(_ details: SentMetadata, pageToken: UUID) async -> SentMessageContent? {
         guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
-        let text = try? await session.typedSentText(target)
+        let content = try? await session.typedSentContent(target)
         guard await session.authenticated else { await signOut(); return nil }
-        return currentSentTarget(details, pageToken: pageToken) == target ? text : nil
+        return currentSentTarget(details, pageToken: pageToken) == target ? content : nil
     }
 
     public func sentTimeline(_ details: SentMetadata, pageToken: UUID) async -> SentDeliveryTimeline? {
