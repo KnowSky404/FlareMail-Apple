@@ -1,0 +1,335 @@
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+import Foundation
+import CryptoKit
+import Testing
+@testable import FlareMailCore
+
+// Synthetic Worker/D1 e1ea8a6. Ordinary list metrics and unrelated blind-copy
+// columns omitted. Preserve the exact request bytes for the digest vector.
+private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","inboxCategoryOverride":null,"fromName":"sender","fromEmail":"sender@example.test","toName":"owner","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","preview":"原始邮件已写入 R2，后续可以补充正文解析与预览。","body":"","sentAt":"2026-08-20T00:00:00Z","labels":["Inbound","Cloudflare"],"hasAttachments":false,"read":false,"starred":false,"messageId":"<notes@example.test>","inReplyTo":null,"references":null,"archivedAt":null,"searchHitFields":[],"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
+private let sentDC = #"{"ok":true,"data":{"page":{"folder":"sent","section":"sent","messages":[{"id":"sent.1","folder":"sent","source":"workspace","fromName":"Owner","fromEmail":"owner@example.test","senderAddressId":"addr","recipientAddressId":null,"replyToAddresses":[],"toName":"Reader","toEmail":"reader@example.test","subject":"Sent tickets","preview":"Test","body":"","sentAt":"2026-08-19T00:00:00Z","labels":[],"hasAttachments":false,"read":false,"starred":true,"deliveryStatus":null,"deliveryAttempts":0,"deliveryError":"","deliveredAt":null,"deliveryProvider":null,"deliveryProviderMessageId":null,"deliveryResultKind":null,"deliveryRemoteStatus":null,"deliveryResponsePreview":"","deliveryLastEvent":null,"deliveryLastEventAt":null,"deliveryIdempotencyKey":null,"deliveryAttemptStartedAt":null,"messageId":null,"inReplyTo":null,"references":null,"threadKey":null,"archivedAt":null,"searchHitFields":[],"cc":"","bcc":"","toAddresses":[{"name":"","email":"reader@example.test"}],"ccAddresses":[],"bccAddresses":[],"entityKind":"message","ownerUserId":"owner","userLabels":[{"id":"label-1","name":"Travel"}]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"0dcf9117-990b-4993-9dd1-353fa816d087"}"#
+private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromName":"Owner","fromEmail":"owner@example.test","senderAddressId":"addr","replyToAddresses":[],"toName":"Reader","toEmail":"reader@example.test","cc":"","toAddresses":[{"name":"Reader","email":"reader@example.test"}],"ccAddresses":[],"subject":"Draft","preview":"继续补充内容…","body":"","html":"","sentAt":"2026-08-19T00:00:00Z","labels":["Draft"],"read":true,"starred":false,"deliveryStatus":"draft","hasAttachments":false,"searchHitFields":[],"entityKind":"draft","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"c4d5a345-e7d4-4ec5-a634-31b76f74616a"}"#
+private let draftSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"},"revision":"5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141","subject":"Draft","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"options":[{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true}],"to":[{"name":"Reader","email":"reader@example.test"}],"cc":[],"replyTo":[],"hasBcc":true,"body":"Sample","updatedAt":"2026-08-19T00:00:00Z","bodyRevision":null,"attachmentRevision":0,"attachments":[]},"requestId":"ce1844d9-4621-4ff2-8009-edc360ab5f66"}"#
+private let inboxSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","subject":"Field notes","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"8886dd62-d6a7-47ec-a632-acc612d38bfd"}"#
+private let inboxreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"replyAll","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"sender@example.test"}],"cc":[{"name":"Copy","email":"copy@example.test"}],"subject":"Re: Field notes","body":"\n\n> Sample body","inReplyTo":"<notes@example.test>","references":"<notes@example.test>","attachments":[]}},"requestId":"bf596bfd-b38e-4204-ab5c-120de97fd261"}"#
+private let inboxforwardDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"forward","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[],"cc":[],"subject":"Fwd: Field notes","body":"\n\n---------- Forwarded message ----------\nSample body","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"ce18fe83-a65f-407c-be75-02149de7d1fe"}"#
+private let sentSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","subject":"Sent tickets","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"1b576dab-1be3-490b-8bcb-8fb2d2e20317"}"#
+private let sentreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","mode":"replyAll","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"reader@example.test"}],"cc":[],"subject":"Re: Sent tickets","body":"\n\n> <b>One</b>","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"f6f355ab-e867-4621-b211-70fefe73f4a0"}"#
+private let sentforwardDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","mode":"forward","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[],"cc":[],"subject":"Fwd: Sent tickets","body":"\n\n---------- Forwarded message ----------\n<b>One</b>","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"bb6bb1ba-878c-431b-9dc7-6674c779bfbd"}"#
+private let patchDC = #"{"ownerUserId":"owner","target":{"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"},"operationId":"1798300383.f469f365-9060-411c-aef7-c4330a5961a2","revision":"5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141","expectedUpdatedAt":"2026-08-19T00:00:00Z","attachmentRevision":0,"bodyRevision":null,"attachmentIds":[],"patch":{"subject":"Edited","body":"Updated","cc":[{"name":"Copy","email":"copy@example.test"}]}}"#
+private let receiptDC = #"{"ok":true,"data":{"operation":{"version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts","operationId":"1798300383.f469f365-9060-411c-aef7-c4330a5961a2","requestSha256":"9561b57fd144fad6b6b4d8379bf6e51d0528011a1de1025def90d4c59a1e6e8d","id":"draft-1","updatedAt":"2026-12-26T15:53:03.142Z","bodyRevision":null,"attachmentRevision":0,"expiresAt":1798386783}},"requestId":"75a1de97-11c8-4a3c-a842-6130da101d42"}"#
+private let conflictDC = #"{"ok":false,"error":{"code":"COMPOSITION_CONFLICT","message":"邮件、身份、附件或草稿版本不可用，请重新核对。"},"requestId":"464b6882-79e7-4b76-a276-f837db230ef1"}"#
+private let dcDirectory = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
+private let dcMetrics = #"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"address","id":"addr"}},"metrics":{"inboxCount":1,"unreadCount":1,"draftsCount":1,"archiveCount":0,"sentCount":1,"starredCount":0,"trashCount":0}}}"#
+
+private func bytes(_ s: String) -> Data { Data(s.utf8) }
+private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSelectionDC,
+                       _ scope: IdentityMail.Scope = .drafts) throws -> Composition.Selection {
+    var counts = IdentityCounts()
+    counts.options = try IdentityCounts.catalog(bytes(dcDirectory))
+    let option = try #require(counts.options.first { $0.kind == .address })
+    var page = IdentityMail(scope:scope, category:.all)
+    try page.receive(bytes(pageWire),option:option,directory:counts)
+    guard let source = page.rows.first?.compositionSource else { throw PREPasswordSession.Failure.invalidResponse }
+    return try Composition.Selection.parse(bytes(wire),source:source,directory:VerifiedCollection.Directory(bytes(dcDirectory)))
+}
+
+@Test func compositionSelectionProjectionAndScope() throws {
+    let named = try selection()
+    #expect(named.hasBcc == true && named.to?.first?.email == "reader@example.test")
+    for original in ["", "  ", " Draft "] {
+        let trimmed = original.isEmpty || original == "  " ? "未命名草稿" : "Draft"
+        let draft = try selection(draftsDC.replacingOccurrences(of:"\"Draft\"",with:"\"\(trimmed)\""),
+                                  draftSelectionDC.replacingOccurrences(of:"\"Draft\"",with:"\"\(original)\""))
+        #expect(draft.subject == original)
+    }
+    let inbox = try selection(inboxDC.replacingOccurrences(of:"Field notes",with:"(no subject)"),
+                              inboxSelectionDC.replacingOccurrences(of:"Field notes",with:""),.inbox)
+    #expect(inbox.subject == "")
+    for (old,new) in [("Draft","Other"), ("\"version\":1","\"version\":2"), ("\"hasBcc\":true","\"bcc\":[]"),
+        ("\"bodyRevision\":null","\"bodyRevision\":null,\"bodyRevision\":null"), ("draft-1","other"),
+        ("\"owner\"","\"foreign\""), ("\"addr\"","\"alien\""), ("\"domain\"","\"x\""),
+        ("\"canSend\":true","\"canSend\":false"), ("2026-08-19","2026-08-20")] {
+        #expect(throws:(any Error).self) { try selection(draftsDC,draftSelectionDC.replacingOccurrences(of:old,with:new)) }
+    }
+    let repeated = draftsDC.replacingOccurrences(of:"\"query\":\"\"",with:#""query":"","qu\u0065ry":"""#)
+    #expect(throws:(any Error).self) { try selection(repeated) }
+}
+
+@Test func compositionIdentityRolesAndBoundedReplacements() throws {
+    let draft = try selection()
+    let entry = #"{"id":"second","email":"other@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}"#
+    let directory = dcDirectory.replacingOccurrences(of:"\"addresses\":[",with:"\"addresses\":[\(entry),")
+    let identity = #"{"name":"Other","email":"other@example.test","addressId":"second","domainId":"domain","canSend":true,"canReceive":true}"#
+    let choice = draftSelectionDC.replacingOccurrences(of:"\"options\":[",with:"\"options\":[\(identity),")
+    let dir = try VerifiedCollection.Directory(bytes(directory))
+    let option = try #require(dir.options.first { $0.key == draft.from.id })
+    let source = Composition.Source(target:draft.target,owner:"owner",option:option,subject:draft.subject,
+        date:try #require(draft.updatedAt),archive:nil,messageID:nil,token:UUID(),page:UUID())
+    let current = try Composition.Selection.parse(bytes(choice),source:source,directory:dir)
+    var edit = Composition.Edit(current)
+    edit.sender = "second"
+    edit.reply = "addr"
+    edit.to = []
+    edit.cc = []
+    edit.bcc = [.init(name:"Person",email:"someone@example.test")]
+    let patch = try edit.patch(current)
+    #expect(Set(patch.keys) == ["senderAddressId","replyToAddressId","to","cc","bcc"])
+    #expect(patch["senderAddressId"] as? String == "second")
+    #expect(patch["replyToAddressId"] as? String == "addr")
+    edit.cc = (0..<50).map { .init(email:"p\($0)@example.test") }
+    #expect(throws:(any Error).self) { try edit.patch(current) }
+    #expect(throws:(any Error).self) {
+        try Composition.Selection.parse(bytes(choice),source:source,directory:VerifiedCollection.Directory(bytes(dcDirectory)))
+    }
+}
+
+@Test func compositionExactPatchAndReceipt() throws {
+    let draft = try selection()
+    let op = try #require(try checkedWireObject(bytes(patchDC))["operationId"] as? String)
+    let proof = CompositionProof(bytes(patchDC),draft:draft,operation:op,changesBody:true)
+    #expect(proof.confirms(bytes(receiptDC),owner:"owner",now:proof.issued))
+    #expect(!proof.confirms(bytes(receiptDC),owner:"alien",now:proof.issued))
+    #expect(!proof.confirms(bytes(receiptDC),owner:"owner",now:proof.expires))
+    #expect(!proof.confirms(bytes(receiptDC.replacingOccurrences(of:"draft-1",with:"draft-2")),owner:"owner",now:proof.issued))
+    var edit = Composition.Edit(draft)
+    #expect(throws:(any Error).self) { try edit.patch(draft) }
+    edit.subject = "Edited"
+    edit.body = "Updated"
+    edit.cc = [.init(name:"Copy",email:"copy@example.test")]
+    let review = try Composition.Review(draft,edit:edit,operation:op)
+    #expect(try checkedWireObject(review.bytes) as NSDictionary == checkedWireObject(bytes(patchDC)) as NSDictionary)
+    edit.reply = ""
+    edit.bcc = []
+    let clear = try edit.patch(draft)
+    #expect(clear["replyToAddressId"] is NSNull && (clear["bcc"] as? [Any])?.isEmpty == true)
+    edit.bcc = [.init(email:"reader@example.test")]
+    #expect(throws:(any Error).self) { try edit.patch(draft) }
+    edit.bcc = [.init(email:"copy@example.test\n")]
+    #expect(throws:(any Error).self) { try edit.patch(draft) }
+    edit.bcc = [.init(email:"other@example.test")]
+    edit.reply = "addr"
+    #expect(try edit.patch(draft)["replyToAddressId"] as? String == "addr")
+    edit.sender = "foreign"
+    #expect(throws:(any Error).self) { try edit.patch(draft) }
+    let opaque = try selection(draftsDC,draftSelectionDC.replacingOccurrences(of:"\"cc\":[]",with:"\"cc\":null"))
+    var retained = Composition.Edit(opaque)
+    retained.subject = ""
+    #expect(try Set(retained.patch(opaque).keys) == ["subject"])
+}
+
+@Test func compositionSourceBoundUnsentPreview() throws {
+    for (source,reply,forward) in [(try selection(inboxDC,inboxSelectionDC,.inbox),inboxreplyAllDC,inboxforwardDC),
+                                    (try selection(sentDC,sentSelectionDC,.sent),sentreplyAllDC,sentforwardDC)] {
+        func check(_ wire: String, _ mode: Composition.Mode) throws -> Composition.Candidate {
+            try Composition.Candidate.parse(bytes(wire),source:source,mode:mode,quote:true,pins:[],own:["owner@example.test"])
+        }
+        #expect(try !check(reply,.replyAll).to.isEmpty)
+        #expect(try check(forward,.forward).to.isEmpty)
+        #expect(throws:(any Error).self) { try check(reply,.forward) }
+        #expect(throws:(any Error).self) { try check(reply.replacingOccurrences(of:"\"localOnly\":true",with:"\"localOnly\":false"),.replyAll) }
+        #expect(throws:(any Error).self) { try Composition.Candidate.request(source,mode:.forward,quote:false,pins:[]) }
+    }
+    let inbound = try selection(inboxDC,inboxSelectionDC,.inbox)
+    for (old,new) in [("sender@example.test","owner+alias@example.test"), ("notes@example.test","bad@@example"),
+                      ("notes@example.test","other@example.test"), ("copy@example.test","sender@example.test"),
+                      ("\"references\":\"<notes@example.test>\"","\"references\":\"<notes@example.test> <notes@example.test>\"")] {
+        let wire = inboxreplyAllDC.replacingOccurrences(of:old,with:new)
+        #expect(throws:(any Error).self) {
+            try Composition.Candidate.parse(bytes(wire),source:inbound,mode:.replyAll,quote:true,pins:[],own:["owner@example.test"])
+        }
+    }
+    let hash = String(repeating:"a",count:64)
+    let file = #"{"id":"one","filename":"note.txt","size":1,"contentType":"text/plain","sha256":"\#(hash)"}"#
+    let attached = try selection(inboxDC,inboxSelectionDC.replacingOccurrences(of:"\"attachments\":[]",with:"\"attachments\":[\(file)]"),.inbox)
+    let pin = Composition.Pin(file:attached.attachments[0],exportRevision:"v3."+hash,inboxRevision:"i3."+hash)
+    _ = try Composition.Candidate.request(attached,mode:.forward,quote:false,pins:[pin])
+    let echo = file.dropLast() + #","exportRevision":"v3.\#(hash)","inboxRevision":"i3.\#(hash)"}"#
+    let verified = inboxforwardDC.replacingOccurrences(of:"\"attachments\":[]",with:"\"attachments\":[\(echo)]")
+    func forward(_ wire: String) throws -> Composition.Candidate {
+        try Composition.Candidate.parse(bytes(wire),source:attached,mode:.forward,quote:true,pins:[pin],own:["owner@example.test"])
+    }
+    #expect(try forward(verified).attachments == attached.attachments)
+    for (field,replacement) in [("\"one\"","\"two\""),("v3.a","v3.b"),("i3.a","i3.b"),
+                                ("\"sha256\":\"a","\"sha256\":\"b")] {
+        let altered = verified.replacingOccurrences(of:field,with:replacement)
+        _ = try checkedWireObject(bytes(altered))
+        #expect(throws:(any Error).self) { try forward(altered) }
+    }
+    for bad in [[pin,pin],[pin,pin,pin,pin],[Composition.Pin(file:pin.file,exportRevision:"v2."+hash,inboxRevision:nil)]] {
+        #expect(throws:(any Error).self) { try Composition.Candidate.request(attached,mode:.forward,quote:false,pins:bad) }
+    }
+}
+
+private actor DCServer {
+    var signedIn = false
+    // A relaunched ephemeral client has no cookie. Preserve server receipts.
+    func newClient() { signedIn = false }
+    var mode = "success"
+    var posts = 0
+    var previews = 0
+    var checks = 0
+    var receipt: String?
+    var hold: CheckedContinuation<Void, Never>?
+    func set(_ value: String) { mode = value }
+    func release() { hold?.resume(); hold = nil }
+
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        let method = request.httpMethod
+        #expect(url.host == "composition.synthetic.example")
+        func result(_ body: String, _ status: Int = 200) -> PREPasswordSession.Reply {
+            .init(status: status, body: bytes(body))
+        }
+        if url.path == "/api/workspace/session" {
+            if method == "POST" { signedIn = true }
+            if method == "DELETE" { signedIn = false }
+            return result(#"{"ok":true,"data":{"authenticated":\#(signedIn),"authMode":"local","authConfigured":true}}"#)
+        }
+        if url.path == "/api/workspace/mail-identities" {
+            #expect(method == "GET")
+            return result(dcDirectory)
+        }
+        if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") == true {
+            #expect(method == "GET")
+            return result(draftsDC)
+        }
+        if url.path == "/api/workspace/mailbox/metrics", url.query != nil { return result(dcMetrics) }
+        let path = "/api/workspace/composition/v1"
+        if !url.path.hasPrefix(path) {
+            #expect(method == "GET")
+            let demo = try BundledReadDemo.response(for: url, paginated: true)
+            return .init(status: demo.status, body: demo.data)
+        }
+        #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+        let rejection = #"{"ok":false,"error":{"code":"COMPOSITION_INVALID","message":"草稿字段或选择参数无效。"},"requestId":"fixture"}"#
+        if method == "GET" {
+            checks += 1
+            #expect(url.query == "entityKind=draft&folder=drafts&id=draft-1")
+            let value = try #require(receipt)
+            for key in ["X-Composition-Operation-Id","X-Composition-Request-SHA256"] {
+                let header = try #require(request.value(forHTTPHeaderField:key))
+                #expect(value.contains(header))
+            }
+            if mode == "missing" { return result("",404) }
+            if mode == "expired" { return result("",410) }
+            if mode == "badlookup" { return result(rejection,400) }
+            return result(value)
+        }
+        #expect(request.value(forHTTPHeaderField:"Origin") == "https://composition.synthetic.example")
+        let data = try #require(request.httpBody)
+        let fields = try checkedWireObject(data)
+        if url.path == path + "/selection" {
+            #expect(method == "POST" && Set(fields.keys) == ["ownerUserId","target"])
+            previews += 1
+            if mode == "legacy" { return result("",503) }
+            if mode == "stale" && previews > 1 {
+                return result(draftSelectionDC.replacingOccurrences(of:"5c2744c8",with:"00000000"))
+            }
+            return result(draftSelectionDC)
+        }
+        #expect(method == "PATCH" && url.path == path && url.query == nil)
+        posts += 1
+        let patch = try #require(fields["patch"] as? [String:Any])
+        #expect(Set(patch.keys) == ["to"])
+        let op = try #require(fields["operationId"] as? String)
+        let proof = CompositionProof(data,draft:try selection(),operation:op,changesBody:false)
+        let value = receiptDC.replacingOccurrences(of:"1798300383.f469f365-9060-411c-aef7-c4330a5961a2",with:op)
+            .replacingOccurrences(of:"1798386783",with:String(proof.expires))
+            .replacingOccurrences(of:"9561b57fd144fad6b6b4d8379bf6e51d0528011a1de1025def90d4c59a1e6e8d",with:proof.hash)
+        receipt = value
+        switch mode {
+        case "invalid": return result(rejection,400)
+        case "malformed": return result(rejection.replacingOccurrences(of:"\"ok\":false",with:"\"ok\":false,\"ok\":false"),400)
+        case "conflict": return result(conflictDC,409)
+        case "loss": throw URLError(.timedOut)
+        case "late": await withCheckedContinuation { hold = $0 }
+        case "401": return result("",401)
+        default: break
+        }
+        return result(value)
+    }
+}
+
+@Test @MainActor func compositionConsentRacesAndHistoricalReceipt() async throws {
+    for mode in ["success","legacy","stale","invalid","conflict","malformed","loss","late","401","expired"] {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = DCServer()
+        await server.set(mode == "expired" ? "loss" : mode)
+        let origin = try SelfHostedOrigin("https://composition.synthetic.example")
+        func open() async throws -> SelfHostedInbox {
+            await server.newClient()
+            let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+            let model = SelfHostedInbox(origin:origin,session:session)
+            model.compositionRoot = root
+            await model.signIn(username:"fixture",password:"synthetic-only")
+            #expect(!model.mailboxEditsEnabled)
+            return model
+        }
+        let model = try await open()
+        await model.showCountIdentities()
+        let address = try #require(model.identityCounts.options.first { $0.kind == .address })
+        await model.showCounts(for:address)
+        await model.showIdentityMail(.drafts)
+        let row = try #require(model.identityCounts.mail?.rows.first)
+        await model.openComposition(row)
+        #expect(await server.previews == 0)
+        model.setMailboxEditsEnabled(true)
+        await model.openComposition(row)
+        if mode == "legacy" {
+            #expect(model.composition.state == .unavailable)
+            #expect(await server.posts == 0)
+            continue
+        }
+        let draft = try #require(model.composition.selection)
+        var edit = Composition.Edit(draft)
+        edit.to = [.init(email:"hidden@example.test")]
+        #expect(model.reviewComposition(edit,stamp:model.composition.stamp))
+        let old = try #require(model.composition.review?.id)
+        model.cancelCompositionReview()
+        #expect(model.reviewComposition(edit,stamp:model.composition.stamp))
+        await model.confirmComposition(old)
+        #expect(await server.posts == 0)
+        let id = try #require(model.composition.review?.id)
+        let save = Task { await model.confirmComposition(id) }
+        if mode == "late" {
+            for _ in 0..<500 {
+                if await server.hold != nil { break }
+                try await Task.sleep(for:.milliseconds(4))
+            }
+            try #require(await server.hold != nil)
+            model.setMailboxEditsEnabled(false)
+            await server.release()
+        }
+        await save.value
+        await model.confirmComposition(id)
+        #expect(await server.posts == (mode == "stale" ? 0 : 1))
+        let ledger = try OperationLedger<CompositionProof>(origin:origin.url,owner:"owner",root:root)
+        switch mode {
+        case "success": #expect(model.composition.state == .confirmed)
+        case "stale": #expect(model.composition.state == .unavailable)
+        case "conflict": #expect(model.composition.state == .changed)
+        case "invalid": #expect(model.composition.state == .editing && model.composition.rejected)
+        default:
+            #expect(try ledger.load() != nil)
+            if mode == "late" || mode == "401" { #expect(model.composition.state == .idle) }
+            else { #expect(model.composition.state == .unknown) }
+            let next = try await open()
+            for response in ["missing","badlookup",mode == "expired" ? "expired" : "success"] {
+                await server.set(response)
+                await next.lookupComposition()
+                #expect(next.composition.pendingID == "draft-1")
+                if response == "success" { #expect(next.composition.state == .confirmed) }
+                else {
+                    #expect(next.composition.state == (response == "expired" ? .expired : .unknown))
+                    #expect(try ledger.load() != nil)
+                }
+            }
+            #expect(await server.posts == 1)
+            #expect(await server.checks == 3)
+        }
+        #expect(try (ledger.load() != nil) == (mode == "expired"))
+    }
+}
+#endif

@@ -1,0 +1,412 @@
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+import Foundation
+import CryptoKit
+
+private typealias Object = [String:Any]
+private let invalid = PREPasswordSession.Failure.invalidResponse
+private func identifier(_ s: String) -> Bool {
+    s.utf8.allSatisfy { $0 < 128 } && s.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil
+}
+private func digest(_ s: String) -> Bool { s.wholeMatch(of: #/[0-9a-f]{64}/#) != nil }
+private func safe(_ text: String) -> Bool {
+    !text.unicodeScalars.contains { [.control,.format,.lineSeparator,.paragraphSeparator].contains($0.properties.generalCategory) }
+}
+private func exact(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+private func content(_ bytes: Data) throws -> Object {
+    let root = try checkedWireObject(bytes, limit: 8 * 1024 * 1024)
+    guard Set(root.keys) == ["ok","requestId","data"], identifier(root["requestId"] as? String ?? ""),
+          let ok = root["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
+          let data = root["data"] as? Object else { throw invalid }
+    return data
+}
+private func decode<T: Decodable>(_ map: Object) throws -> T {
+    try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: map))
+}
+private func encode(_ map: Object, limit: Int = 8192) throws -> Data {
+    let data = try JSONSerialization.data(withJSONObject: map, options: [.withoutEscapingSlashes,.sortedKeys])
+    guard data.count <= limit else { throw invalid }
+    return data
+}
+
+public struct Composition: Sendable {
+    struct Source: Sendable {
+        let target: Organization.Target
+        let owner: String
+        let option: IdentityCounts.Option
+        let subject, date: String
+        let archive, messageID: String?
+        let token, page: UUID
+
+        func request() throws -> Data {
+            guard target.valid, identifier(owner), target.addressId == option.key, target.domainId == option.domainID,
+                  option.owner == owner, option.kind == .address, safe(subject), subject.utf8.count <= 4096 else { throw invalid }
+            return try encode(["ownerUserId":owner,"target":target.fields])
+        }
+    }
+
+    public struct Person: Codable, Sendable, Equatable {
+        public var name, email: String
+        public init(name: String = "", email: String = "") { self.name = name; self.email = email }
+        var valid: Bool {
+            guard email.utf8.count <= 254, email.utf8.allSatisfy({ $0 < 128 }),
+                  email.wholeMatch(of: #/[a-z0-9.!#$%&'*+\/=?^_\u{60}{|}~-]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+/#) != nil,
+                  !email.hasPrefix("."), !email.contains(".."), !email.contains(".@") else { return false }
+            return safe(name) && name.utf16.count <= 200 && name.trimmingCharacters(in:.whitespacesAndNewlines) == name
+        }
+        var serialized: String {
+            if name.isEmpty { return email }
+            let escaped = name.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"")
+            let display = name.wholeMatch(of: #/[\p{L}\p{N} _'-]+/#) == nil ? "\"\(escaped)\"" : name
+            return "\(display) <\(email)>"
+        }
+        static func check(_ values: [Person]) -> Bool {
+            values.count <= 50 && values.allSatisfy(\.valid) &&
+                values.map(\.serialized).joined(separator:", ").utf8.count <= 4096
+        }
+        static func unique(_ values: [Person]) -> Bool {
+            values.count <= 50 && Set(values.map(\.email)).count == values.count
+        }
+    }
+
+    public struct Identity: Decodable, Identifiable, Sendable, Equatable {
+        public let addressId, domainId, name, email: String
+        public let canSend, canReceive: Bool
+        public var id: String { addressId }
+        func matches(_ dir: VerifiedCollection.Directory) -> Bool {
+            guard identifier(addressId), identifier(domainId), Person(name:name,email:email).valid,
+                  let address = dir.options.first(where: { $0.kind == .address && $0.key == addressId }),
+                  address.domainID == domainId, address.name == email, canSend || canReceive else { return false }
+            return canSend == dir.permits(address, receiving:false) && canReceive == dir.permits(address, receiving:true)
+        }
+    }
+
+    public struct File: Decodable, Identifiable, Sendable, Equatable {
+        public let id, filename, contentType, sha256: String
+        public let size: Int
+        public var canReference: Bool {
+            contentType == "text/plain" && size <= 256 * 1024 && SentAttachmentSummary.safeTextName(filename) &&
+                id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil
+        }
+        var valid: Bool {
+            id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil && id.utf8.allSatisfy { $0 < 128 } &&
+            !filename.isEmpty && safe(filename) && filename.utf8.count <= 255 && !filename.contains("/") &&
+            !filename.contains("\\") && digest(sha256) && (0...8*1024*1024).contains(size) &&
+            contentType.wholeMatch(of: #/[A-Za-z0-9_!#$&^.+-]+\/[A-Za-z0-9_!#$&^.+-]+/#) != nil
+        }
+    }
+
+    public struct Selection: Decodable, Sendable, Equatable {
+        let version: Int
+        let target: Organization.Target
+        let ownerUserId, revision: String
+        let archivedAt, updatedAt, bodyRevision: String?
+        let attachmentRevision: Int?
+        public let subject: String
+        public let body: String?
+        public let options: [Identity]?
+        public let from: Identity
+        public let to, cc, replyTo: [Person]?
+        public let hasBcc: Bool?
+        public let attachments: [File]
+        var parent: String?
+        private var listSubject: String {
+            if isDraft {
+                let whitespace = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}"))
+                let trimmed = subject.trimmingCharacters(in:whitespace)
+                return trimmed.isEmpty ? "未命名草稿" : trimmed
+            }
+            return target.entityKind == "inbound" && subject.isEmpty ? "(no subject)" : subject
+        }
+        public var isDraft: Bool { target.entityKind == "draft" }
+        public var reference: String { target.id }
+        public var supportsFiles: Bool {
+            (target.entityKind == "inbound" && archivedAt == nil &&
+                target.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil) ||
+            (target.folder == "sent" && target.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil)
+        }
+
+        static func parse(_ bytes: Data, source: Source, directory: VerifiedCollection.Directory) throws -> Self {
+            let data = try content(bytes)
+            var keys: Set<String> = ["version","target","revision","ownerUserId","subject","archivedAt","from","attachments"]
+            if source.target.entityKind == "draft" {
+                keys.formUnion(["updatedAt","bodyRevision","attachmentRevision","body","options","to","cc","hasBcc","replyTo"])
+                guard let choices = data["options"] as? [Object], (1...100).contains(choices.count),
+                      choices.allSatisfy({ Set($0.keys) == identityKeys }) else { throw invalid }
+                for role in ["to","cc","replyTo"] where !(data[role] is NSNull) { try checkPeople(data[role]) }
+            }
+            guard Set(data.keys) == keys, let sender = data["from"] as? Object, Set(sender.keys) == identityKeys,
+                  let files = data["attachments"] as? [Object], files.count <= 10,
+                  files.allSatisfy({ Set($0.keys) == fileKeys }) else { throw invalid }
+            var result: Self = try decode(data)
+            if !result.isDraft, let id = source.messageID, !id.isEmpty {
+                var value = id.trimmingCharacters(in:.whitespacesAndNewlines)
+                if value.hasPrefix("<") { value.removeFirst() }
+                if value.hasSuffix(">") { value.removeLast() }
+                result.parent = "<" + value.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() + ">"
+            }
+            try check(data, owner:source.owner, target:source.target, revision:result.revision)
+            guard result.version == 1, directory.owner == source.owner, result.from.matches(directory),
+                  result.from.addressId == source.target.addressId, result.from.domainId == source.target.domainId,
+                  result.from.email == source.option.name, result.from.canSend,
+                  source.target.folder != "inbox" || result.from.canReceive,
+                  safe(result.subject), exact(result.listSubject,source.subject), result.archivedAt == source.archive,
+                  result.attachments.allSatisfy(\.valid), Set(result.attachments.map(\.id)).count == files.count
+            else { throw invalid }
+            if result.isDraft {
+                guard let options = result.options, options.allSatisfy({ $0.matches(directory) }),
+                      Set(options.map(\.id)).count == options.count, options.contains(result.from),
+                      let sender = options.first(where: { $0.id == result.from.id }), exact(sender.name,result.from.name),
+                      result.updatedAt == source.date, let time = result.updatedAt, MailSummaryTimestamp.parse(time) != nil,
+                      result.bodyRevision.map(identifier) ?? true, let revision = result.attachmentRevision,
+                      (0...9_007_199_254_740_991).contains(revision), result.hasBcc != nil,
+                      let body = result.body, !body.utf8.contains(0), body.utf8.count <= 1024*1024,
+                      result.attachments.map(\.size).reduce(0,+) <= 12*1024*1024,
+                      [result.to,result.cc,result.replyTo].compactMap({$0}).allSatisfy(Person.check)
+                else { throw invalid }
+            } else if !files.isEmpty {
+                guard result.attachments.allSatisfy({ $0.contentType == "text/plain" &&
+                    $0.filename.lowercased().hasSuffix(".txt") && $0.size <= 256*1024 }) else { throw invalid }
+            }
+            return result
+        }
+    }
+
+    private static let identityKeys: Set<String> = ["name","email","addressId","domainId","canSend","canReceive"]
+    private static let fileKeys: Set<String> = ["id","filename","size","contentType","sha256"]
+    private static func checkPeople(_ raw: Any?) throws {
+        guard let rows = raw as? [Object], rows.count <= 50,
+              rows.allSatisfy({ Set($0.keys) == ["name","email"] }) else { throw invalid }
+    }
+    private static func check(_ data: Object, owner: String, target: Organization.Target, revision: String) throws {
+        guard let echo = data["target"] as? [String:String], Set(echo.keys) == Set(target.fields.keys),
+              target.fields.allSatisfy({ exact(echo[$0.key] ?? "",$0.value) }),
+              exact(data["ownerUserId"] as? String ?? "",owner), digest(revision),
+              data["revision"] as? String == revision else { throw invalid }
+    }
+
+    public struct Edit: Sendable {
+        public var subject, body: String
+        public var to, cc, bcc: [Person]?
+        public var sender: String?
+        // nil preserves opaque or external Reply-To. Empty clears explicitly.
+        public var reply: String?
+        public init(_ draft: Selection) {
+            subject = draft.subject
+            body = draft.body ?? ""
+        }
+
+        func patch(_ draft: Selection) throws -> [String:Any] {
+            guard draft.isDraft, let options = draft.options else { throw invalid }
+            var result = Object()
+            if !exact(subject,draft.subject) {
+                guard safe(subject), subject.utf8.count <= 998 else { throw invalid }
+                result["subject"] = subject
+            }
+            if !exact(body,draft.body ?? "") {
+                guard !body.utf8.contains(0), body.utf8.count <= 1024*1024 else { throw invalid }
+                result["body"] = body
+            }
+            if let sender, !exact(sender,draft.from.id) {
+                guard options.contains(where: { exact($0.id,sender) && $0.canSend }) else { throw invalid }
+                result["senderAddressId"] = sender
+            }
+            if let reply {
+                guard reply.isEmpty || options.contains(where: { exact($0.id,reply) && $0.canReceive }) else { throw invalid }
+                result["replyToAddressId"] = reply.isEmpty ? NSNull() : reply as Any
+            }
+            if to != nil || cc != nil || bcc != nil {
+                guard let primary = to ?? draft.to, let copies = cc ?? draft.cc,
+                      Person.unique(primary + copies + (bcc ?? [])) else { throw invalid }
+                for (key,group) in [("to",to),("cc",cc),("bcc",bcc)] {
+                    guard let group else { continue }
+                    guard Person.check(group) else { throw invalid }
+                    result[key] = group.map { ["name":$0.name,"email":$0.email] }
+                }
+            }
+            guard !result.isEmpty else { throw invalid }
+            return result
+        }
+    }
+
+    public struct Review: Identifiable, Sendable {
+        public let id = UUID()
+        public let edit: Edit
+        let bytes: Data
+        let proof: CompositionProof
+        init(_ draft: Selection, edit: Edit, operation: String) throws {
+            self.edit = edit
+            let fields = try edit.patch(draft)
+            guard let updated = draft.updatedAt, let revision = draft.attachmentRevision else { throw invalid }
+            bytes = try encode(["target":draft.target.fields,"ownerUserId":draft.ownerUserId,"revision":draft.revision,
+                "expectedUpdatedAt":updated,"bodyRevision":draft.bodyRevision as Any,"attachmentRevision":revision,
+                "attachmentIds":draft.attachments.map(\.id),"operationId":operation,"patch":fields], limit:2*1024*1024)
+            proof = CompositionProof(bytes, draft:draft, operation:operation, changesBody:fields["body"] != nil)
+            guard proof.valid else { throw invalid }
+        }
+    }
+
+    public enum Mode: String, Sendable { case replyAll, forward }
+    struct Pin: Sendable {
+        let file: File
+        let exportRevision: String
+        let inboxRevision: String?
+        var fields: [String:Any] {
+            ["id":file.id,"sha256":file.sha256,"exportRevision":exportRevision,"inboxRevision":inboxRevision as Any]
+        }
+    }
+
+    public struct Candidate: Decodable, Sendable {
+        public let from: Identity
+        public let to, cc: [Person]
+        public let subject, body: String
+        public let inReplyTo, references: String?
+        public let attachments: [File]
+
+        static func request(_ source: Selection, mode: Mode, quote: Bool, pins: [Pin]) throws -> Data {
+            guard !source.isDraft, pins.count <= 3, Set(pins.map(\.file.id)).count == pins.count,
+                  mode == .replyAll ? pins.isEmpty : quote || !pins.isEmpty else { throw invalid }
+            for pin in pins {
+                let inbound = source.target.entityKind == "inbound"
+                guard source.supportsFiles, source.attachments.contains(pin.file), pin.file.canReference,
+                      pin.exportRevision.hasPrefix(inbound ? "v3." : "v2."),
+                      digest(String(pin.exportRevision.dropFirst(3))),
+                      inbound ? pin.inboxRevision?.wholeMatch(of: #/i3\.[a-f0-9]{64}/#) != nil : pin.inboxRevision == nil
+                else { throw invalid }
+            }
+            return try encode(["ownerUserId":source.ownerUserId,"target":source.target.fields,"revision":source.revision,
+                               "mode":mode.rawValue,"includeText":quote,"attachments":pins.map(\.fields)])
+        }
+
+        static func parse(_ bytes: Data, source: Selection, mode: Mode, quote: Bool, pins: [Pin],
+                          own: Set<String>) throws -> Self {
+            struct Header: Decodable { let version: Int; let localOnly, includeText: Bool; let mode: String }
+            let data = try content(bytes)
+            try check(data, owner:source.ownerUserId, target:source.target, revision:source.revision)
+            let header: Header = try decode(data)
+            guard Set(data.keys) == ["version","ownerUserId","target","revision","localOnly","mode","includeText","draft"],
+                  header.version == 1, header.localOnly, header.includeText == quote, header.mode == mode.rawValue,
+                  let draft = data["draft"] as? Object,
+                  Set(draft.keys) == ["from","to","cc","subject","body","inReplyTo","references","attachments"],
+                  let sender = draft["from"] as? Object, Set(sender.keys) == identityKeys,
+                  let files = draft["attachments"] as? [Object], files.count == pins.count else { throw invalid }
+            try checkPeople(draft["to"])
+            try checkPeople(draft["cc"])
+            let result: Self = try decode(draft)
+            let prefix = mode == .replyAll ? "Re:" : "Fwd:"
+            let expected = source.subject.lowercased().hasPrefix(prefix.lowercased()) ? source.subject : prefix+" "+source.subject
+            let recipients = result.to + result.cc
+            guard result.from == source.from, exact(result.from.name,source.from.name),
+                  exact(result.from.addressId,source.from.id), exact(result.from.domainId,source.from.domainId),
+                  exact(result.from.email,source.from.email), exact(result.subject,expected), result.subject.utf8.count <= 998,
+                  Person.check(result.to), Person.check(result.cc), Person.unique(recipients),
+                  !result.body.utf8.contains(0), result.body.utf8.count <= 4*1024*1024 else { throw invalid }
+            if mode == .forward {
+                guard recipients.isEmpty, result.inReplyTo == nil, result.references == nil else { throw invalid }
+            } else {
+                guard !result.to.isEmpty, files.isEmpty else { throw invalid }
+                for item in recipients {
+                    let parts = item.email.split(separator:"@")
+                    let local = String(parts[0].prefix { $0 != "+" })
+                    guard !own.contains(item.email), !own.contains(local+"@"+parts[1]) else { throw invalid }
+                }
+                guard result.inReplyTo == source.parent else { throw invalid }
+                if let parent = result.inReplyTo {
+                    guard let refs = result.references, refs.utf8.count <= 16384 else { throw invalid }
+                    let ids = refs.components(separatedBy:" ")
+                    guard ids.contains(parent), Set(ids).count == ids.count,
+                          ids.allSatisfy({ value in
+                              value.utf8.allSatisfy { (33...126).contains($0) } &&
+                              value == value.lowercased() && value.wholeMatch(of: #/<[^<>@]+@[^<>@]+>/#) != nil
+                          }) else { throw invalid }
+                } else if result.references != nil { throw invalid }
+            }
+            if quote {
+                let lead = mode == .replyAll ? "\n\n> " : "\n\n---------- Forwarded message ----------\n"
+                guard result.body.hasPrefix(lead) else { throw invalid }
+                let quoted = String(result.body.dropFirst(lead.count))
+                let plain = mode == .replyAll ? quoted.replacingOccurrences(of:"\n> ",with:"\n") : quoted
+                guard plain.utf8.count <= 1024*1024,
+                      mode != .replyAll || exact(quoted,plain.replacingOccurrences(of:"\n",with:"\n> ")) else { throw invalid }
+            } else if !result.body.isEmpty { throw invalid }
+            for (index,pin) in pins.enumerated() {
+                let echo = files[index]
+                guard Set(echo.keys) == fileKeys.union(["exportRevision","inboxRevision"]),
+                      result.attachments[index] == pin.file, exact(result.attachments[index].filename,pin.file.filename),
+                      exact(result.attachments[index].id,pin.file.id), echo["exportRevision"] as? String == pin.exportRevision,
+                      pin.inboxRevision == nil ? echo["inboxRevision"] is NSNull : echo["inboxRevision"] as? String == pin.inboxRevision
+                else { throw invalid }
+            }
+            return result
+        }
+    }
+
+    public enum State: Sendable {
+        case idle, loading, editing, review, noReceipt, saving, confirmed, unknown, expired, changed, unavailable, source, candidate
+    }
+    public internal(set) var state: State = .idle
+    public internal(set) var pendingID: String?
+    public internal(set) var rejected = false
+    public internal(set) var selection: Selection?
+    public internal(set) var candidate: Candidate?
+    public internal(set) var review: Review?
+    public internal(set) var stamp = UUID()
+    var source: Source?
+    var owner: String?
+}
+
+struct CompositionProof: LedgerProof {
+    static let namespace = "CompositionReceipt-v1"
+    static let fixture = "--fixture-composition"
+    let operation, hash, draftID, previous: String
+    let previousBody: String?
+    let attachmentRevision: Int
+    let changesBody: Bool
+    var issued: Int { Int(operation.prefix(10)) ?? 0 }
+    var expires: Int { issued+86400 }
+    var valid: Bool {
+        operation.wholeMatch(of: #/[0-9]{10}\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/#) != nil &&
+            digest(hash) && draftID.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil &&
+            draftID.utf8.allSatisfy { $0 < 128 } && !draftID.lowercased().hasPrefix("email:") &&
+            attachmentRevision >= 0 && MailSummaryTimestamp.parse(previous) != nil && (previousBody.map(identifier) ?? true)
+    }
+    init(_ bytes: Data, draft: Composition.Selection, operation: String, changesBody: Bool) {
+        hash = SHA256.hash(data: bytes).map { String(format:"%02x",$0) }.joined()
+        self.operation = operation
+        draftID = draft.target.id
+        previous = draft.updatedAt ?? ""
+        previousBody = draft.bodyRevision
+        attachmentRevision = draft.attachmentRevision ?? -1
+        self.changesBody = changesBody
+    }
+
+    func confirms(_ bytes: Data, owner: String, now: Int = Int(Date().timeIntervalSince1970)) -> Bool {
+        struct Receipt: Decodable {
+            let version, expiresAt, attachmentRevision: Int
+            let outcome, ownerUserId, entityKind, folder, id, operationId, requestSha256, updatedAt: String
+            let bodyRevision: String?
+        }
+        guard valid, now >= issued-60, now < expires, let fields = try? content(bytes), fields.count == 1,
+              let row = fields["operation"] as? Object,
+              Set(row.keys) == ["version","outcome","ownerUserId","entityKind","folder","id","operationId",
+                                "requestSha256","updatedAt","bodyRevision","attachmentRevision","expiresAt"],
+              let r: Receipt = try? decode(row), r.version == 1, r.outcome == "committed",
+              exact(r.ownerUserId,owner), r.entityKind == "draft", r.folder == "drafts", exact(r.id,draftID),
+              r.operationId == operation, r.requestSha256 == hash, r.expiresAt == expires,
+              r.attachmentRevision == attachmentRevision, r.bodyRevision.map(identifier) ?? true,
+              let before = MailSummaryTimestamp.parse(previous), let after = MailSummaryTimestamp.parse(r.updatedAt),
+              after > before else { return false }
+        return changesBody ? previousBody == nil || r.bodyRevision != previousBody : r.bodyRevision == previousBody
+    }
+
+    static func rejection(_ data: Data, status: Int) -> Bool {
+        guard let root = try? checkedWireObject(data), Set(root.keys) == ["ok","error","requestId"],
+              identifier(root["requestId"] as? String ?? ""),
+              let ok = root["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), !ok.boolValue,
+              let error = root["error"] as? [String:String], Set(error.keys) == ["code","message"] else { return false }
+        if status == 400 {
+            return error["code"] == "COMPOSITION_INVALID" && error["message"] == "草稿字段或选择参数无效。"
+        }
+        return status == 409 && error["code"] == "COMPOSITION_CONFLICT" && error["message"] == "邮件、身份、附件或草稿版本不可用，请重新核对。"
+    }
+}
+#endif

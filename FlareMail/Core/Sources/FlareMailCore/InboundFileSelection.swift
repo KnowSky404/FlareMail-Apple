@@ -5,6 +5,34 @@ import Foundation
 struct InboundFileScope: Sendable {
     let owner, id, address, recipient, date: String
 
+    private init(source: Composition.Source) {
+        owner = source.owner
+        id = source.target.id
+        address = source.target.addressId
+        recipient = source.option.name
+        date = source.date
+    }
+
+    static func composition(_ source: Composition.Source, file: Composition.File, data: Data) throws -> InboundFileTarget {
+        let root = try checkedWireObject(data)
+        guard let payload = root["data"] as? [String:Any], var row = payload["detail"] as? [String:Any],
+              var files = row["attachments"] as? [[String:Any]], files.count <= 10 else {
+            throw PREPasswordSession.Failure.invalidResponse
+        }
+        for i in files.indices { files[i].removeValue(forKey:"inboxRevision") }
+        row["attachments"] = files
+        let detail = try JSONDecoder().decode(Detail.self,from:JSONSerialization.data(withJSONObject:row))
+        guard Set(detail.attachments.map(\.id)).count == files.count,
+              let index = detail.attachments.firstIndex(where: { $0.id.utf8.elementsEqual(file.id.utf8) })
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        let entry = detail.attachments[index]
+        guard entry.contentId == nil, !entry.inline, entry.size == file.size, entry.contentType == file.contentType,
+              entry.filename.utf8.elementsEqual(file.filename.utf8),
+              entry.downloadUrl == "/api/workspace/messages/email%3A\(source.target.id.dropFirst(6))/attachments/\(file.id)"
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        return .init(scope:.init(source:source),detail:detail,index:index)
+    }
+
     init?(_ page: InboxSearchPage, row: ReadOnlyClient.Summary, index: Int) {
         guard page.query.isEmpty, page.messages.indices.contains(index),
               row.source == .inbound, row.folder == .inbox, row.archivedAt == nil,

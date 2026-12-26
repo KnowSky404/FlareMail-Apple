@@ -242,3 +242,11 @@ Select rows individually with checkmarks and a count. Show current states and
 the exact requested change in a separate confirmation step. Label deletion
 must explain the effect on every link and preservation of messages. Keep
 uncertain results visible with a receipt lookup as the only recovery action.
+
+### Draft composition
+
+Mail by identity keeps its list behind a separate sheet for one explicit
+selection. Editing and review are separate steps. Identify the exact service
+and sender and explain omitted fields. Keep Bcc untouched unless explicitly
+cleared or replaced. Never prefill Bcc. Local reply and forward candidates
+have no send or save control. Show file references as metadata only.

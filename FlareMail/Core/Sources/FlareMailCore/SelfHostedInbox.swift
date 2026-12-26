@@ -261,6 +261,7 @@ public final class SelfHostedInbox {
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             closeVerifiedCollection()
             clearOrganization()
+            closeComposition()
             #endif
         }
     }
@@ -577,7 +578,11 @@ public final class SelfHostedInbox {
         }
     }
 
-    public private(set) var identityCounts = IdentityCounts()
+    public private(set) var identityCounts = IdentityCounts() {
+        didSet {
+            if let source = composition.source, !compositionCurrent(source) { closeComposition() }
+        }
+    }
 
     private func currentSentTarget(_ details: SentMetadata, pageToken: UUID) -> SentDetailTarget? {
         guard let target = details.detailTarget, !retired, !Task.isCancelled, status == .ready,
@@ -1540,6 +1545,202 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var composition = Composition()
+    var compositionRoot: URL?
+
+    public func closeComposition() { composition = Composition() }
+
+    private func compositionCurrent(_ source: Composition.Source) -> Bool {
+        guard !retired, status == .ready, let page = identityCounts.mail,
+              page.stamp == source.page, identityCounts.selected == source.option,
+              !page.loading, !page.failed, page.reading == nil, page.criteria == nil,
+              page.rows.contains(where: { $0.token == source.token }) else { return false }
+        if source.target.folder == "drafts" {
+            guard mailboxEditsEnabled, fixtureTriageStatus != .pending else { return false }
+            if let record = textOperations[source.target.id],
+               [.unknown,.expired,.pending].contains(record.status) { return false }
+        }
+        return true
+    }
+
+    public func openComposition(_ row: IdentityMail.Row) async {
+        guard composition.state == .idle, let source = row.compositionSource,
+              compositionCurrent(source), !Task.isCancelled else { return }
+        composition.source = source
+        composition.owner = source.owner
+        await compositionStep(.open)
+    }
+
+    public func reviewComposition(_ edit: Composition.Edit, stamp: UUID) -> Bool {
+        guard composition.stamp == stamp, composition.state == .editing,
+              let source = composition.source, compositionCurrent(source),
+              let draft = composition.selection, draft.isDraft else { return false }
+        let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+        guard let review = try? Composition.Review(draft,edit:edit,operation:operation) else { return false }
+        composition.review = review
+        composition.state = .review
+        return true
+    }
+
+    public func cancelCompositionReview() {
+        guard composition.state == .review else { return }
+        composition.review = nil
+        composition.state = .editing
+    }
+
+    public func confirmComposition(_ id: UUID) async {
+        guard composition.state == .review, let review = composition.review, review.id == id,
+              let source = composition.source, compositionCurrent(source) else { return }
+        await compositionStep(.save(review))
+    }
+
+    public func previewComposition(_ mode: Composition.Mode, quote: Bool, files: [String], stamp: UUID) async {
+        guard composition.state == .source, stamp == composition.stamp,
+              let source = composition.source, compositionCurrent(source),
+              let selection = composition.selection, !selection.isDraft,
+              files.count <= 3, Set(files).count == files.count,
+              mode == .replyAll ? files.isEmpty : quote || !files.isEmpty else { return }
+        let chosen = files.compactMap { id in selection.attachments.first { $0.canReference && $0.id.utf8.elementsEqual(id.utf8) } }
+        guard chosen.count == files.count, files.isEmpty || selection.supportsFiles else { return }
+        await compositionStep(.preview(mode,quote,chosen))
+    }
+
+    public func lookupComposition() async {
+        guard composition.state == .idle || composition.state == .unknown else { return }
+        await compositionStep(.lookup)
+    }
+
+    private enum CompositionStep {
+        case open, save(Composition.Review), preview(Composition.Mode,Bool,[Composition.File]), lookup
+    }
+
+    private func compositionStep(_ step: CompositionStep) async {
+        guard !retired, status == .ready, !Task.isCancelled else { return }
+        let grant = fixtureTriageScope, stamp = UUID(), source = composition.source
+        let previous = composition.selection
+        composition.stamp = stamp
+        composition.review = nil
+        composition.state = .loading
+        var pending = false
+        func check() throws {
+            guard composition.stamp == stamp, fixtureTriageScope == grant, !Task.isCancelled,
+                  !retired, status == .ready, source.map(compositionCurrent) ?? true else { throw CancellationError() }
+        }
+        func directory() async throws -> (VerifiedCollection.Directory,Set<String>) {
+            try check()
+            let data = try await session.organizationDirectory()
+            try check()
+            var verified = Organization()
+            try verified.checkDirectory(data)
+            let directory = try VerifiedCollection.Directory(data)
+            guard composition.owner == nil || composition.owner == directory.owner else {
+                throw PREPasswordSession.Failure.invalidResponse
+            }
+            if let source {
+                guard directory.permits(source.option,receiving:false),
+                      source.target.folder != "inbox" || directory.permits(source.option,receiving:true)
+                else { throw PREPasswordSession.Failure.invalidResponse }
+            }
+            let all = try IdentityCounts.catalog(data)
+            return (directory, Set(all.filter { $0.kind == .address }.map { $0.name.lowercased() }))
+        }
+        func select(_ source: Composition.Source) async throws -> Composition.Selection {
+            try check()
+            let reply = try await session.compose(.selection(source.request()))
+            try check()
+            guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            let (dir,_) = try await directory()
+            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir)
+            guard previous == nil || previous == observed else { throw PREPasswordSession.Failure.invalidResponse }
+            return observed
+        }
+        func finish(_ state: Composition.State) {
+            composition.review = nil
+            composition.state = state
+        }
+        do {
+            let (dir,own) = try await directory()
+            composition.owner = dir.owner
+            let ledger = try OperationLedger<CompositionProof>(origin:origin.url,owner:dir.owner,root:compositionRoot)
+            let proof: CompositionProof
+            let route: PREPasswordSession.CompositionRoute
+            if source == nil || source?.target.entityKind == "draft", let existing = try ledger.load() {
+                composition.pendingID = existing.draftID
+                if source?.target.id != existing.draftID { composition.selection = nil }
+                pending = true
+                guard Int(Date().timeIntervalSince1970) < existing.expires else { finish(.expired); return }
+                guard case .lookup = step else { finish(.unknown); return }
+                proof = existing
+                route = .lookup(existing)
+            } else {
+                guard let source else { finish(.noReceipt); return }
+                let current = try await select(source)
+                try check()
+                switch step {
+                case .lookup: finish(.noReceipt); return
+                case .open:
+                    composition.selection = current
+                    finish(current.isDraft ? .editing : .source)
+                    return
+                case .preview(let mode,let quote,let files):
+                    var pins: [Composition.Pin] = []
+                    for file in files {
+                        try check()
+                        pins.append(try await session.compositionPin(source,file:file))
+                    }
+                    try check()
+                    let payload = try Composition.Candidate.request(current,mode:mode,quote:quote,pins:pins)
+                    let result = try await session.compose(.preview(payload))
+                    try check()
+                    guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+                    let (_,fresh) = try await directory()
+                    try check()
+                    guard fresh == own else { throw PREPasswordSession.Failure.invalidResponse }
+                    composition.candidate = try Composition.Candidate.parse(result.body,source:current,mode:mode,
+                                                                          quote:quote,pins:pins,own:fresh)
+                    finish(.candidate)
+                    return
+                case .save(let review):
+                    guard current.isDraft, mailboxEditsEnabled,
+                          (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued),
+                          try Composition.Review(current,edit:review.edit,operation:review.proof.operation).bytes == review.bytes
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    try check()
+                    try ledger.reserve(review.proof)
+                    pending = true
+                    composition.state = .saving
+                    proof = review.proof
+                    route = .save(review)
+                }
+            }
+            let result = try await session.compose(route)
+            try check()
+            if result.status == 200, proof.confirms(result.body,owner:dir.owner) {
+                try ledger.finish(proof)
+                composition.selection = nil
+                finish(.confirmed)
+            } else if case .save = step, CompositionProof.rejection(result.body,status:result.status) {
+                try ledger.finish(proof)
+                composition.rejected = result.status == 400
+                finish(composition.rejected ? .editing : .changed)
+            } else {
+                finish(result.status == 410 ? .expired : .unknown)
+            }
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard composition.stamp == stamp else { return }
+            finish(pending ? .unknown : .unavailable)
+        }
+    }
+
+    private func priorCompositionAllowsText(_ version: DraftVersion) -> Bool {
+        do {
+            let ledger = try OperationLedger<CompositionProof>(origin:origin.url,owner:version.ownerUserId,root:compositionRoot)
+            return try ledger.load()?.draftID != version.id
+        } catch { return false }
+    }
+
+
     public private(set) var organization = Organization()
     var organizationRoot: URL?
 
@@ -2056,7 +2257,7 @@ public final class SelfHostedInbox {
 
     public func confirmTextSave(_ review: DraftTextReview) async {
         guard canReviewText, textReviewStamp == review.id, let source = localDraftStage,
-              review.opening == source.id, review.version == source.version else { return }
+              review.opening == source.id, review.version == source.version, priorCompositionAllowsText(source.version) else { return }
         cancelTextReview()
         guard let (bytes, proof) = try? review.freeze() else { return }
         await performTextOperation(proof, submission: bytes)
@@ -2411,6 +2612,7 @@ public final class SelfHostedInbox {
         labelCreation = .idle
         clearTrash()
         clearOrganization()
+        closeComposition()
         clearServerDrafts()
         draftOwner = nil
         observedDraftReceipt = false

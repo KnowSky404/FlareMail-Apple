@@ -166,6 +166,28 @@ private actor FileService {
     return (model,reader.fixtureTriagePageToken)
 }
 
+@Test func compositionForwardUsesOnlyScopedFileMetadata() async throws {
+    let address = try #require(IdentityCounts.catalog(Data(FileService.directory.utf8)).first { $0.kind == .address })
+    let source = Composition.Source(target:.init(entityKind:"inbound",id:"email:mail-1",folder:"inbox",
+        addressId:"addr",domainId:"domain"),owner:"owner",option:address,subject:"Field notes",
+        date:"2026-08-20T00:00:00Z",archive:nil,messageID:"<notes@example.test>",token:UUID(),page:UUID())
+    let file = Composition.File(id:"attachment-1",filename:"中文.txt",contentType:"text/plain",
+        sha256:"fab9d3216a99294ef82ae2521e85f4422a11d145f280b7d2d4ecc62d02240d51",size:21)
+    for fault in ["ok","absent","scope","domain","envelope","archive","disabled","echo","hash","file","type"] {
+        let service = FileService(fault)
+        let origin = try SelfHostedOrigin("https://search.synthetic.example")
+        let session = try PREPasswordSession(origin:origin.url) { try await service.exchange($0) }
+        try await session.signIn(username:"fixture",password:"synthetic-only")
+        let pin = try? await session.compositionPin(source,file:file)
+        #expect((pin != nil) == (fault == "ok"), "\(fault)")
+        if let pin {
+            #expect(pin.file == file && pin.exportRevision.hasPrefix("v3.") && pin.inboxRevision?.hasPrefix("i3.") == true)
+            #expect(await service.requests == ["metadata"])
+        }
+        #expect(await !service.requests.contains("download"))
+    }
+}
+
 private let mail = "email:mail-1"
 
 @Test @MainActor func inboundFileRequiresTwoExplicitStepsAndOneShotConfirmation() async throws {

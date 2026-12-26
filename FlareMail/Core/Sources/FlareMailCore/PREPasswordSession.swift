@@ -996,11 +996,15 @@ extension PREPasswordSession {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
                     url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
+                    url.path == "/api/workspace/composition/v1" || url.path == "/api/workspace/composition/v1/selection" ||
+                    url.path == "/api/workspace/composition/v1/preview" ||
                     url.path == "/api/workspace/organization/v1" || url.path == "/api/workspace/organization/v1/selection" ||
                     url.path == "/api/workspace/trash/restore/v1" ||
                     url.path == "/api/workspace/collections/v1" || url.path == "/api/workspace/collections/v1/detail" {
                     let maximum: Int
                     switch url.path {
+                    case "/api/workspace/composition/v1/selection", "/api/workspace/composition/v1/preview":
+                        maximum = 8 * 1024 * 1024
                     case "/api/workspace/collections/v1/detail": maximum = 7 * 1024 * 1024
                     case "/api/workspace/collections/v1": maximum = 768 * 1024
                     default: maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
@@ -1008,9 +1012,11 @@ extension PREPasswordSession {
                     let (stream, response) = try await session.bytes(for: request)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
-                    let conflict = (url.path == "/api/workspace/trash/restore/v1" ||
+                    let conflict = (url.path == "/api/workspace/composition/v1" || url.path == "/api/workspace/trash/restore/v1" ||
                                     url.path == "/api/workspace/organization/v1") && http.statusCode == 409
-                    guard http.statusCode == 200 || conflict else { return Reply(status: http.statusCode, body: Data()) }
+                    let rejected = url.path == "/api/workspace/composition/v1" &&
+                        request.httpMethod == "PATCH" && http.statusCode == 400
+                    guard http.statusCode == 200 || conflict || rejected else { return Reply(status: http.statusCode, body: Data()) }
                     guard http.mimeType == "application/json", http.expectedContentLength <= maximum,
                           http.value(forHTTPHeaderField: "Content-Range") == nil else { throw Failure.invalidResponse }
                     var data = Data()
@@ -1246,6 +1252,101 @@ extension PREPasswordSession {
     }
 
     func organizationDirectory() async throws -> Data { try await savedIdentityData() }
+
+    enum CompositionRoute: Sendable {
+        case selection(Data), preview(Data), save(Composition.Review), lookup(CompositionProof)
+    }
+
+    func compose(_ route: CompositionRoute) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let base = serviceOrigin.url.appending(path: "/api/workspace/composition/v1")
+        var request = URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData)
+        switch route {
+        case .selection(let data), .preview(let data):
+            guard !data.isEmpty, data.count <= 8192 else { throw Failure.invalidResponse }
+            if case .selection = route { request.url = base.appending(path:"selection") }
+            else { request.url = base.appending(path:"preview") }
+            request.httpMethod = "POST"
+            request.httpBody = data
+        case .save(let review):
+            guard review.proof.valid, review.bytes.count <= 2*1024*1024 else { throw Failure.invalidResponse }
+            request.httpMethod = "PATCH"
+            request.httpBody = review.bytes
+        case .lookup(let proof):
+            guard proof.valid, var parts = URLComponents(url:base,resolvingAgainstBaseURL:false)
+            else { throw Failure.invalidResponse }
+            let id = proof.draftID.replacingOccurrences(of:":",with:"%3A")
+            parts.percentEncodedQuery = "entityKind=draft&folder=drafts&id=\(id)"
+            request.url = parts.url
+            request.setValue(proof.operation,forHTTPHeaderField:"X-Composition-Operation-Id")
+            request.setValue(proof.hash,forHTTPHeaderField:"X-Composition-Request-SHA256")
+        }
+        if request.httpBody != nil {
+            request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField:"Origin")
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        }
+        guard let url = request.url, serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        let stamp = generation
+        let response = try await exchange(request)
+        guard stamp == generation, authenticated, !closed else { throw Failure.denied }
+        if response.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        return response
+    }
+
+    // Only after explicit file selection. The v3 opt-in detail supplies the
+    // Inbox pin. No file request here ever uses download mode.
+    func compositionPin(_ source: Composition.Source, file: Composition.File) async throws -> Composition.Pin {
+        try Task.checkCancellation()
+        let t = source.target
+        guard authenticated, !closed, t.valid, file.canReference else { throw Failure.invalidResponse }
+        let pin: TextFilePin
+        var inbox: String?
+        if t.entityKind == "inbound" {
+            guard t.id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil, source.archive == nil
+            else { throw Failure.invalidResponse }
+            let url = serviceOrigin.url.appending(path:"/api/workspace/messages/\(t.id)/detail")
+                .appending(queryItems:[.init(name:"attachmentScope",value:"inbox-v3")])
+            guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+            let deadline = ContinuousClock.now.advanced(by:.seconds(60))
+            let detail = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled:true)
+            guard detail.status == 200 else { throw Failure.invalidResponse }
+            let target = try InboundFileScope.composition(source,file:file,data:detail.data)
+            let review = try InboundFileReview(target,data:detail.data,session:generation,deadline:deadline)
+            guard review.scope.domainId.utf8.elementsEqual(t.domainId.utf8), try await currentRecipient(review)
+            else { throw Failure.invalidResponse }
+            inbox = review.inboxRevision
+            let metadata = try await inboundFileGET(review,pin:nil)
+            _ = try checkedWireObject(metadata.body)
+            pin = try TextFilePin(owner:source.owner,id:t.id,scope:.inbox(review),fileID:file.id,
+                                   filename:file.filename,size:file.size,metadata:metadata.body)
+        } else {
+            guard t.folder == "sent", t.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil
+            else { throw Failure.invalidResponse }
+            let url = serviceOrigin.url.appending(path:"/api/workspace/messages/\(t.id)/attachments/\(file.id)/export")
+                .appending(queryItems:[.init(name:"entityKind",value:"message"),.init(name:"folder",value:"sent"),
+                                       .init(name:"mode",value:"metadata")])
+            guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+            var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
+            request.setValue("identity", forHTTPHeaderField:"Accept-Encoding")
+            request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+            let metadata = try await checkedFileReply(request)
+            _ = try checkedWireObject(metadata.body)
+            pin = try TextFilePin(owner:source.owner,id:t.id,scope:.sent,fileID:file.id,
+                                   filename:file.filename,size:file.size,metadata:metadata.body)
+        }
+        guard pin.sha256 == file.sha256 else { throw Failure.invalidResponse }
+        return .init(file:file,exportRevision:pin.revision,inboxRevision:inbox)
+    }
+
 
     enum OrganizationRoute: Sendable {
         case catalog, selection(Data), commit(Data), lookup(OrganizationProof)
