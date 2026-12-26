@@ -4185,6 +4185,9 @@ private struct IdentityCountBrowser: View {
                             Text("Use a single line per field and up to 200 UTF-16 code units in total.")
                         }
                     } else {
+                        if page.label != nil {
+                            labelFilters(page)
+                        }
                         if state.selected?.supportsSearch == true {
                             Button {
                                 criteria = page.criteria ?? MailboxSearchForm()
@@ -4209,6 +4212,10 @@ private struct IdentityCountBrowser: View {
                                 }
                             }
                         }
+                        if page.label != nil && page.criteria == nil {
+                            Text("Matching messages across folders. Summaries only.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         if page.scope == .starred && page.criteria == nil {
                             Text("Starred messages across folders. Summaries only.")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -4223,7 +4230,9 @@ private struct IdentityCountBrowser: View {
                     Text(verbatim: selected.name)
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
-                    if let totals = state.totals {
+                    if let catalog = state.catalog {
+                        labelCatalog(catalog)
+                    } else if let totals = state.totals {
                         Section {
                             count("Unread", totals.unreadCount, scope: .unread)
                             count("Inbox", totals.inboxCount, scope: .inbox)
@@ -4263,6 +4272,12 @@ private struct IdentityCountBrowser: View {
                                 model.closeIdentityText()
                             }
                             .frame(minHeight: 44)
+                        } else if page.label != nil {
+                            Button("Back to labels") {
+                                request?.cancel()
+                                model.backToCounts()
+                            }
+                            .frame(minHeight: 44)
                         } else {
                             Button("Back to counts") {
                                 request?.cancel()
@@ -4271,6 +4286,9 @@ private struct IdentityCountBrowser: View {
                             .frame(minHeight: 44)
                         }
                         Text(verbatim: selected.name).font(.headline).accessibilityAddTraits(.isHeader)
+                        if let label = page.label {
+                            Text(verbatim: label.name).font(.subheadline).accessibilityIdentifier("identity-label-name")
+                        }
                         if page.reading != nil || editingSearch {
                             if page.category != .all { Text(categoryTitle(page.category)).font(.subheadline) }
                         } else if page.scope == .inbox || page.scope == .unread {
@@ -4304,6 +4322,17 @@ private struct IdentityCountBrowser: View {
                         }
                     } else { Button("Done") { dismiss() } }
                 }
+                if state.mail == nil, state.catalog == nil, state.totals != nil,
+                   state.selected?.supportsSearch == true {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            request = Task { await model.showIdentityLabels(in: state) }
+                        } label: {
+                            Label("Labels", systemImage: "tag")
+                        }
+                        .accessibilityIdentifier("identity-labels")
+                    }
+                }
                 if editingSearch, let page = state.mail {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Search") { revise(page, .search(criteria)) }
@@ -4316,6 +4345,8 @@ private struct IdentityCountBrowser: View {
                             request = Task {
                                 if let page = state.mail {
                                     await model.reviseIdentityMail(page, .reload)
+                                } else if state.catalog != nil {
+                                    await model.showIdentityLabels(in: state)
                                 } else if let selected = state.selected {
                                     await model.showCounts(for: selected)
                                 } else {
@@ -4325,11 +4356,13 @@ private struct IdentityCountBrowser: View {
                         } label: {
                             if state.mail != nil {
                                 Label("Refresh messages", systemImage: "arrow.clockwise")
+                            } else if state.catalog != nil {
+                                Label("Refresh collection", systemImage: "arrow.clockwise")
                             } else {
                                 Label("Refresh counts", systemImage: "arrow.clockwise")
                             }
                         }
-                        .disabled(state.loading || state.mail?.loading == true || state.mail?.reading != nil)
+                        .disabled(state.loading || state.catalog?.loading == true || state.mail?.loading == true || state.mail?.reading != nil)
                     }
                 }
             }
@@ -4349,6 +4382,48 @@ private struct IdentityCountBrowser: View {
             request?.cancel()
             model.clearIdentityCounts()
         }
+    }
+
+    @ViewBuilder private func labelCatalog(_ catalog: IdentityCounts.LabelCatalog) -> some View {
+        Button("Back to counts") {
+            request?.cancel()
+            model.closeIdentityLabels()
+        }
+        Section {
+            if catalog.loading {
+                ProgressView()
+            } else if catalog.failed {
+                Text("Could not load this list. Refresh to try again.")
+            } else if catalog.labels.isEmpty {
+                Text("No labels yet.")
+            } else {
+                ForEach(catalog.labels) { label in
+                    Button {
+                        request = Task { await model.chooseIdentityLabel(label, in: catalog) }
+                    } label: {
+                        Text(verbatim: label.name)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                }
+            }
+        } header: {
+            Text("Owner labels")
+        }
+    }
+
+    private func labelFilters(_ page: IdentityMail) -> some View {
+        Picker("Filter messages", selection: Binding(
+            get: { page.subset },
+            set: { revise(page, .subset($0)) }
+        )) {
+            Text("All messages").tag(MailCollection.Filter.all)
+            Text("Unread").tag(MailCollection.Filter.unread)
+            Text("Starred").tag(MailCollection.Filter.starred)
+        }
+        .pickerStyle(.menu)
+        .disabled(page.loading)
+        .accessibilityIdentifier("identity-label-filter")
     }
 
     @ViewBuilder private func options(_ title: LocalizedStringKey, _ values: [IdentityCounts.Option]) -> some View {
@@ -4379,6 +4454,7 @@ private struct IdentityCountBrowser: View {
         case .sent: "Sent"
         case .drafts: "Drafts"
         case .starred: "Starred"
+        case .label: "Labels"
         case nil: "Mail by identity"
         }
     }

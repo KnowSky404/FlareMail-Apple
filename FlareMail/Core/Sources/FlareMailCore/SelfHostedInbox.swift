@@ -770,8 +770,44 @@ public final class SelfHostedInbox {
 
     public func backToCounts() { identityCounts.mail = nil }
 
+    public func closeIdentityLabels() {
+        guard identityCounts.mail == nil else { return }
+        identityCounts.catalog = nil
+    }
+
+    public func showIdentityLabels(in snapshot: IdentityCounts) async {
+        guard !retired, status == .ready, !Task.isCancelled,
+              identityCounts.stamp == snapshot.stamp, identityCounts.catalog?.stamp == snapshot.catalog?.stamp,
+              identityCounts.mail == nil, identityCounts.totals != nil,
+              identityCounts.selected?.supportsSearch == true, identityCounts.catalog?.loading != true else { return }
+        let request = IdentityCounts.LabelCatalog()
+        identityCounts.catalog = request
+        defer {
+            if identityCounts.catalog?.stamp == request.stamp { identityCounts.catalog?.loading = false }
+        }
+        do {
+            let catalog = try await verifiedLabelCatalog()
+            guard !retired, identityCounts.catalog?.stamp == request.stamp, !Task.isCancelled else { return }
+            identityCounts.catalog?.labels = catalog.labels
+        } catch {
+            guard await session.authenticated else { await signOut(); return }
+            guard !retired, identityCounts.catalog?.stamp == request.stamp, !Task.isCancelled else { return }
+            identityCounts.catalog?.failed = true
+        }
+    }
+
+    public func chooseIdentityLabel(_ label: MailCollection.Label, in snapshot: IdentityCounts.LabelCatalog) async {
+        guard !retired, status == .ready, !Task.isCancelled, identityCounts.mail == nil,
+              identityCounts.selected?.supportsSearch == true, identityCounts.totals != nil,
+              let catalog = identityCounts.catalog, catalog.stamp == snapshot.stamp, !catalog.loading, !catalog.failed,
+              catalog.labels.contains(where: { $0.id == label.id && $0.name.utf8.elementsEqual(label.name.utf8) })
+        else { return }
+        identityCounts.mail = IdentityMail(scope: .label, category: .all, label: label)
+        await fetchIdentityPage()
+    }
+
     public func showIdentityMail(_ scope: IdentityMail.Scope, category: IdentityMail.Category = .all) async {
-        guard category == .all || scope.folder == "inbox",
+        guard scope != .label, identityCounts.catalog == nil, category == .all || scope.folder == "inbox",
               scope != .starred || identityCounts.selected?.supportsSearch == true else { return }
         guard !retired, status == .ready, !Task.isCancelled, identityCounts.selected != nil,
               identityCounts.totals != nil, !identityCounts.loading else { return }
@@ -786,7 +822,11 @@ public final class SelfHostedInbox {
               let option = identityCounts.selected, identityCounts.totals != nil else { return }
         var category = page.category
         var criteria = page.criteria
+        var subset = page.subset
         switch action {
+        case .subset(let value):
+            guard page.scope == .label, page.label != nil else { return }
+            subset = value
         case .reload: break
         case .clear: criteria = nil
         case .category(let next):
@@ -796,7 +836,8 @@ public final class SelfHostedInbox {
             guard option.supportsSearch, IdentityMail.canSearch(form) else { return }
             criteria = form
         }
-        identityCounts.mail = IdentityMail(scope: page.scope, category: category, criteria: criteria)
+        identityCounts.mail = IdentityMail(scope: page.scope, category: category, criteria: criteria,
+                                           label: page.label, subset: subset)
         await fetchIdentityPage()
     }
 
@@ -872,8 +913,16 @@ public final class SelfHostedInbox {
                 guard directory == identityCounts.options, directory.contains(option)
                 else { throw PREPasswordSession.Failure.invalidResponse }
             }
+            if page.scope == .label {
+                guard let label = page.label else { throw PREPasswordSession.Failure.invalidResponse }
+                let fresh = try await verifiedLabelCatalog()
+                guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
+                guard fresh.labels.contains(where: { $0.id == label.id && $0.name.utf8.elementsEqual(label.name.utf8) })
+                else { throw PREPasswordSession.Failure.invalidResponse }
+            }
             let data = try await session.identityMail(for: option, scope: page.scope, category: page.category,
-                                                      query: page.query, cursor: page.cursor)
+                                                      query: page.query, cursor: page.cursor,
+                                                      label: page.label, subset: page.subset)
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
             let directory = identityCounts
             try identityCounts.mail?.receive(data, option: option, directory: directory)
@@ -882,7 +931,8 @@ public final class SelfHostedInbox {
             guard !retired, identityCounts.mail?.stamp == page.stamp, !Task.isCancelled else { return }
             if page.requiresTypedPage {
                 // A failed recheck also invalidates results from preceding pages.
-                identityCounts.mail = IdentityMail(scope: page.scope, category: page.category, criteria: page.criteria)
+                identityCounts.mail = IdentityMail(scope: page.scope, category: page.category, criteria: page.criteria,
+                                                   label: page.label, subset: page.subset)
             }
             identityCounts.mail?.failed = true
         }

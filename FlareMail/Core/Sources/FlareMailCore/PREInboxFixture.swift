@@ -592,6 +592,50 @@ extension SelfHostedInbox {
         return .init(status: 200, body: Data(#"{"ok":true,"data":{"version":1,"id":"email:incoming-1","entityKind":"inbound","domainId":"zone","addressId":"addr","folder":"inbox","ownerUserId":"user-1","status":"active","revision":"hEH3cc9q1ApxgTi1XFOHhPToVe7PdMxaZFC1jXlsm20","expiresAt":1700000300,"body":"incoming body","bodyState":"text"}}"#.utf8))
     }
 
+    // Frozen cross-folder summaries from Web 758d8f8 with the fixture catalog ID and name.
+    nonisolated private static func identityLabelFixture(_ url: URL) -> PREPasswordSession.Reply? {
+        let base = "folder=label&identity=domain:zone&limit=20&label=label-1"
+        let filter: String
+        let query: String
+        let indices: [Int]
+        switch url.query {
+        case base:
+            filter = "all"
+            query = ""
+            indices = [0, 1, 2, 3, 4]
+        case base + "&q=subject:%22alert%22":
+            filter = "all"
+            query = #"subject:\"alert\""#
+            indices = [0, 3]
+        case base + "&filter=unread":
+            filter = "unread"
+            query = ""
+            indices = [0, 1]
+        case base + "&filter=starred":
+            filter = "starred"
+            query = ""
+            indices = [1, 3]
+        case base + "&filter=starred&q=subject:%22alert%22":
+            filter = "starred"
+            query = #"subject:\"alert\""#
+            indices = [3]
+        default: return nil
+        }
+        let rows = [
+            #"{"id":"email:incoming-1","folder":"inbox","source":"inbound","fromEmail":"carol@example.test","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","body":"","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":false,"archivedAt":null,"entityKind":"inbound","ownerUserId":"user-1","userLabels":[{"id":"label-1","name":"Travel"}]}"#,
+            #"{"id":"inbox-z","folder":"inbox","source":"workspace","fromEmail":"zed@example.test","senderAddressId":null,"recipientAddressId":"addr","toEmail":"ada@example.test","subject":"Alpha incident","body":"","sentAt":"2026-08-13T12:00:00.000Z","read":false,"starred":true,"deliveryStatus":null,"archivedAt":null,"entityKind":"message","ownerUserId":"user-1","userLabels":[{"id":"label-1","name":"Travel"}]}"#,
+            #"{"id":"inbox-a","folder":"inbox","source":"workspace","fromEmail":"amy@example.test","senderAddressId":null,"recipientAddressId":"addr","toEmail":"ada@example.test","subject":"Routine report","body":"","sentAt":"2026-08-13T11:00:00.000Z","read":true,"starred":false,"deliveryStatus":null,"archivedAt":"2026-08-15T00:00:00.000Z","entityKind":"message","ownerUserId":"user-1","userLabels":[{"id":"label-1","name":"Travel"}]}"#,
+            #"{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","toEmail":"d@example.test","subject":"Draft alert","body":"","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","entityKind":"draft","ownerUserId":"user-1","userLabels":[{"id":"label-1","name":"Travel"}]}"#,
+            #"{"id":"sent-1","folder":"sent","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","recipientAddressId":null,"toEmail":"bob@example.test","subject":"Delivery report","body":"","sentAt":"2026-08-13T09:00:00.000Z","read":true,"starred":false,"deliveryStatus":"delivered","archivedAt":null,"entityKind":"message","ownerUserId":"user-1","userLabels":[{"id":"label-1","name":"Travel"}]}"#
+        ]
+        return .init(status: 200, body: Data("""
+        {"ok":true,"data":{"page":{"folder":"label","section":"label","labelId":"label-1",
+        "filter":"\(filter)","category":"all","deliveryStatus":null,"identityFilter":{"kind":"domain","id":"zone"},
+        "limit":20,"hasMore":false,"nextCursor":null,"query":"\(query)",
+        "messages":[\(indices.map { rows[$0] }.joined(separator: ","))]}}}
+        """.utf8))
+    }
+
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         let versions = DraftVersionFixture()
         let issue = IssueUIFixture()
@@ -619,6 +663,7 @@ extension SelfHostedInbox {
                 }
                 if ProcessInfo.processInfo.arguments.contains("--fixture-identity-proof") {
                     let mailbox = "/api/workspace/mailbox"
+                    if url.path == mailbox, let page = identityLabelFixture(url) { return page }
                     if url.path == "/api/workspace/mail-identities", url.query == nil {
                         return .init(status: 200, body: Data(#"{"ok":true,"data":{"domains":[{"id":"zone","domain_name":"example.test","owner_user_id":"user-1","enabled":1}],"addresses":[{"id":"addr","domain_id":"zone","email":"ada@example.test","owner_user_id":"user-1","lifecycle_status":"active","deleted_at":null}]}}"#.utf8))
                     }

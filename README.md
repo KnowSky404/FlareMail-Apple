@@ -53,6 +53,8 @@ In Mail by identity, choose a saved domain or address and open a folder. When th
 
 When the server identifies the Owner, tap the Starred count in Mail by identity to browse and search summaries across Inbox, Archive, Sent and Drafts. Each row shows its original folder. Clearing search keeps the selected address or domain. An unverifiable address can make the page unavailable.
 
+In Mail by identity, choose Labels to browse the Owner’s label catalog. Selecting a label shows only matching summaries for that domain or address. Combine Unread or Starred with search. Clear search keeps the label and filter. If a label changes, return to Labels and refresh.
+
 For a supported unfiltered plain-text draft, choose Edit locally to try changes to the subject and body. Preview changes keeps the original headers and hides Bcc again. Close confirms discard when needed. Changes stay in memory unless you explicitly save. With session mailbox changes enabled, review a supported text update, then separately confirm it. A compatible server with schema 45 must verify the active version. Changed bodies must fit inline storage. If the result is uncertain, check the original receipt within 24 hours before signing out. Never resubmit to check. Saving does not send mail. Drafts with files, HTML, a Reply-To address or unsupported headers remain read-only.
 
 In Preview changes, choose Check for conflicts to compare the subject and body with the current server draft without losing your edits. If the draft matches, the app checks the selected sender against saved addresses. This check reads only and cannot guarantee a later save.
