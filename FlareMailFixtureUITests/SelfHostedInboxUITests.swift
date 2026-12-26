@@ -205,6 +205,39 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(issue.exists)
     }
 
+    @MainActor func testSentTimelineIsIndependentAndResetsOnDismissal() {
+        let app = launchReadOnlyFixture(typedSent: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+        drawer.tap()
+        app.buttons["Sent"].tap()
+        let row = app.buttons["Thanks for holding the book"]
+        let timeline = app.buttons["show-sent-timeline"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        XCTAssertTrue(app.buttons["Show Bcc"].waitForExistence(timeout: 8))
+        XCTAssertFalse(timeline.exists)
+        app.buttons["Done"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Submitted")
+        XCTAssertTrue(app.buttons["Delivery needs attention"].waitForNonExistence(timeout: 8))
+        let event = app.staticTexts["Submission recorded"]
+        for _ in 0..<2 {
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.tap()
+            XCTAssertTrue(timeline.waitForExistence(timeout: 8))
+            XCTAssertFalse(event.exists)
+            timeline.tap()
+            XCTAssertTrue(event.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Sent by provider"].exists)
+            XCTAssertTrue(app.buttons["sent-show-text"].exists)
+            XCTAssertFalse(app.staticTexts["sent-plain-text"].exists)
+            XCTAssertFalse(app.staticTexts["blind@example.invalid"].exists)
+            XCTAssertFalse(app.staticTexts["Hidden provider text"].exists)
+            app.buttons["Done"].tap()
+            XCTAssertTrue(event.waitForNonExistence(timeout: 5))
+        }
+    }
+
     @MainActor func testTypedSentTextRequiresExplicitReadOnEveryVisit() {
         let app = launchReadOnlyFixture(typedSent: true)
         let drawer = app.buttons["open-mailbox-drawer"]

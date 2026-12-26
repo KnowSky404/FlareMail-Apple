@@ -483,6 +483,16 @@ extension SelfHostedInbox {
                         "body":"","preview":"Only the preview","deliveryStatus":"submitted"}]}}}
                         """.utf8))
                     }
+                    if url.path == "/api/workspace/messages/demo-sent/delivery",
+                       url.query == "entityKind=message&folder=sent" {
+                        return .init(status: 200, body: Data("""
+                        {"ok":true,"data":{"detail":{"messageId":"demo-sent","ownerUserId":"fixture",
+                        "entityKind":"message","folder":"sent","status":"submitted","resultKind":"accepted",
+                        "lastEvent":"submission","lastEventAt":"2026-01-01T10:00:00.000Z","events":[
+                        {"type":"email.sent","createdAt":"2026-01-01T10:00:01.000Z"},
+                        {"type":"submission","createdAt":"2026-01-01T10:00:00.000Z"}]}}}
+                        """.utf8))
+                    }
                     if url.path == "/api/workspace/messages/demo-sent/body",
                        url.query == "entityKind=message&folder=sent" {
                         return .init(status: 200, body: Data("""

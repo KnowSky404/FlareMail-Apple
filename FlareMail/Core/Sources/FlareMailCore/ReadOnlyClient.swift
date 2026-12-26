@@ -100,7 +100,7 @@ public actor ReadOnlyClient {
         fileprivate(set) var filteredStatus: SentMetadata.Status?
         fileprivate var inboxCategory: IdentityMail.Category?
         fileprivate(set) var conversation: ConversationHint?
-        fileprivate(set) var sentTextTarget: SentTextTarget?
+        fileprivate(set) var sentDetailTarget: SentDetailTarget?
 
         public var canShowSentMetadata: Bool {
             pageFolder == .sent && SentMetadata.eligible(self)
@@ -423,7 +423,7 @@ public actor ReadOnlyClient {
             }
             if let proof = page.typedSent, let owner = proof.owner, proof.query.isEmpty,
                SentMetadata.eligible(page.messages[index]) {
-                page.messages[index].sentTextTarget = SentTextTarget(owner: owner, id: page.messages[index].id)
+                page.messages[index].sentDetailTarget = SentDetailTarget(owner: owner, id: page.messages[index].id)
             }
             page.messages[index].filteredStatus = filter.sentStatus
             page.messages[index].inboxCategory = filter.category == .all ? nil : filter.category

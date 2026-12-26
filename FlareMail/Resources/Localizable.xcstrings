@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Click reported" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "报告了点击事件" } } } },
+    "Open reported" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "报告了打开事件" } } } },
+    "Sent by provider" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "服务商已发出" } } } },
+    "Submission recorded" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已记录提交" } } } },
+    "Timeline unavailable. Refresh Sent and try again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂时无法查看投递时间线，请刷新已发送列表后重试。" } } } },
+    "Reported events do not confirm that a person read the message." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这些事件不能证明收件人已阅读邮件。" } } } },
+    "A single event may come from a receipt. Its time is hidden." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "单条事件可能由回执生成，已隐藏时间。" } } } },
+    "No delivery events reported." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无投递事件。" } } } },
+    "Hide delivery timeline" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收起投递时间线" } } } },
+    "Show delivery timeline" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查看投递时间线" } } } },
     "Plain text is available in eligible Sent details." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "符合条件的已发邮件可在详情中查看纯文本正文。" } } } },
     "Could not verify this message. Refresh Sent and try again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法核实这封邮件，请刷新已发送列表后重试。" } } } },
     "This message has no plain text." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这封邮件没有纯文本正文。" } } } },

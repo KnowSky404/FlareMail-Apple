@@ -32,6 +32,12 @@ private actor SentHeaderFixture {
             return .init(status: response.status, body: response.data)
         }
         paths.append(url.absoluteString)
+        if url.path.hasSuffix("/delivery") {
+            #expect(url.absoluteString == "https://headers.synthetic.example/api/workspace/messages/demo-sent/delivery?entityKind=message&folder=sent")
+            if mode == "typed-late" || mode == "typed-401" { await withCheckedContinuation { release = $0 } }
+            if let code = Int(mode.dropFirst(6)) { return .init(status: code, body: Data()) }
+            return .init(status: 200, body: try timelineFixture(mode))
+        }
         if url.path.hasSuffix("/body") {
             #expect(url.absoluteString == "https://headers.synthetic.example/api/workspace/messages/demo-sent/body?entityKind=message&folder=sent")
             if mode == "typed-late" || mode == "typed-401" { await withCheckedContinuation { release = $0 } }
@@ -261,12 +267,121 @@ private func typedPage(query: String = "", owner: String = "owner-1", id: String
         let reader = OfflineReadPresentation(client: client)
         await reader.load(.sent, query: query, filter: .submitted)
         #expect(reader.page?.messages.count == 1 && reader.canLoadMore)
-        #expect(reader.page?.messages.first?.sentTextTarget == nil)
+        #expect(reader.page?.messages.first?.sentDetailTarget == nil)
         await reader.loadMore()
         #expect(reader.page?.messages.count == (fault.isEmpty ? 2 : 1))
         if !fault.isEmpty {
             guard case .failed(.invalidResponse) = reader.state else { Issue.record("Accepted \(fault)"); continue }
         }
+    }
+}
+
+private func timelineFixture(_ mode: String) throws -> Data {
+    let time = "2026-04-02T01:02:03.000Z"
+    let event = ["type": "submission", "createdAt": time]
+    var fields: [String: Any] = [
+        "messageId": "demo-sent", "ownerUserId": "owner-1", "folder": "sent", "entityKind": "message",
+        "status": "submitted", "resultKind": "accepted", "lastEvent": "submission", "lastEventAt": time,
+        "events": [event, ["type": "email.sent", "createdAt": "2026-04-03T00:00:00.001Z"]]
+    ]
+    switch mode {
+    case "typed-empty":
+        fields["events"] = [[String: String]]()
+        for key in ["lastEvent", "lastEventAt", "resultKind"] { fields[key] = NSNull() }
+    case "typed-single": fields["events"] = [event]
+    case "typed-limit": fields["events"] = Array(repeating: event, count: 100)
+    case "typed-overflow": fields["events"] = Array(repeating: event, count: 101)
+    case "typed-large": fields["status"] = String(repeating: "X", count: 65536)
+    case "typed-provider": fields["provider"] = "private"
+    case "typed-diagnostic": fields["events"] = [["type": "submission", "createdAt": time, "summary": "private"]]
+    case "typed-event": fields["events"] = [["type": "other", "createdAt": time]]
+    case "typed-time": fields["events"] = [["type": "submission", "createdAt": "2026-02-29T00:00:00.000Z"]]
+    case "typed-offset": fields["events"] = [["type": "submission", "createdAt": "2026-04-02T01:02:03.000+00:00"]]
+    case "typed-owner": fields["ownerUserId"] = "owner-2"
+    case "typed-legacy": fields["ownerUserId"] = nil
+    case "typed-id": fields["messageId"] = "another"
+    case "typed-folder": fields["folder"] = "inbox"
+    case "typed-kind": fields["entityKind"] = "draft"
+    case "typed-status": fields["status"] = "delivered"
+    case "typed-invalid": fields["status"] = "unknown"
+    case "typed-result": fields["resultKind"] = "other"
+    case "typed-last": fields["lastEvent"] = "private"
+    case "typed-clock": fields["lastEventAt"] = "now"
+    case "typed-missing": fields["lastEventAt"] = nil
+    default: break
+    }
+    return try JSONSerialization.data(withJSONObject: ["ok": true, "requestId": "test", "data": ["detail": fields]])
+}
+
+@Test @MainActor func sentTimelineRequiresExactReviewedRowAndExplicitRequest() async throws {
+    for mode in ["ok", "typed-ok", "typed-empty", "typed-limit", "typed-single"] {
+        let fixture = SentHeaderFixture(mode)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.changeFilter(.submitted, in: .sent)
+        let token = try #require(model.reader?.fixtureTriagePageToken)
+        let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        #expect(details.canReadTimeline == (mode != "ok"))
+        #expect(await model.sentTimeline(details, pageToken: UUID()) == nil)
+        #expect(await fixture.paths.count == 1)
+        let result = await model.sentTimeline(details, pageToken: token)
+        if mode == "ok" {
+            #expect(result == nil)
+            #expect(await fixture.paths.count == 1)
+            continue
+        }
+        let entries = try #require(result?.events)
+        switch mode {
+        case "typed-empty": #expect(entries.isEmpty)
+        case "typed-limit": #expect(entries.count == 100)
+        case "typed-single": #expect(entries.count == 1 && entries.first?.date == nil)
+        default:
+            #expect(entries.map(\.kind) == [.sent, .submission])
+            #expect(entries.first?.date == MailSummaryTimestamp.parse("2026-04-03T00:00:00.001Z"))
+        }
+        await model.changeFilter(.all, in: .sent)
+        await model.changeFilter(.submitted, in: .sent)
+        let fresh = try #require(model.reader?.fixtureTriagePageToken)
+        #expect(await model.sentTimeline(details, pageToken: fresh) == nil)
+        #expect(await fixture.paths.count == 2)
+    }
+}
+
+@Test @MainActor func sentTimelineRejectsMalformedOrOutOfScopeEvidenceWithoutFallback() async throws {
+    for fault in ["overflow", "large", "provider", "diagnostic", "event", "time", "offset", "owner",
+                  "legacy", "id", "folder", "kind", "status", "invalid", "result", "last", "clock",
+                  "missing", "400", "404", "503"] {
+        let fixture = SentHeaderFixture("typed-" + fault)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.changeFilter(.submitted, in: .sent)
+        let token = try #require(model.reader?.fixtureTriagePageToken)
+        let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        #expect(await model.sentTimeline(details, pageToken: token) == nil, "Accepted \(fault)")
+        #expect(await fixture.paths.count == 2)
+    }
+}
+
+@Test @MainActor func sentTimelineDropsLateResultsAndRetiresCancelledUnauthorized() async throws {
+    for mode in ["typed-late", "typed-401"] {
+        let fixture = SentHeaderFixture(mode)
+        let model = try await sentHeaderSession(fixture)
+        await model.show(.sent)
+        await model.changeFilter(.submitted, in: .sent)
+        let token = try #require(model.reader?.fixtureTriagePageToken)
+        let details = try #require(await model.sentHeaders(rowID: "demo-sent", pageToken: token))
+        let task = Task { await model.sentTimeline(details, pageToken: token) }
+        for _ in 0..<2000 {
+            if await fixture.waiting { break }
+            await Task.yield()
+        }
+        try #require(await fixture.waiting)
+        await model.show(.inbox)
+        if mode == "typed-401" { task.cancel() }
+        await fixture.resume()
+        #expect(await task.value == nil)
+        #expect((model.reader == nil) == (mode == "typed-401"))
+        #expect(await fixture.paths.count == 2)
     }
 }
 #endif

@@ -55,7 +55,7 @@ struct TypedSentPage: Sendable {
     }
 }
 
-struct SentTextTarget: Sendable, Equatable {
+struct SentDetailTarget: Sendable, Equatable {
     let nonce = UUID()
     let owner, id: String
 
