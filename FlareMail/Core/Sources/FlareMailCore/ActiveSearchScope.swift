@@ -58,6 +58,27 @@ struct ActiveSearchScope: Sendable {
         status = nil
     }
 
+    init?(draft row: ActiveDraft, owner: String?, search: ActiveDraft.Search) {
+        guard let marker = row.searchRow, let owner, marker.owner == owner, Self.identifier(owner),
+              let sender = marker.sender, Self.identifier(sender), let star = marker.starred,
+              !search.starredOnly || star, TypedSentPage.supportsSearch(search.query),
+              !search.query.contains("\u{fffd}") else { return nil }
+        self.owner = owner
+        id = row.id
+        folder = "drafts"
+        kind = "draft"
+        category = "all"
+        address = sender
+        read = true
+        starred = star
+        subject = row.subject
+        sentAt = row.sentAt
+        query = search.query
+        filter = search.filter
+        status = nil
+        delivery = nil
+    }
+
     private static func identifier(_ value: String) -> Bool {
         value.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil
     }
@@ -99,7 +120,21 @@ struct ActiveSearchScope: Sendable {
         let subject, sentAt, revision, proof: String
         let expiresAt: Int
         let read, starred: Bool
-        let deliveryStatus: SentMetadata.Status?
+        let deliveryStatus: String?
+    }
+
+    private func validKindAndStatus(_ hit: Hit) -> Bool {
+        switch folder {
+        case "inbox":
+            return hit.deliveryStatus == nil && (hit.entityKind == "message" ||
+                (hit.entityKind == "inbound" && hit.id.hasPrefix("email:")))
+        case "sent":
+            return hit.entityKind == "message" &&
+                (hit.deliveryStatus.map { SentMetadata.Status(rawValue: $0) != nil } ?? true)
+        case "drafts":
+            return hit.entityKind == "draft" && hit.deliveryStatus == "draft" && hit.read
+        default: return false
+        }
     }
 
     private struct TextResult: Decodable {
@@ -203,8 +238,7 @@ struct ActiveSearchScope: Sendable {
         for (rawRow, row) in zip(rows, page.messages) {
             guard rawRow.count == 15, rawRow["deliveryStatus"] != nil,
                   row.folder == folder, row.status == "active",
-                  row.entityKind == "message" || (folder == "inbox" && row.entityKind == "inbound" && row.id.hasPrefix("email:")),
-                  folder != "inbox" || row.deliveryStatus == nil,
+                  validKindAndStatus(row),
                   row.ownerUserId == owner, row.id.wholeMatch(of: #/[A-Za-z0-9:._-]{1,256}/#) != nil,
                   Self.identifier(row.domainId), Self.identifier(row.addressId),
                   walk.seen.insert(row.id).inserted, proofs.insert(row.proof).inserted,
@@ -212,7 +246,7 @@ struct ActiveSearchScope: Sendable {
                   walk.precedes(row.sentAt, row.id),
                   filter != "starred" || row.starred, filter != "unread" || !row.read,
                   row.subject.utf8.count <= 4096, MailSummaryTimestamp.parse(row.sentAt) != nil,
-                  status == nil || row.deliveryStatus == status,
+                  status == nil || row.deliveryStatus == status?.rawValue,
                   row.expiresAt == page.messages.first?.expiresAt, row.expiresAt > now, row.expiresAt <= now + 300,
                   row.proof.wholeMatch(of: #/sp1\.[1-9][0-9]{9}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}/#) != nil,
                   row.revision.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#) != nil,
@@ -227,7 +261,8 @@ struct ActiveSearchScope: Sendable {
         }
         guard row.entityKind == kind, row.addressId == address,
               row.sentAt == sentAt, row.subject.utf8.elementsEqual(subject.utf8),
-              row.read == read, row.starred == starred, row.deliveryStatus == delivery else { throw Self.invalid }
+              row.read == read, row.starred == starred,
+              row.deliveryStatus == (kind == "draft" ? "draft" : delivery?.rawValue) else { throw Self.invalid }
         return Selection(scope: self, proof: row.proof, session: walk.session, domain: row.domainId, revision: row.revision,
                          expires: row.expiresAt, deadline: walk.deadline ?? deadline, validUntil: walk.expires ?? expiry)
     }

@@ -45,7 +45,9 @@ In the internal feature profile, enable mailbox changes for this session and ope
 
 In the internal self-hosted Inbox and Archive, group loaded conversations when linked messages are available. Counts include only visible loaded mail. Expand a group to open individual messages. Searches stay ungrouped.
 
-In View server drafts, opening an active draft shows its saved To and Cc addresses when the structured groups agree. Show Bcc reveals blind copies for this opening only. Missing or conflicting recipient data leaves the plain text readable. This view cannot save or send the draft. On compatible servers, open an unfiltered draft and choose Check for draft updates. If a newer version is available, switch between the two readings without saving. Closing the reader clears both.
+In View server drafts, selecting a search result shows a summary. Choose Verify and read text to check up to 120 active matches on a compatible service. Search results never open the editor, recipients or attachments. If the check fails, refresh or refine the search. Clear the search to open a full draft.
+
+With no search terms, opening an active draft shows its saved To and Cc addresses when the structured groups agree. Show Bcc reveals blind copies for this opening only. Missing or conflicting recipient data leaves the plain text readable. This view cannot save or send the draft. On compatible servers, open an unfiltered draft and choose Check for draft updates. If a newer version is available, switch between the two readings without saving. Closing the reader clears both.
 
 In Mail by identity, choose a saved domain or address and open a folder. When the server identifies the Owner, Search and filter combines sender, recipient, Cc, subject, label, attachment and UTC date criteria. Search results show summaries and user labels. Refresh keeps the search. Clear search keeps the identity, folder, unread selection and category.
 

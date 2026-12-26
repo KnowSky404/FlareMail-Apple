@@ -3057,6 +3057,45 @@ private struct ServerDraftBrowser: View {
         }
     }
 
+    private func searchHit(_ hit: SelfHostedInbox.DraftSearchHit) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.md) {
+                Text(verbatim: hit.row.subject).font(.title2.bold())
+                if let date = MailSummaryTimestamp.parse(hit.row.sentAt) {
+                    Text(date, format: .dateTime.year().month().day().hour().minute())
+                        .font(.subheadline).foregroundStyle(FlareMailDesign.secondaryText)
+                }
+                Divider()
+                if let text = model.draftHitText {
+                    if text.isEmpty {
+                        Text("No plain text available.")
+                    } else {
+                        Text(verbatim: text)
+                            .privacySensitive()
+                            .accessibilityIdentifier("draft-search-text")
+                    }
+                } else if model.serverDraftLoading {
+                    ProgressView()
+                } else if model.canVerifyDraftHit(hit) {
+                    Text("Check up to 120 active matches before reading. Requires server support.")
+                        .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                    Button("Verify and read text") {
+                        guard draftPhase == .active else { return }
+                        request = Task { await model.verifyDraftHit(hit) }
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("draft-search-verify")
+                } else {
+                    Text("Read-only summary. Active result unavailable. Refine your search or search again.")
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .accessibilityIdentifier("draft-search-summary-only")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+    }
+
     @ViewBuilder private func versionReview(_ row: ActiveDraft, token: UUID) -> some View {
         VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
             if let date = MailSummaryTimestamp.parse(row.sentAt) {
@@ -3089,6 +3128,8 @@ private struct ServerDraftBrowser: View {
                     LocalDraftStageView(model: model, draft: stage) { self.localID = nil }.id(localID)
                 } else if editingSearch {
                     searchForm
+                } else if let hit = model.draftHit {
+                    if draftPhase == .active { searchHit(hit).id(hit.id) }
                 } else if let row = model.selectedServerDraft, let text = model.serverDraftText {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
@@ -3127,7 +3168,12 @@ private struct ServerDraftBrowser: View {
                         }
                         ForEach(model.serverDrafts) { row in
                             Button {
-                                request = Task { await model.openServerDraft(id: row.id) }
+                                guard draftPhase == .active else { return }
+                                if model.draftSearch.query.isEmpty {
+                                    request = Task { await model.openServerDraft(id: row.id) }
+                                } else {
+                                    model.selectDraftHit(row)
+                                }
                             } label: {
                                 VStack(alignment: .leading) {
                                     Text(verbatim: row.subject).font(.headline)
@@ -3158,8 +3204,11 @@ private struct ServerDraftBrowser: View {
                         EmptyView()
                     } else if editingSearch {
                         Button("Cancel") { editingSearch = false }
-                    } else if model.selectedServerDraft != nil {
-                        Button("Back to drafts") { model.closeServerDraft() }
+                    } else if model.selectedServerDraft != nil || model.draftHit != nil {
+                        Button("Back to drafts") {
+                            request?.cancel()
+                            model.closeServerDraft()
+                        }
                     } else {
                         Button("Done") { dismiss() }
                     }
@@ -3175,7 +3224,7 @@ private struct ServerDraftBrowser: View {
                         .disabled(ActiveDraft.Search(criteria, starredOnly: starredOnly) == nil)
                         .accessibilityIdentifier("draft-search-apply")
                     }
-                } else if model.selectedServerDraft == nil {
+                } else if model.selectedServerDraft == nil && model.draftHit == nil {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Refresh drafts") {
                             request = Task { await model.loadServerDrafts() }

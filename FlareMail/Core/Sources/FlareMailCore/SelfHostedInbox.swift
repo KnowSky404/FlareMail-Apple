@@ -1292,6 +1292,55 @@ public final class SelfHostedInbox {
         }
     }
 
+    /// A search opening has no full snapshot, recipients, editable stage or write receipt.
+    public struct DraftSearchHit: Identifiable, Sendable {
+        public let id = UUID()
+        public let row: ActiveDraft
+    }
+
+    public private(set) var draftHit: DraftSearchHit?
+    public private(set) var draftHitText: String?
+    private var failedDraftHits = Set<UUID>()
+
+    public func selectDraftHit(_ row: ActiveDraft) {
+        guard !retired, status == .ready, !serverDraftLoading, !draftSearch.query.isEmpty,
+              selectedServerDraft == nil, draftHit == nil, row.searchRow != nil, serverDrafts.contains(row)
+        else { return }
+        draftHit = DraftSearchHit(row: row)
+    }
+
+    private func draftHitScope(_ hit: DraftSearchHit) -> ActiveSearchScope? {
+        guard !retired, status == .ready, !Task.isCancelled, draftHit?.id == hit.id,
+              selectedServerDraft == nil, !serverDraftFailure, serverDrafts.contains(hit.row)
+        else { return nil }
+        return ActiveSearchScope(draft: hit.row, owner: draftOwner, search: draftSearch)
+    }
+
+    public func canVerifyDraftHit(_ hit: DraftSearchHit) -> Bool {
+        guard let nonce = hit.row.searchRow?.nonce, !failedDraftHits.contains(nonce),
+              !serverDraftLoading, draftHitText == nil else { return false }
+        return draftHitScope(hit) != nil
+    }
+
+    public func verifyDraftHit(_ hit: DraftSearchHit) async {
+        guard canVerifyDraftHit(hit), let scope = draftHitScope(hit), let nonce = hit.row.searchRow?.nonce,
+              failedDraftHits.insert(nonce).inserted else { return }
+        let stamp = UUID()
+        draftReadStamp = stamp
+        serverDraftLoading = true
+        defer { if stamp == draftReadStamp { serverDraftLoading = false } }
+        let selection = try? await session.selectActiveSearch(scope) {
+            self.draftReadStamp == stamp && self.draftHitScope(hit) != nil
+        }
+        guard await session.authenticated else { await signOut(); return }
+        guard stamp == draftReadStamp, draftHitScope(hit) != nil, let selection else { return }
+        let text = try? await session.readActiveSearch(selection)
+        guard await session.authenticated else { await signOut(); return }
+        guard stamp == draftReadStamp, draftHitScope(hit) != nil, let text else { return }
+        draftHitText = text
+        failedDraftHits.remove(nonce)
+    }
+
     public private(set) var draftSearch = ActiveDraft.Search()
     public private(set) var serverDrafts: [ActiveDraft] = []
     public enum DraftComparison: Sendable { case opened, unchanged, available, newer }
@@ -1431,6 +1480,7 @@ public final class SelfHostedInbox {
         serverDraftLoading = false
         serverDraftFailure = false
         serverDrafts = []
+        failedDraftHits.removeAll()
         draftCursors = []
         draftCursor = nil
         closeServerDraft()
@@ -1441,6 +1491,8 @@ public final class SelfHostedInbox {
         draftReadStamp = UUID()
         serverDraftLoading = false
         openedDraft = nil
+        draftHit = nil
+        draftHitText = nil
         newerDraft = nil
         draftComparison = .opened
     }
@@ -1469,25 +1521,27 @@ public final class SelfHostedInbox {
 
     private func applyDraftSearch(_ search: ActiveDraft.Search) async {
         guard !Task.isCancelled, status == .ready, !retired, !serverDraftLoading,
-              selectedServerDraft == nil else { return }
+              selectedServerDraft == nil, draftHit == nil else { return }
         draftSearch = search
         await loadServerDrafts()
     }
 
     public func loadServerDrafts(more: Bool = false) async {
         guard !Task.isCancelled, status == .ready, !retired, !serverDraftLoading,
-              selectedServerDraft == nil, !more || hasMoreDrafts else { return }
+              selectedServerDraft == nil, draftHit == nil, !more || hasMoreDrafts else { return }
         if !more { resetDraftPage() }
         await readDraftSnapshot(nil)
     }
 
     public func openServerDraft(id: String) async {
         guard status == .ready, !retired, !Task.isCancelled, !serverDraftLoading, selectedServerDraft == nil,
-              let row = serverDrafts.first(where: { $0.id == id }) else { return }
+              draftHit == nil, draftSearch.query.isEmpty,
+              let row = serverDrafts.first(where: { $0.id == id }), row.searchRow == nil else { return }
         await readDraftSnapshot(row)
     }
 
     private func readDraftSnapshot(_ row: ActiveDraft?, comparing: ActiveDraft.Snapshot? = nil) async {
+        guard draftHit == nil, row == nil || (draftSearch.query.isEmpty && row?.searchRow == nil) else { return }
         cancelTextReview()
         serverDraftLoading = true
         serverDraftFailure = false

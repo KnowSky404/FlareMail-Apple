@@ -1214,3 +1214,27 @@ workspace/mailbox-query. Source-only synthetic verification.
   Require a fresh search after failure. Never persist or log active cursors
   or proofs. Active membership is verified at read time. Page positions are
   observations across requests and can shift during concurrent changes.
+
+### P1-DSR v1 · Verified draft search text · C3 / R3
+
+One Apple writer and independent exact review. Web source
+758d8f820f59c90417e6c452a302727c07bd36f6, API.md 1006–1070,
+db/mailbox.listDraftPage, shared.mapDraftRow, workspace/active-search
+and db/active-search. Synthetic validation only. Supersedes generic
+draft detail reads for nonempty server-draft queries.
+
+- DSR1. A selected search row shows a local summary. Require the exact
+  typed Owner, draft ID, managed sender ID, subject, update time, read and
+  star flags and submitted query/filter. Unprovable hits stay summary-only.
+  The original list can contain recipients. Discard them at decode time.
+- DSR2. Verify and read text explicitly checks up to 120 active matches
+  under AP1–3. Require draft kind, draft status and an active identity.
+  The list supplies senderAddressId. Web checks the stored sender mailbox,
+  search index, address and enabled domain. Bind the resulting domain ID,
+  revision, session and expiry to search/body. Require literal UTF-8 text.
+  Never reconstruct hidden fields or open the editable snapshot or editor.
+- DSR3. Late, changed, expired, unknown or unsupported responses leave
+  summaries only. Require a fresh search after failure. Clear on Back,
+  scene exit, dismissal or session retirement. No fallback, retry, mutation,
+  send or attachment. Unsearched drafts and the Starred-only filter have
+  no query and retain their existing active-only detail behavior.

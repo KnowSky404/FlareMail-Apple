@@ -585,18 +585,27 @@ private func draftCriteria() -> MailboxSearchForm {
     await model.loadServerDrafts(more: true)
     #expect(model.serverDrafts.map(\.id) == ["draft-a", "draft-b"])
     await model.openServerDraft(id: "draft-a")
-    #expect(model.serverDraftText == "<b>literal</b>")
+    #expect(model.serverDraftText == nil)
+    model.selectDraftHit(try #require(model.serverDrafts.first))
+    let hit = try #require(model.draftHit)
+    #expect(!model.canVerifyDraftHit(hit))
+    await model.verifyDraftHit(hit)
+    #expect(model.draftHitText == nil && model.serverDraftRecipients == nil)
+    #expect(await server.requests.count == 2)
     model.closeServerDraft()
     #expect(model.serverDrafts.count == 2 && !model.hasMoreDrafts)
     await model.loadServerDrafts()
     #expect(model.hasMoreDrafts && model.serverDrafts.count == 1)
     await model.searchServerDrafts(MailboxSearchForm(), starredOnly: true)
     #expect(model.draftSearch.starredOnly && model.draftSearch.query.isEmpty)
+    await model.openServerDraft(id: "draft-a")
+    #expect(model.serverDraftText == "<b>literal</b>")
+    model.closeServerDraft()
     await model.resetServerDraftSearch()
     #expect(!model.draftSearch.applied && !model.serverDraftFailure)
     let requests = await server.requests
     #expect(requests.count == 6)
-    #expect(requests.first == requests.dropFirst(3).first)
+    #expect(requests.first == requests.dropFirst(2).first)
     #expect(requests.last == "/api/workspace/mailbox?folder=drafts&limit=20")
     #expect(model.folder == .inbox && !model.mailboxEditsEnabled && model.activeSearch.isEmpty)
 }
@@ -604,7 +613,7 @@ private func draftCriteria() -> MailboxSearchForm {
 @Test @MainActor func draftSearchRejectsUnprovenScopesAndInvalidInput() async throws {
     for mode in ["changedQuery", "widerFilter", "wrongStar", "label", "rejectedSearch", "missingDetailStar"] {
         let (model, server) = try await draftBrowser(mode)
-        await model.searchServerDrafts(draftCriteria(), starredOnly: true)
+        await model.searchServerDrafts(mode == "missingDetailStar" ? MailboxSearchForm() : draftCriteria(), starredOnly: true)
         if mode == "missingDetailStar" { await model.openServerDraft(id: "draft-a") }
         else { #expect(model.serverDrafts.isEmpty) }
         #expect(model.serverDraftFailure && model.draftSearch.applied && model.serverDraftText == nil)
@@ -658,11 +667,11 @@ private func draftCriteria() -> MailboxSearchForm {
     #expect(model.serverDraftRecipients == nil && model.selectedServerDraft == nil)
 }
 
-@Test @MainActor func draftRecipientsRespectSearchAndLegacyText() async throws {
+@Test @MainActor func draftRecipientsRespectStarOnlyAndLegacyText() async throws {
     for mode in ["", "conflict", "staleRecipients", "lostStar", "searchRecipients"] {
         let (model, _) = try await draftBrowser(mode)
         if mode == "lostStar" || mode == "searchRecipients" {
-            await model.searchServerDrafts(draftCriteria(), starredOnly: true)
+            await model.searchServerDrafts(MailboxSearchForm(), starredOnly: true)
         } else {
             await model.loadServerDrafts()
         }
