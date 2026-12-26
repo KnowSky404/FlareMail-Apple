@@ -190,3 +190,11 @@ dismissal. Leave unverified rows at their summaries.
 Show the sender and unread state for Inbox rows from either storage
 source, including archived Inbox rows. Sent rows show the recipient.
 Use the same direction for the accessibility value.
+
+### Starred by identity
+
+Link the Starred count for a saved identity with a verified Owner. Keep
+the selected name and Starred title visible. Show the original folder on
+each row with the subject, time, unread state and label names. Explain
+that this list contains summaries. Keep search and clear inside the same
+identity. Leave the Owner-wide All starred destination separate.

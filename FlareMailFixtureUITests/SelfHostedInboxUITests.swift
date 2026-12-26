@@ -631,6 +631,52 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(inbox.value as? String, "1 unread")
     }
 
+    @MainActor func testIdentityStarredPreservesScopeAcrossSearchAndClear() throws {
+        let app = launchReadOnlyFixture(identityProof: true)
+        let drawer = app.buttons["open-mailbox-drawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let counts = app.buttons["drawer-counts"]
+        XCTAssertTrue(counts.waitForExistence(timeout: 8))
+        if !counts.isHittable { app.swipeUp() }
+        counts.tap()
+        let domain = app.buttons["example.test"]
+        XCTAssertTrue(domain.waitForExistence(timeout: 8))
+        domain.tap()
+        let star = app.buttons["identity-starred"]
+        XCTAssertTrue(star.waitForExistence(timeout: 8))
+        XCTAssertEqual(star.value as? String, "5")
+        if !star.isHittable { app.swipeUp() }
+        star.tap()
+        let original = app.staticTexts["Alpha incident"]
+        XCTAssertTrue(original.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Starred messages across folders. Summaries only."].exists)
+        XCTAssertTrue(app.navigationBars["Starred"].exists)
+        XCTAssertTrue(app.staticTexts["example.test"].exists)
+        XCTAssertFalse(app.buttons["identity-read-text"].exists || app.buttons["identity-search-verify"].exists)
+        app.buttons["identity-search"].tap()
+        let field = app.textFields["search-criterion-subject"]
+        _ = try XCTUnwrap(revealFormElement(app, field) ? field : nil)
+        field.tap()
+        field.typeText("alert")
+        app.buttons["identity-search-apply"].tap()
+        let applied = app.staticTexts["identity-applied-query"]
+        XCTAssertTrue(applied.waitForExistence(timeout: 8))
+        XCTAssertEqual(applied.label, #"subject:"alert""#)
+        XCTAssertTrue(app.staticTexts["Draft alert"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Inbound alert"].exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "starred-origin").allElementsBoundByIndex.map(\.label),
+                       ["Inbox", "Drafts"])
+        XCTAssertFalse(original.exists || app.buttons["identity-read-text"].exists || app.buttons["identity-search-verify"].exists)
+        app.buttons["identity-search-clear"].tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 8))
+        XCTAssertFalse(applied.exists)
+        XCTAssertTrue(app.staticTexts["example.test"].exists)
+        app.buttons["Back to counts"].tap()
+        XCTAssertTrue(star.waitForExistence(timeout: 8))
+        XCTAssertEqual(star.value as? String, "5")
+    }
+
     @MainActor func testIdentitySearchVerifiesTextInSavedDomain() throws {
         try checkIdentitySearch(missing: false)
     }

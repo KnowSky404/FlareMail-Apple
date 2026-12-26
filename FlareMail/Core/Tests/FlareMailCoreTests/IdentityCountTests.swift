@@ -103,6 +103,26 @@ private actor IdentityCountFixture {
             #expect(route == expected)
             if mode == "expiredPage" { return .init(status: 401, body: Data()) }
             if mode == "latePage" && next { await withCheckedContinuation { release = $0 } }
+            if folder == "starred" {
+                #expect(mode.hasPrefix("find"))
+                if mode == "findStarLate" { await withCheckedContinuation { release = $0 } }
+                if mode == "findStarExpired" && next { return .init(status: 401, body: Data()) }
+                let more = mode != "find" && !next
+                let row: [String: Any] = [
+                    "id": next ? "b" : "a", "source":"workspace", "folder":"sent", "deliveryStatus":"delivered",
+                    "ownerUserId":"owner", "entityKind":"message", "senderAddressId":"same", "fromEmail":"team@example.invalid",
+                    "body":"", "read":true, "starred":true, "sentAt":"2026-01-03T00:00:00Z",
+                    "subject":"Found", "userLabels":[["id":"label-1","name":"Work"]]
+                ]
+                var page: [String: Any] = [
+                    "folder":folder, "section":folder, "category":"all", "filter":"all", "query":query ?? "",
+                    "limit":20, "hasMore":more, "identityFilter":["kind":kind,"id":"same"], "deliveryStatus":NSNull(),
+                    "messages":[row], "labelId":NSNull(), "nextCursor":NSNull()
+                ]
+                if more { page["nextCursor"] = "next_2" }
+                requests.append(route)
+                return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": page]]))
+            }
             let received = folder == "archive" || folder == "inbox"
             let more = folder == "inbox" && (!next || mode == "cycle")
             let source = received && !next ? "inbound" : "workspace"
@@ -354,6 +374,13 @@ private func fieldsForIdentity() -> MailboxSearchForm {
         await model.showCounts(for: option)
         #expect(model.identityCounts.mail == nil)
         for scope in IdentityMail.Scope.allCases {
+            if scope == .starred {
+                let before = await service.requests
+                await model.showIdentityMail(scope)
+                #expect(model.identityCounts.mail == nil)
+                #expect(await service.requests == before)
+                continue
+            }
             await model.showIdentityMail(scope)
             #expect(model.identityCounts.mail?.rows.map(\.subject) == ["Scoped " + scope.folder])
             if scope == .inbox {
@@ -453,7 +480,7 @@ private func fieldsForIdentity() -> MailboxSearchForm {
     await model.showCountIdentities()
     for option in model.identityCounts.options {
         await model.showCounts(for: option)
-        for scope in IdentityMail.Scope.allCases {
+        for scope in IdentityMail.Scope.allCases where scope != .starred { // Untyped directory has no Starred action.
             let category: IdentityMail.Category = scope == .unread ? .updates : .all
             await model.showIdentityMail(scope, category: category)
             let row = try #require(model.identityCounts.mail?.rows.first)
@@ -540,5 +567,96 @@ private func fieldsForIdentity() -> MailboxSearchForm {
     #expect(model.identityCounts.mail?.reading?.text == "Draft text")
     model.clearIdentityCounts()
     #expect(model.identityCounts.mail == nil)
+}
+
+@Test @MainActor func starredIdentityRechecksDirectoryAndDropsFailedPages() async throws {
+    for mode in ["findStar", "findStarExpired", "findAddress", "findOwner", "findStarLate"] {
+        let (model, service) = try await countSession(mode)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.last)
+        await model.showCounts(for: option)
+        let fetch = Task { await model.showIdentityMail(.starred) }
+        if mode == "findStarLate" {
+            for _ in 0..<4000 {
+                if await service.waiting { break }
+                await Task.yield()
+            }
+            try #require(await service.waiting)
+            model.backToCounts()
+            await service.resume()
+            await fetch.value
+            #expect(model.identityCounts.mail == nil)
+            continue
+        }
+        await fetch.value
+        let first = try #require(model.identityCounts.mail)
+        if mode == "findOwner" {
+            #expect(first.failed && first.rows.isEmpty)
+            #expect(await service.requests.last == "/api/workspace/mail-identities")
+            continue
+        }
+        let row = try #require(first.rows.first)
+        let requests = await service.requests
+        await model.openIdentityText(row)
+        await model.verifyIdentityText(row)
+        #expect(await service.requests == requests)
+        #expect(first.hasMore && !row.canReadText && !first.canVerify(row))
+        await model.moreIdentityMail()
+        if mode == "findStarExpired" {
+            #expect(model.status != .ready && model.identityCounts.mail == nil)
+        } else if mode == "findAddress" {
+            #expect(model.identityCounts.mail?.failed == true && model.identityCounts.mail?.rows.isEmpty == true)
+            #expect(await service.requests.last == "/api/workspace/mail-identities")
+        } else {
+            let next = try #require(model.identityCounts.mail)
+            #expect(next.rows.count == 2 && !next.hasMore && !next.failed)
+            #expect(await service.requests.last?.hasSuffix("identity=address:same&limit=20&cursor=next_2") == true)
+            #expect(model.inboxUnreadCount == 8 && model.identityCounts.selected == option)
+        }
+    }
+}
+
+@Test func starredIdentityChecksMixedFolderEvidence() throws {
+    let directoryData = Data(#"{"ok":true,"data":{"domains":[{"id":"zone","domain_name":"example.test","owner_user_id":"user-1"}],"addresses":[{"id":"addr","domain_id":"zone","email":"ada@example.test","owner_user_id":"user-1"}]}}"#.utf8)
+    var directory = IdentityCounts()
+    directory.options = try IdentityCounts.catalog(directoryData)
+    let domain = try #require(directory.options.first)
+    // Relevant fields from Web 758d8f8, synthetic domain:zone Starred page.
+    let fixture = Data(#"{"folder":"starred","section":"starred","messages":[{"id":"email:incoming-1","folder":"inbox","source":"inbound","fromEmail":"carol@example.test","toEmail":"ada@example.test","envelopeRecipient":"ada@example.test","recipientAddressId":"addr","subject":"Inbound alert","body":"","sentAt":"2026-08-13T13:00:00.000Z","read":false,"starred":true,"archivedAt":null,"entityKind":"inbound","ownerUserId":"user-1","userLabels":[]},{"id":"inbox-z","folder":"inbox","source":"workspace","fromEmail":"zed@example.test","senderAddressId":null,"recipientAddressId":"addr","toEmail":"ada@example.test","subject":"Alpha incident","body":"","sentAt":"2026-08-13T12:00:00.000Z","read":false,"starred":true,"deliveryStatus":null,"archivedAt":null,"entityKind":"message","ownerUserId":"user-1","userLabels":[]},{"id":"inbox-a","folder":"inbox","source":"workspace","fromEmail":"amy@example.test","senderAddressId":null,"recipientAddressId":"addr","toEmail":"ada@example.test","subject":"Routine report","body":"","sentAt":"2026-08-13T11:00:00.000Z","read":true,"starred":true,"deliveryStatus":null,"archivedAt":"2026-08-15T00:00:00.000Z","entityKind":"message","ownerUserId":"user-1","userLabels":[]},{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","toEmail":"d@example.test","subject":"Draft alert","body":"","sentAt":"2026-08-13T10:00:00.000Z","read":true,"starred":true,"deliveryStatus":"draft","entityKind":"draft","ownerUserId":"user-1","userLabels":[]},{"id":"sent-1","folder":"sent","source":"workspace","fromEmail":"ada@example.test","senderAddressId":"addr","recipientAddressId":null,"toEmail":"bob@example.test","subject":"Delivery report","body":"","sentAt":"2026-08-13T09:00:00.000Z","read":true,"starred":true,"deliveryStatus":"delivered","archivedAt":null,"entityKind":"message","ownerUserId":"user-1","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"domain","id":"zone"},"deliveryStatus":null,"labelId":null}"#.utf8)
+    typealias JSON = [String: Any]
+    let object = try JSONSerialization.jsonObject(with: fixture)
+    let page = try #require(object as? JSON)
+    let rows = try #require(page["messages"] as? [JSON])
+    func decode(_ data: JSON) throws -> IdentityMail {
+        var list = IdentityMail(scope: .starred, category: .all)
+        let bytes = try JSONSerialization.data(withJSONObject: ["ok":true,"data":["page":data]])
+        try list.receive(bytes, option: domain, directory: directory)
+        return list
+    }
+    let list = try decode(page)
+    #expect(list.rows.map(\.origin) == [.inbox, .inbox, .archive, .drafts, .sent])
+    #expect(list.rows.allSatisfy { !$0.canReadText && !list.canVerify($0) })
+    for (field, value) in [("folder","inbox"), ("section","label"), ("category","primary"), ("labelId","other"),
+                           ("query","other"), ("filter","unread"), ("deliveryStatus","sent")] {
+        var changed = page
+        changed[field] = value
+        #expect(throws: PREPasswordSession.Failure.self) { try decode(changed) }
+    }
+    let faults: [(Int, String, Any)] = [
+        (0,"starred",false), (0,"id","alias"), (0,"ownerUserId","other"), (0,"entityKind","message"),
+        (0,"envelopeRecipient","other@example.test"), (0,"quarantinedAt","time"), (0,"deletedAt","time"),
+        (1,"toEmail","foreign@example.test"), (1,"recipientAddressId","other"), (1,"id","email:alias"),
+        (1,"body","private"), (1,"senderAddressId","addr"), (2,"archivedAt","invalid"),
+        (3,"deliveryStatus","sent"), (3,"senderAddressId","other"), (3,"entityKind","message"),
+        (4,"fromEmail","other@example.test"), (4,"archivedAt","2026-01-01T00:00:00Z"),
+        (4,"userLabels",[["id":"l","name":"Work"],["id":"l","name":"More"]])
+    ]
+    for (index, field, value) in faults {
+        var items = rows
+        items[index][field] = value
+        var changed = page
+        changed["messages"] = items
+        #expect(throws: PREPasswordSession.Failure.self) { try decode(changed) }
+    }
 }
 #endif

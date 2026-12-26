@@ -1293,3 +1293,28 @@ unprefixed ID. email_messages still requires inbound with an email: ID.
   for received rows, including archived rows. Check the accessible sender,
   unread and star values on return. Sent retains its recipient and omits
   unread status. Storage-specific action permissions remain unchanged.
+
+### P1-ISF v1 · Starred by saved identity · C2 / R2
+
+One Apple writer and independent exact review. Web 758d8f820f59c90417e6c452a302727c07bd36f6,
+docs/API.md, hooks.server.ts, workspace-api.ts and workspace/mailbox-query.ts,
+mailbox.ts (finishPage and loadCrossFolderMailboxPage), shared.ts. Use the
+existing authenticated mailbox GET, folder=starred, saved identity, limit 20
+and optional q and cursor. No new endpoint or permission.
+
+- ISF1. Open Starred from an Owner-bound domain or address count. Recheck
+  the saved directory before each page, including the first. Older directories
+  retain counts only for Starred. No fallback to all identities. Preserve the
+  global badge and sending identity. Counts and rows are separate observations.
+  The unpaged directory and mailboxIdentityFilterExists in db/mail-identities.ts
+  include historical address records. This only scopes retained mail and does
+  not establish active routing, send permission or current delivery status.
+- ISF2. Require the exact section, filter, category, identity, query and null
+  label and delivery filters. Check Owner, kind, source, underlying folder,
+  positive star, saved address ID and exact address, empty body and labels.
+  Keep the Inbox, Archive, Sent or Drafts origin visible, with unread state.
+  Reject missing recipient evidence, including unproven catch-all addresses.
+- ISF3. Search, clear, refresh and page within this identity. Reject stale,
+  repeated or conflicting pages. Drop prior hits on failed recheck. Retire
+  unauthorized sessions. Never open a generic detail, verify a different
+  folder's proof, edit a draft, load a file or mark read from this list.
