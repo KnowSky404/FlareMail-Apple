@@ -111,6 +111,11 @@ For eligible unfiltered drafts, show the update time from the server
 and an explicit version check. Keep showing the opened version until the
 reader switches. Label both views, hide Bcc on each switch and offer a local
 return without writing to the server.
+Offer Edit locally only on supported plain-text snapshots. Show the volatile
+scope before input. Keep sender, recipients and threading read-only. Preview
+the frozen text with Bcc concealed again. Confirm discard when dirty. Hide
+the local form on inactivity, retain its text only while the same opening
+remains valid and clear it on dismissal. No submit action.
 
 ### Loaded conversations
 

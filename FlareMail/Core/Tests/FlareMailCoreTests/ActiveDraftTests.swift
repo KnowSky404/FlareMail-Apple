@@ -56,6 +56,11 @@ private actor DraftServer {
                 "ownerUserId": "owner", "status": "active", "updatedAt": time, "bodyRevision": body, "attachmentRevision": counter]
             var message: [String: Any] = ["id": "draft-a", "folder": "drafts", "source": "workspace", "deliveryStatus": "draft",
                 "subject": different ? "Beta" : "Alpha", "sentAt": time, "body": different ? "second" : "first", "starred": true]
+            if mode == "version-stage" {
+                message.merge(["senderAddressId": NSNull(), "fromName": "", "fromEmail": "", "html": "",
+                               "hasAttachments": false, "replyToAddresses": [], "toEmail": "", "cc": "", "bcc": "",
+                               "toAddresses": [], "ccAddresses": [], "bccAddresses": []]) { _, new in new }
+            }
             if mode == "version-deleted" { message["deletedAt"] = time }
             if mode == "version-ambiguous" { message["ownerUserId"] = "other" }
             switch mode {
@@ -72,6 +77,7 @@ private actor DraftServer {
             default: break
             }
             var data: [String: Any] = ["message": message, "receipt": receipt, "bodyRevision": body, "attachmentRevision": counter]
+            if mode == "version-stage" { data["html"] = ""; data["attachments"] = [] }
             if mode == "version-missing" && later { data["receipt"] = nil }
             if mode == "version-mirror" { data["bodyRevision"] = nil }
             if mode == "version-invalid" { data["receipt"] = NSNull() }
@@ -175,6 +181,28 @@ private actor DraftServer {
     await model.signIn(username: "fixture", password: "synthetic-only")
     try #require(model.status == .ready)
     return (model, server)
+}
+
+@Test @MainActor func localDraftIsBoundToOneOpeningWithoutExtraRequests() async throws {
+    let (model, server) = try await draftBrowser("version-stage")
+    await model.loadServerDrafts()
+    #expect(model.localDraftStage == nil)
+    await model.openServerDraft(id: "draft-a")
+    let token = try #require(model.draftCheckToken)
+    var stage = try #require(model.localDraftStage)
+    stage.subject = "Changed"
+    let preview = try #require(stage.preview)
+    #expect(model.selectedServerDraft?.subject == "Alpha")
+    #expect(model.localDraftStage?.id == stage.id)
+    #expect(await server.requests.count == 2)
+    await model.checkDraftVersion(token: token)
+    #expect(model.localDraftStage == nil)
+    model.switchDraftVersion(token: token)
+    let next = try #require(model.localDraftStage)
+    #expect(next.id != stage.id && preview.subject == "Changed" && next.subject == "Beta")
+    model.closeServerDraft()
+    #expect(model.localDraftStage == nil)
+    #expect(await server.requests.count == 3)
 }
 
 @Test @MainActor func draftVersionComparisonKeepsTheOriginalAndSwitchesLocally() async throws {
