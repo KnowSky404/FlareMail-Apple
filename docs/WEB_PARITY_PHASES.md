@@ -21,7 +21,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
 | P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings, P6-L confirmed label creation, P6-R saved routing status and local filters | profile, mail-identities address/domain management, check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
-| P6 optional | No native provider credentials. P6-M Owner grant and activity summaries | AI settings/providers, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
+| P6 optional | No native provider credentials. P6-M Owner grant and activity summaries, P6-A Owner AI settings overview | AI settings and provider changes, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
 
 ## P1-D v1 · C2 / R2
@@ -763,3 +763,34 @@ The API returns no signed or versioned pagination snapshot. Concurrent
 changes can alter the returned grant window. Show the current page only.
 Per-grant control, client identification, raw activity detail and Telegram
 notifications are outside this read-only scope.
+
+## P6-A · Owner AI settings overview · C2 / R2
+
+Single writer, serial synthetic verification and separate security review.
+Web c655e89, docs/API.md:868, src/hooks.server.ts, lib/server/workspace-api.ts:10–28,
+routes/api/workspace/ai/settings/providers/+server.ts:7–12,
+lib/server/ai/legacy-settings.ts:46–105, provider-settings.ts:30–134,148–153,
+lib/domain/mail/ai.ts. Scope this to saved configuration only.
+
+- AO1. Explicit internal Settings entry or refresh issues one same-origin
+  authenticated GET. The server requires D1 and checks workspace_owner,
+  then reads workspace_settings for this user or local server defaults.
+  No mail tables, model request, connectivity probe, key decryption, provider
+  rotation, settings change, or inference of consent or service availability.
+- AO2. Present the source, AI and classification switches, provider counts,
+  strategy and largest configured character limit among the default or
+  rotating set. Preserve the server-default case where the switch is on
+  without an enabled provider. Treat disabled AI separately from individual
+  provider switches. Reject duplicate or malformed IDs, more than ten entries,
+  bad defaults, missing key flags for enabled providers and invalid limits.
+- AO3. Keep only booleans, closed enums and counts. Never display or retain
+  provider names, models, URLs, IDs, credential fields, revision strings,
+  arbitrary languages or messages. Clear on refresh, denial, inactivity,
+  dismissal or logout. Drop stale results and retire delayed unauthorized
+  sessions. Exercise refresh, privacy and unchanged Mail in the fixture.
+- AO4. Settings writes are revision-checked on Web but require a separately
+  scoped consent and secret-handling flow. Telegram settings are deferred.
+  lib/server/telegram/workspace.ts includes recent subjects even on settings
+  GET. lib/server/db/telegram.ts:654–675 selects them without excluding
+  deleted and quarantined mail. Require a separate subject-free settings
+  projection and appropriate active-mail constraints for any delivery view.

@@ -450,6 +450,34 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var aiOverview: AIOverview?
+    public private(set) var aiLoading = false
+    public private(set) var aiDenied = false
+    private var aiGeneration = UUID()
+
+    public func clearAIOverview() {
+        aiGeneration = UUID()
+        aiOverview = nil
+        aiLoading = false
+        aiDenied = false
+    }
+
+    public func loadAIOverview() async {
+        guard !retired, status == .ready, !aiLoading, !Task.isCancelled else { return }
+        clearAIOverview()
+        let stamp = aiGeneration
+        aiLoading = true
+        defer { if stamp == aiGeneration { aiLoading = false } }
+        do {
+            let summary = try await session.ownerAIOverview()
+            guard !retired, stamp == aiGeneration, !Task.isCancelled else { return }
+            aiDenied = summary == nil
+            aiOverview = summary
+        } catch {
+            if !(await session.authenticated) { await signOut() }
+        }
+    }
+
     public private(set) var mcpAudit: MCPAudit?
     public private(set) var mcpLoading = false
     public private(set) var mcpDenied = false
@@ -1297,6 +1325,7 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
         archiveRestoreRefreshRequired.removeAll()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        clearAIOverview()
         clearMCPAudit()
         clearRoutingStatus()
         clearIdentityCounts()

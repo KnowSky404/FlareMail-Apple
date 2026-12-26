@@ -465,6 +465,33 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
     }
 
+    @MainActor func testOwnerAIOverviewRefreshAndPrivacy() throws {
+        let app = launchReadOnlyFixture()
+        let message = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        selectWorkspaceTab(app, "Settings")
+        let link = app.buttons["owner-ai-overview"]
+        _ = try XCTUnwrap(revealFormElement(app, link) ? link : nil)
+        link.tap()
+        let on = app.staticTexts["AI switch is on"]
+        XCTAssertTrue(on.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Workspace settings"].exists)
+        XCTAssertTrue(app.staticTexts["Enabled providers, 2"].exists)
+        XCTAssertTrue(app.staticTexts["Round robin"].exists)
+        XCTAssertTrue(app.staticTexts["Largest input limit in characters, 800"].exists)
+        let hidden = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Hidden synthetic content", "00000000-")
+        XCTAssertFalse(app.descendants(matching: .any).matching(hidden).firstMatch.exists)
+        XCTAssertFalse(app.buttons["Save"].exists || app.buttons["Test connection"].exists)
+        app.buttons["Refresh AI overview"].tap()
+        XCTAssertTrue(app.staticTexts["AI switch is off"].waitForExistence(timeout: 8))
+        XCTAssertFalse(on.exists || app.staticTexts["Round robin"].exists)
+        XCTAssertTrue(app.staticTexts["Server settings"].exists)
+        selectWorkspaceTab(app, "Mail")
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        app.buttons["open-mailbox-drawer"].tap()
+        XCTAssertEqual(app.buttons["Inbox"].value as? String, "1 unread")
+    }
+
     @MainActor func testOwnerAuditShowsOnlySummariesAndKeepsMailbox() throws {
         let app = launchReadOnlyFixture()
         let message = app.buttons["Your library hold is ready"]

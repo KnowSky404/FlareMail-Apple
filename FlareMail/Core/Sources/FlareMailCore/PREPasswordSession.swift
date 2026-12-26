@@ -1258,6 +1258,17 @@ extension PREPasswordSession {
         return try SentMetadata(result.data, row: row)
     }
 
+    func ownerAIOverview() async throws -> AIOverview? {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        let url = serviceOrigin.url.appending(path: "/api/workspace/ai/settings/providers")
+        guard serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        let reply = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
+        if reply.status == 403 { return nil }
+        guard reply.status == 200, reply.data.count <= 128 * 1024 else { throw Failure.invalidResponse }
+        return try AIOverview.parse(reply.data)
+    }
+
     /// A forbidden response clears the Owner view without claiming that the entire session expired.
     func ownerAudit(after cursor: MCPAudit.Cursor?) async throws -> MCPAudit? {
         try Task.checkCancellation()

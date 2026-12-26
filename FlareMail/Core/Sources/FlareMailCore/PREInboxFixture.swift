@@ -78,6 +78,28 @@ private actor FixtureService {
     private var statisticsReads = 0
     private var directoryReads = 0
 
+    private var aiReads = 0
+
+    func overview(_ url: URL) -> PREPasswordSession.Reply {
+        guard active else { return .init(status: 401, body: Data()) }
+        guard url.query == nil else { return .init(status: 400, body: Data()) }
+        aiReads += 1
+        let first = """
+        {"ok":true,"data":{"settings":{"enabled":true,"automaticClassification":true,
+        "summaryLanguage":"auto","backgroundLanguage":"en"},"source":"workspace","strategy":"round-robin",
+        "defaultProviderId":"legacy","revision":"Hidden synthetic content","providers":[
+        {"id":"legacy","enabled":true,"hasApiKey":true,"maxInputChars":512,"name":"Hidden synthetic content"},
+        {"id":"00000000-0000-4000-8000-000000000002","enabled":true,"hasApiKey":true,
+        "maxInputChars":800,"model":"Hidden synthetic content","baseUrl":"Hidden synthetic content"}]}}
+        """
+        let refreshed = """
+        {"ok":true,"data":{"settings":{"enabled":false,"automaticClassification":false,
+        "summaryLanguage":"auto","backgroundLanguage":"zh-CN"},"source":"server","strategy":"default-only",
+        "defaultProviderId":null,"providers":[]}}
+        """
+        return .init(status: 200, body: Data((aiReads == 1 ? first : refreshed).utf8))
+    }
+
     func auditPage(_ url: URL) throws -> PREPasswordSession.Reply {
         guard active else { return .init(status: 401, body: Data()) }
         func id(_ index: Int) -> String {
@@ -439,6 +461,7 @@ extension SelfHostedInbox {
                     </html>
                     """.utf8), htmlUTF8: true)
                 }
+                if url.path == "/api/workspace/ai/settings/providers" { return await fixture.overview(url) }
                 if url.path == "/api/workspace/integrations/mcp" { return try await fixture.auditPage(url) }
                 if url.path == "/api/workspace/mail-identities", url.query == nil {
                     return await fixture.savedDirectory()

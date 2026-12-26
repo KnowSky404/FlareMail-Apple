@@ -753,6 +753,12 @@ struct SelfHostedInboxView: View {
                         Label("MCP access and activity", systemImage: "list.clipboard")
                     }
                     .accessibilityIdentifier("owner-audit")
+                    NavigationLink {
+                        OwnerAIView(model: model)
+                    } label: {
+                        Label("AI overview", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("owner-ai-overview")
                 }
                 .disabled(editorPresentationBusy || model.status != .ready)
                 .listRowBackground(FlareMailDesign.surface)
@@ -2884,6 +2890,80 @@ private func categoryTitle(_ category: IdentityMail.Category) -> LocalizedString
     case .updates: "Updates"
     case .subscriptions: "Subscriptions"
     case .promotions: "Promotions"
+    }
+}
+
+private struct OwnerAIView: View {
+    let model: SelfHostedInbox
+    @Environment(\.scenePhase) private var phase
+    @State private var request: Task<Void, Never>?
+    @State private var needsReload = false
+
+    var body: some View {
+        Form {
+            if phase != .active || needsReload {
+                Text("Refresh to view AI settings.")
+            } else if model.aiLoading {
+                ProgressView()
+            } else if model.aiDenied {
+                Text("Owner access required.")
+            } else if let summary = model.aiOverview {
+                Section {
+                    if summary.enabled { Text("AI switch is on") } else { Text("AI switch is off") }
+                    if summary.source == .server { Text("Server settings") } else { Text("Workspace settings") }
+                    if summary.classification {
+                        Text("Automatic classification switch is on")
+                    } else {
+                        Text("Automatic classification switch is off")
+                    }
+                } footer: {
+                    Text("This page shows saved settings only. It does not send mail to AI or check provider availability.")
+                }
+                Section {
+                    LabeledContent("Providers listed", value: summary.providerCount.formatted())
+                    LabeledContent("Enabled providers", value: summary.enabledCount.formatted())
+                    if let limit = summary.largestInput {
+                        if summary.strategy == .roundRobin { Text("Round robin") } else { Text("Default provider only") }
+                        LabeledContent("Largest input limit in characters", value: limit.formatted())
+                    } else {
+                        Text("No enabled provider")
+                    }
+                } header: {
+                    Text("Configured routing")
+                } footer: {
+                    Text("The limit covers the default provider or the largest limit in the rotation. Provider details stay hidden.")
+                }
+            } else {
+                Text("AI settings unavailable. Refresh to try again.")
+            }
+        }
+        .privacySensitive()
+        .navigationTitle("AI overview")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Refresh AI overview", systemImage: "arrow.clockwise") {
+                needsReload = false
+                request = Task { await model.loadAIOverview() }
+            }
+            .disabled(model.aiLoading || phase != .active || model.status != .ready)
+        }
+        .task {
+            guard phase == .active, !Task.isCancelled else { return }
+            await model.loadAIOverview()
+        }
+        .onChange(of: phase) {
+            if phase != .active {
+                clear()
+                needsReload = true
+            }
+        }
+        .onDisappear { clear() }
+    }
+
+    private func clear() {
+        request?.cancel()
+        request = nil
+        model.clearAIOverview()
     }
 }
 
