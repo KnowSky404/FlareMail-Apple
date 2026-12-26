@@ -1,6 +1,17 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Compact message list" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "紧凑邮件列表" } } } },
+    "Hide previews in the Mail list, including accessibility summaries." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在邮件主列表及其辅助功能摘要中隐藏预览文字。" } } } },
+    "Side-by-side reading" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "分栏阅读" } } } },
+    "List width" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "列表宽度" } } } },
+    "Automatic" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "自动" } } } },
+    "Narrow" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "窄" } } } },
+    "Wide" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "宽" } } } },
+    "Messages open full width in narrow windows and at accessibility text sizes." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "在窄窗口和辅助功能大字号下，邮件将以全宽打开。" } } } },
+    "Reset mail layout" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重置邮件布局" } } } },
+    "Layout choices reset when you sign out." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "退出登录后恢复默认布局。" } } } },
+    "Mail layout" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件布局" } } } },
     "Draft version unchanged." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿版本未变。" } } } },
     "Check for draft updates" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "检查草稿更新" } } } },
     "Showing the draft you opened. A newer version is available." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前显示打开时的草稿，已有更新版本。" } } } },

@@ -423,6 +423,16 @@ extension SelfHostedInbox {
 // One synthetic app launch per test. Count even rejected mutation attempts.
 @MainActor @Observable public final class FixtureReadAudit {
     public static let shared = FixtureReadAudit()
+    private var pages = 0
+    private var details = 0
+    private var changes = 0
+    public var layoutSummary: String { "\(pages)/\(details)/\(changes)" }
+    fileprivate func recordLayout(path: String, method: String?) {
+        if method != "GET" { changes += 1 }
+        else if path == "/api/workspace/mailbox" { pages += 1 }
+        else if path.hasSuffix("/detail") { details += 1 }
+    }
+
     private var attempts: [TimeInterval] = []
     public var summary: String {
         guard let first = attempts.first else { return "0" }
@@ -645,6 +655,9 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-layout-audit") {
+                await FixtureReadAudit.shared.recordLayout(path: url.path, method: request.httpMethod)
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-versioned-draft"),
                url.path == "/api/workspace/drafts/draft-sample/text" {
                 return await versions.text(request)

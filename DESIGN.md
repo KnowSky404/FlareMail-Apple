@@ -210,3 +210,12 @@ belongs to the Owner. Keep the identity and selected label visible when
 browsing summaries or editing search fields. Show the origin folder and
 the current subset. Clear search keeps the subset. Back returns to labels
 and then to counts. Keep mutation controls out of this browser.
+
+### Session Mail layout
+
+Keep the existing automatic layout by default. In internal Settings let readers
+hide Mail list snippets, including their spoken summaries. Keep sender, flags,
+subject, labels and at least 44 pt targets. On iPad offer full-width reading
+or side-by-side reading with automatic, narrow or wide list widths. Leave at
+least 400 pt for the reader. Narrow windows and accessibility sizes take
+precedence. Retain a single scoped reader route. Reset choices on sign-out.

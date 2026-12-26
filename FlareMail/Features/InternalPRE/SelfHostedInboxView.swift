@@ -3,6 +3,59 @@ import FlareMailCore
 import SwiftUI
 import UIKit
 
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private struct SessionMailLayoutView: View {
+    @Binding var layout: MailLayout
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Compact message list", isOn: $layout.compact)
+            } footer: {
+                Text("Hide previews in the Mail list, including accessibility summaries.")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Section {
+                    Toggle("Side-by-side reading", isOn: $layout.sideBySide)
+                    if layout.sideBySide {
+                        Picker("List width", selection: $layout.width) {
+                            Text("Automatic").tag(MailLayout.Width.automatic)
+                            Text("Narrow").tag(MailLayout.Width.narrow)
+                            Text("Wide").tag(MailLayout.Width.wide)
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("mail-list-width")
+                    }
+                } footer: {
+                    Text("Messages open full width in narrow windows and at accessibility text sizes.")
+                }
+                .listRowBackground(FlareMailDesign.surface)
+            }
+            Section {
+                Button("Reset mail layout") { layout = MailLayout() }
+                    .disabled(layout == MailLayout())
+            } footer: {
+                Text("Layout choices reset when you sign out.")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+        }
+        .scrollContentBackground(.hidden)
+        .background(FlareMailDesign.canvas)
+        .navigationTitle("Mail layout")
+        #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG
+        .overlay(alignment: .bottomTrailing) {
+            if ProcessInfo.processInfo.arguments.contains("--fixture-read-audit") {
+                Text(verbatim: FixtureReadAudit.shared.summary)
+                    .accessibilityIdentifier("fixture-layout-read-audit")
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
+    }
+}
+#endif
+
 private struct MailboxRows<Content: View>: View {
     let reader: OfflineReadPresentation
     let rows: [ReadOnlyClient.Summary]
@@ -275,7 +328,9 @@ struct SelfHostedInboxView: View {
     #endif
     @State private var readerOpeningID: UUID?
     @State private var mailAvailableWidth: CGFloat = 0
-    @State private var splitsMail = false
+    @State private var mailLayout = MailLayout()
+    @State private var splitListWidth: CGFloat?
+    private var splitsMail: Bool { splitListWidth != nil }
     @State private var compactNavigationGeneration = UUID()
 
     /// The compact navigation path projects the single root route. Switching
@@ -297,15 +352,15 @@ struct SelfHostedInboxView: View {
 
     private func updateMailLayout(width: CGFloat) {
         mailAvailableWidth = width
-        let shouldSplit = UIDevice.current.userInterfaceIdiom == .pad &&
-            horizontalSizeClass == .regular && width >= 760 &&
-            !dynamicTypeSize.isAccessibilitySize
-        if splitsMail != shouldSplit {
+        let next = mailLayout.listWidth(available: width, iPad: UIDevice.current.userInterfaceIdiom == .pad,
+                                        regular: horizontalSizeClass == .regular,
+                                        accessibility: dynamicTypeSize.isAccessibilitySize)
+        if splitsMail != (next != nil) {
             // A delayed nil from a compact navigation generation that
             // disappeared during a resize cannot close a current route.
             compactNavigationGeneration = UUID()
-            splitsMail = shouldSplit
         }
+        splitListWidth = next
     }
 
     private func closeReader() {
@@ -488,6 +543,9 @@ struct SelfHostedInboxView: View {
                 filter: route.filter, pageToken: scope.pageToken)
         }
         #endif
+        .onChange(of: mailLayout) { _, _ in
+            updateMailLayout(width: mailAvailableWidth)
+        }
         .onChange(of: workspaceTab) { _, tab in
             if tab != .mail { searchFocused = false; folderDrawerOpen = false }
         }
@@ -512,7 +570,8 @@ struct SelfHostedInboxView: View {
                 workspaceTab = .mail
                 folderDrawerOpen = false
                 closeReader()
-                splitsMail = false
+                mailLayout = MailLayout()
+                splitListWidth = nil
                 compactNavigationGeneration = UUID()
                 mailAvailableWidth = 0
                 resetSearchDraft()
@@ -614,7 +673,7 @@ struct SelfHostedInboxView: View {
         // reader becomes a second pane; workspace tabs remain system tabs.
         HStack(spacing: 0) {
             mailListStack(model, reader: reader)
-                .frame(width: splitsMail ? min(400, max(318, mailAvailableWidth * 0.36)) : nil)
+                .frame(width: splitListWidth)
             if splitsMail {
                 Divider()
                 NavigationStack {
@@ -633,7 +692,11 @@ struct SelfHostedInboxView: View {
         }
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
         .overlay(alignment: .bottomTrailing) {
-            if ProcessInfo.processInfo.arguments.contains("--fixture-read-audit") {
+            if ProcessInfo.processInfo.arguments.contains("--fixture-layout-audit") {
+                Text(verbatim: FixtureReadAudit.shared.layoutSummary)
+                    .accessibilityIdentifier("fixture-layout-audit")
+                    .allowsHitTesting(false)
+            } else if ProcessInfo.processInfo.arguments.contains("--fixture-read-audit") {
                 Text(verbatim: FixtureReadAudit.shared.summary)
                     .accessibilityIdentifier("fixture-read-audit")
                     .allowsHitTesting(false)
@@ -816,6 +879,12 @@ struct SelfHostedInboxView: View {
                 appearanceSection
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section {
+                    NavigationLink {
+                        SessionMailLayoutView(layout: $mailLayout)
+                    } label: {
+                        Label("Mail layout", systemImage: "rectangle.split.2x1")
+                    }
+                    .accessibilityIdentifier("mail-layout")
                     NavigationLink {
                         deliveryStatistics(model)
                     } label: {
@@ -1181,7 +1250,7 @@ struct SelfHostedInboxView: View {
                                 openReader(model, reader: reader, rowID: row.id, folder: page.folder,
                                            query: query, filter: filter)
                             } label: {
-                                NativeMailRow(row: row, isSelected: selected, isLoading: loading)
+                                NativeMailRow(row: row, isSelected: selected, isLoading: loading, compact: mailLayout.compact)
                             }
                             .buttonStyle(.plain)
                         } else {
@@ -1197,7 +1266,7 @@ struct SelfHostedInboxView: View {
                                     summaryTarget = SummaryTarget(model: model, pageToken: token, rowID: row.id,
                                                                   subject: reviewedSubject(row.subject), inboxHit: row)
                                 } label: {
-                                    NativeMailRow(row: row, isSelected: false)
+                                    NativeMailRow(row: row, isSelected: false, compact: mailLayout.compact)
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(editorPresentationBusy)
@@ -1211,16 +1280,16 @@ struct SelfHostedInboxView: View {
                                     summaryTarget = SummaryTarget(model: model, pageToken: token,
                                                             rowID: row.id, subject: reviewedSubject(row.subject))
                                 } label: {
-                                    NativeMailRow(row: row, isSelected: false)
+                                    NativeMailRow(row: row, isSelected: false, compact: mailLayout.compact)
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(editorPresentationBusy)
                                 .accessibilityHint("View recipients and delivery status")
                             } else {
-                                NativeMailRow(row: row, isSelected: false)
+                                NativeMailRow(row: row, isSelected: false, compact: mailLayout.compact)
                             }
                             #else
-                            NativeMailRow(row: row, isSelected: false)
+                            NativeMailRow(row: row, isSelected: false, compact: mailLayout.compact)
                             #endif
                         }
                         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
