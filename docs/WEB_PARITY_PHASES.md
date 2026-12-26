@@ -19,7 +19,7 @@ src/hooks.server.ts, server/workspace-api and each handler before expansion.
 | P2 inbound | Selected detail, literal text, bounded To/Cc and envelope, attachment metadata, Inbox dwell, explicit read and star in Inbox and Archive (P2-F), single inbound label membership (P2-L), archive/restore | P2-T adds an explicit Trash summary browser. P2-Q adds read-only blocked addresses and quarantine pages. P2-H adds selected technical fields and reported authentication results. Remaining gaps include complete headers, raw, unsubscribe-frame, mailbox/mutate remaining single actions, trash/restore, rule changes, quarantine release and reader, notices and bulk labels. Confirm target and verify receipt |
 | P3 writing | P3-M plain-text new compose with explicit To/Cc/Bcc and single-recipient reply under outbound gate | drafts/:id revisions, autosave/conflict recovery, Reply All, forward, signatures, attachment upload/removal. Preserve envelope, From authorization, private Bcc, exact review and idempotency without replay |
 | P4 content | P4-H native formatted text and declared attachment metadata, no external loads | Full visual fidelity, intentional image policy, explicit owned attachment export with integrity, size and retention limits |
-| P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, thread and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
+| P5 operations | Selected-row state, send acceptance, P5-A issue list and count, P5-B single acknowledgement and reopening, P5-D Owner-wide delivery statistics | delivery timeline, bulk acknowledgement, reconciliation, retry, full threads and bulk selection, permanent trash removal. Require server scope, explicit confirmation and ambiguity recovery |
 | P6 management | Local appearance and connection settings, P6-L confirmed label creation, P6-R saved routing status and local filters | profile, mail-identities address/domain management, check/refresh/sync/delete-preview, routing/catch-all, label rename and deletion, cloudflare-usage, permissions. Preserve historical mail |
 | P6 optional | No native provider credentials. P6-M Owner grant and activity summaries, P6-A Owner AI settings overview | AI settings and provider changes, message AI/translate with explicit disclosure, Telegram binding/settings/test/deliveries, integrations/mcp management. Native push is separate |
 | Server only / N/A | No client execution | Worker ingestion, webhook verification, provider secrets, DNS execution, queues, D1/R2, migrations, readiness, MCP service and deployment stay server-side. Other providers outside scope |
@@ -818,3 +818,16 @@ draft, not an outbound envelope or an authorization to send.
   results. No persistence, extra request, editing, file access or submission.
   Validate with synthetic role, selection, lifecycle and UI checks. Physical
   app-switcher and spoken VoiceOver acceptance remain separate.
+
+### P5-T • Loaded conversations
+
+Offer optional local grouping in the internal Inbox and Archive using the
+existing mailbox response. Web c655e89 supplies a stored RFC key and reply
+headers in workspace/shared.ts (mapInboundRow), clears list bodies and
+echoes scope in workspace/mailbox.ts. Use a narrower subset of the Web
+thread display. Require a loaded root and unambiguous links in the visible
+subset with the same sender, envelope and recipient identity. Never infer
+from subject or use these untrusted headers for authorization or actions.
+Keep search, Sent, unverifiable rows and legacy pages flat. Recompute on
+pagination and confirmed read changes. New loads start flat. Counts cover
+only visible loaded rows. No thread fetch, bulk actions or new body access.

@@ -256,6 +256,35 @@ private actor FixtureService {
             "bouncedCount":1,"complainedCount":0},"metricsScope":{"identityFilter":null}}}
             """.utf8))
         }
+        if url.path == "/api/workspace/mailbox", url.query == "folder=inbox&category=subscriptions" {
+            func row(_ id: String, _ subject: String, day: Int, root: String) -> [String: Any] {
+                var message: [String: Any] = [
+                    "id": "email:\(id)", "folder": "inbox", "source": "inbound", "inboxCategory": "subscriptions",
+                    "fromName": "Desk", "fromEmail": "desk@demo.example", "toEmail": "reader@demo.example",
+                    "recipientAddressId": "desk", "envelopeRecipient": "reader@demo.example",
+                    "messageId": "<\(id)@demo.example>", "threadKey": "rfc:\(root)@demo.example",
+                    "subject": subject, "preview": "", "body": "", "sentAt": "2026-04-0\(day)T09:30:00Z",
+                    "read": id != "reminder", "starred": false, "archivedAt": NSNull()
+                ]
+                if id != root { message["references"] = "<\(root)@demo.example>" }
+                return message
+            }
+            let page: [String: Any] = [
+                "folder": "inbox", "category": "subscriptions", "filter": "all", "query": "",
+                "identityFilter": NSNull(), "deliveryStatus": NSNull(), "limit": 40,
+                "nextCursor": NSNull(), "hasMore": false, "messages": [
+                    row("reminder", "Pickup reminder", day: 3, root: "reservation"),
+                    row("notice", "Separate notice", day: 2, root: "notice"),
+                    row("reservation", "Library reservation", day: 1, root: "reservation")
+                ]
+            ]
+            return .init(status: 200, data: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": page]]))
+        }
+        if url.path == "/api/workspace/messages/email:reservation/detail", url.query == nil {
+            return .init(status: 200, data: Data("""
+            {"ok":true,"data":{"detail":{"body":"Reservation confirmed.","envelopeRecipient":"reader@demo.example"}}}
+            """.utf8))
+        }
         if showMessageLabels, url.path == "/api/workspace/mailbox", url.query == "folder=inbox" {
             let original = try BundledReadDemo.response(for: url, paginated: true)
             guard var json = try JSONSerialization.jsonObject(with: original.data) as? [String: Any],

@@ -107,6 +107,11 @@ public final class OfflineReadPresentation {
     public var fixtureTriagePageToken: UUID { request }
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    public var loadedConversations: [LoadedConversation] {
+        guard !closed, let page, page.folder != .sent, query?.isEmpty != false else { return [] }
+        return LoadedConversation.groups(page.messages.filter { filter.subset != .unread || !$0.read })
+    }
+
     public var offersFormatting: Bool { hasHTML && !closed && body != nil }
 
     func formattedText(rowID: String, pageToken: UUID) async throws -> AttributedString? {

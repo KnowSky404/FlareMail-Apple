@@ -1,6 +1,11 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Loaded: %lld · Unread: %lld" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已加载 %lld 封 · 未读 %lld 封" } } } },
+    "Group loaded conversations" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "将已加载的邮件按会话分组" } } } },
+    "Show individual messages" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "逐封显示邮件" } } } },
+    "Collapsed" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已折叠" } } } },
+    "Expanded" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已展开" } } } },
     "Draft recipients unavailable." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认草稿收件人。" } } } },
     "AI overview" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "AI 配置概览" } } } },
     "Refresh to view AI settings." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请刷新以查看 AI 设置。" } } } },

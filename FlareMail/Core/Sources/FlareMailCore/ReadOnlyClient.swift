@@ -99,6 +99,7 @@ public actor ReadOnlyClient {
         // Bound locally after checking the entire filtered page. Never decoded from a row.
         fileprivate(set) var filteredStatus: SentMetadata.Status?
         fileprivate var inboxCategory: IdentityMail.Category?
+        fileprivate(set) var conversation: ConversationHint?
 
         public var canShowSentMetadata: Bool {
             pageFolder == .sent && SentMetadata.eligible(self)
@@ -378,6 +379,10 @@ public actor ReadOnlyClient {
         for index in page.messages.indices {
             page.messages[index].clientID = clientID
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if let hint = page.messages[index].conversation,
+               query?.isEmpty == false || hint.filter != filter.rawValue || hint.category != filter.category.rawValue {
+                page.messages[index].conversation = nil
+            }
             page.messages[index].filteredStatus = filter.sentStatus
             page.messages[index].inboxCategory = filter.category == .all ? nil : filter.category
             #endif
@@ -645,3 +650,24 @@ public actor ReadOnlyClient {
         return result
     }
 }
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension ReadOnlyClient.Page {
+    public init(from decoder: Decoder) throws {
+        struct Fields: Decodable {
+            let folder: ReadOnlyClient.Mailbox
+            let messages: [ReadOnlyClient.Summary]
+            let nextCursor: String?
+            let hasMore: Bool
+        }
+        let fields = try Fields(from: decoder)
+        self.init(folder: fields.folder, messages: fields.messages, nextCursor: fields.nextCursor, hasMore: fields.hasMore)
+        // Legacy or malformed optional threading fields must never block the flat reader.
+        guard folder != .sent, messages.count <= 40, let hints = try? ConversationPage(from: decoder),
+              hints.messages.count == messages.count else { return }
+        for index in messages.indices {
+            messages[index].conversation = ConversationHint(hints, index: index, row: messages[index], folder: folder)
+        }
+    }
+}
+#endif
