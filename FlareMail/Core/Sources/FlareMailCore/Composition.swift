@@ -340,8 +340,85 @@ public struct Composition: Sendable {
         }
     }
 
+    // Web #78 hashes UTF-8 frames, independently of the raw request receipt.
+    struct SourceReview: Sendable {
+        let id = UUID()
+        let mode: Mode
+        let quote: Bool
+        let epoch: UUID
+        let aliases: Set<String>
+        let proof: CreateProof
+        let bytes: Data
+
+        static func framed(owner: String, target: Organization.Target, revision: String,
+                           mode: Mode, quote: Bool, draft: Candidate) -> Data {
+            var data = Data()
+            func append(_ value: String?) {
+                guard let value else { data.append(contentsOf:"-:".utf8); return }
+                data.append(contentsOf:String(value.utf8.count).utf8)
+                data.append(58)
+                data.append(contentsOf:value.utf8)
+            }
+            let from = draft.from
+            for field in ["flaremail-candidate-v1",owner,target.entityKind,target.id,target.folder,
+                          target.addressId,target.domainId,revision,mode.rawValue,quote ? "1" : "0",
+                          from.addressId,from.domainId,from.name,from.email,
+                          from.canSend ? "1" : "0",from.canReceive ? "1" : "0"] { append(field) }
+            for group in [draft.to,draft.cc] {
+                append(String(group.count))
+                for person in group { append(person.name); append(person.email) }
+            }
+            append(draft.subject)
+            append(draft.body)
+            append(draft.inReplyTo)
+            append(draft.references)
+            append("0")
+            return data
+        }
+
+        init(source: Source, selection: Selection, draft: Candidate, mode: Mode, quote: Bool,
+             aliases: Set<String>, epoch: UUID, operation: String) throws {
+            let t = source.target
+            guard t.valid, ["inbox","sent"].contains(t.folder), t == selection.target,
+                  source.archive == nil, selection.archivedAt == nil, selection.ownerUserId == source.owner,
+                  draft.attachments.isEmpty, draft.body.utf8.count <= 1024*1024,
+                  draft.from == selection.from, exact(draft.from.name,selection.from.name),
+                  (draft.inReplyTo ?? "").utf8.count + (draft.references ?? "").utf8.count <= 8192
+            else { throw invalid }
+            if mode == .forward {
+                guard quote, draft.to.isEmpty, draft.cc.isEmpty, draft.inReplyTo == nil,
+                      draft.references == nil else { throw invalid }
+            } else {
+                guard !draft.to.isEmpty, draft.inReplyTo == selection.parent else { throw invalid }
+                if let parent = draft.inReplyTo {
+                    guard let raw = source.messageID, raw.utf8.allSatisfy({ (33...126).contains($0) }),
+                          raw.lowercased() == parent || raw.lowercased() == String(parent.dropFirst().dropLast()),
+                          let refs = draft.references, refs.components(separatedBy:" ").allSatisfy({
+                              $0.wholeMatch(of: #/<[a-z0-9_+%!-]+(?:\.[a-z0-9_+%!-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*>/#) != nil
+                          }) else { throw invalid }
+                } else if draft.references != nil { throw invalid }
+            }
+            self.epoch = epoch
+            self.aliases = aliases
+            self.mode = mode
+            self.quote = quote
+            let frames = Self.framed(owner:source.owner,target:t,revision:selection.revision,
+                                     mode:mode,quote:quote,draft:draft)
+            bytes = try encode(["ownerUserId":source.owner,"operationId":operation,"target":t.fields,
+                                "revision":selection.revision,"mode":mode.rawValue,"includeText":quote,
+                                "candidateDigest":CreateProof.sum(frames),"attachments":[] as [String]])
+            proof = CreateProof(operation:operation,hash:CreateProof.sum(bytes))
+            guard proof.current else { throw invalid }
+        }
+    }
+
+    public let windowID = UUID()
+    var sourceReview: SourceReview?
+    public var sourceReviewID: UUID? { sourceReview?.id }
+    public internal(set) var sourceCreationWindow: UUID?
+
     public enum State: Sendable {
-        case idle, loading, editing, review, noReceipt, saving, confirmed, unknown, expired, changed, unavailable, source, candidate
+        case idle, loading, editing, review, noReceipt, saving, confirmed, unknown, expired, changed, unavailable, source, candidate, creating
     }
     public internal(set) var state: State = .idle
     public internal(set) var pendingID: String?

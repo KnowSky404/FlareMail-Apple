@@ -1890,6 +1890,59 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(reopened.staticTexts["Retained text"].exists)
     }
 
+    @MainActor func testSourceDraftReviewAndRecovery() throws {
+        let app = try compositionApp("inbox")
+        func savePreview(cancelFirst: Bool) throws {
+            let button = app.buttons["dc-create"]
+            let bar = app.navigationBars["Draft preparation"]
+            _ = try XCTUnwrap(bar.waitForExistence(timeout:8) ? bar : nil)
+            for _ in 0..<6 {
+                if button.exists && button.isHittable { break }
+                let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+                anchor.withOffset(CGVector(dx:0,dy:330)).press(forDuration:0.08,
+                    thenDragTo:anchor.withOffset(CGVector(dx:0,dy:32)))
+            }
+            _ = try XCTUnwrap(button.exists && button.isHittable ? button : nil)
+            if !cancelFirst {
+                let quote = app.staticTexts["dc-quote-text"]
+                XCTAssertTrue(quote.waitForExistence(timeout:6))
+                XCTAssertEqual(quote.label,"\n\n---------- Forwarded message ----------\nSample body")
+            }
+            button.tap()
+            if cancelFirst {
+                app.alerts.buttons["Cancel"].tap()
+                XCTAssertTrue(button.isHittable)
+                XCTAssertFalse(app.staticTexts["dc-create-unknown"].exists)
+                button.tap()
+            }
+            app.alerts.buttons["Create draft"].tap()
+        }
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        XCTAssertEqual(app.staticTexts["dc-result"].label,"Re: Field notes")
+        XCTAssertTrue(app.staticTexts["sender@example.test"].exists)
+        XCTAssertTrue(app.staticTexts["copy@example.test"].exists)
+        try savePreview(cancelFirst:true)
+        XCTAssertTrue(app.staticTexts["dc-create-unknown"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["dc-create"].exists)
+        try compositionTap(app,"dc-create-check")
+        XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
+        try compositionTap(app,"dc-close")
+        try compositionTap(app,"dc-open")
+        try compositionTap(app,"Forward")
+        app.switches["dc-quote"].switches.firstMatch.tap()
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        XCTAssertEqual(app.staticTexts["dc-result"].label,"Fwd: Field notes")
+        XCTAssertFalse(app.staticTexts["sender@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
+        try savePreview(cancelFirst:false)
+        XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["Send"].exists)
+        try compositionTap(app,"dc-close")
+        XCTAssertFalse(app.staticTexts["dc-quote-text"].exists)
+    }
+
     @MainActor func testCompositionEditReviewAndSave() throws {
         let app = try compositionApp("drafts")
         let subject = app.textFields["dc-subject"]

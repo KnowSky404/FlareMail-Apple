@@ -1213,7 +1213,7 @@ extension SelfHostedInbox {
 import CryptoKit
 
 private actor CompositionFixture {
-    private var creationReceipt: (operation:String,hash:String,json:String)?
+    private var creationReceipts: [String:(hash:String,json:String)] = [:]
     private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
     private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
     private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"owner@example.test","senderAddressId":"addr","toEmail":"reader@example.test","subject":"Draft","body":"","sentAt":"2026-08-19T00:00:00Z","read":true,"starred":false,"entityKind":"draft","deliveryStatus":"draft","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"c4d5a345-e7d4-4ec5-a634-31b76f74616a"}"#
@@ -1238,17 +1238,29 @@ private actor CompositionFixture {
         guard url.path.hasPrefix(path) else { return nil }
         let invalid = PREPasswordSession.Reply(status:400,body:Data())
         if url.path == path + "/create/senders", request.httpMethod == "GET" { return ok(newSenders) }
-        if url.path == path + "/create" {
-            if request.httpMethod == "GET", let receipt = creationReceipt,
-               request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == receipt.operation,
+        let source = url.path == path + "/create/from-source"
+        if source || url.path == path + "/create" {
+            if !source, request.httpMethod == "GET",
+               let key = request.value(forHTTPHeaderField:"X-Composition-Operation-Id"),
+               let receipt = creationReceipts[key],
                request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == receipt.hash {
                 return ok(receipt.json)
             }
-            guard request.httpMethod == "POST", creationReceipt == nil,
+            guard request.httpMethod == "POST",
                   let bytes = request.httpBody, let input = try? checkedWireObject(bytes),
-                  let operation = input["operationId"] as? String, let issued = Int(operation.prefix(10)),
-                  (input["from"] as? [String:String])?["addressId"] == "addr",
-                  (input["subject"] as? String)?.contains("probe") == true else { return invalid }
+                  let operation = input["operationId"] as? String, creationReceipts[operation] == nil,
+                  let issued = Int(operation.prefix(10))
+            else { return invalid }
+            if source {
+                guard Set(input.keys) == ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"],
+                      input["ownerUserId"] as? String == "owner", let mode = input["mode"] as? String,
+                      ["replyAll","forward"].contains(mode), input["includeText"] as? Bool == (mode == "forward"),
+                      (input["target"] as? [String:String])?["id"] == "email:mail-1",
+                      (input["attachments"] as? [String])?.isEmpty == true else { return invalid }
+            } else {
+                guard (input["from"] as? [String:String])?["addressId"] == "addr",
+                      (input["subject"] as? String)?.contains("probe") == true else { return invalid }
+            }
             let hash = CreateProof.sum(bytes)
             let format = ISO8601DateFormatter()
             format.formatOptions.insert(.withFractionalSeconds)
@@ -1259,7 +1271,8 @@ private actor CompositionFixture {
                 else { return invalid }
                 return .init(status:401,body:Data())
             }
-            creationReceipt = (operation,hash,json)
+            creationReceipts[operation] = (hash,json)
+            if source && input["mode"] as? String == "forward" { return ok(json) }
             return .init(status:503,body:Data())
         }
         guard let data = request.httpBody, let body = try? checkedWireObject(data),

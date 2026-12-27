@@ -150,6 +150,18 @@ private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSele
         try Composition.Candidate.parse(bytes(wire),source:attached,mode:.forward,quote:true,pins:[pin],own:["owner@example.test"])
     }
     #expect(try forward(verified).attachments == attached.attachments)
+    var directory = IdentityCounts()
+    directory.options = try IdentityCounts.catalog(bytes(dcDirectory))
+    let address = try #require(directory.options.first { $0.kind == .address })
+    var page = IdentityMail(scope:.inbox,category:.all)
+    try page.receive(bytes(inboxDC),option:address,directory:directory)
+    let original = try #require(page.rows.first?.compositionSource)
+    let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+    let withFile = try forward(verified)
+    #expect(throws:(any Error).self) {
+        try Composition.SourceReview(source:original,selection:attached,draft:withFile,mode:.forward,
+                                     quote:true,aliases:[],epoch:UUID(),operation:operation)
+    }
     for (field,replacement) in [("\"one\"","\"two\""),("v3.a","v3.b"),("i3.a","i3.b"),
                                 ("\"sha256\":\"a","\"sha256\":\"b")] {
         let altered = verified.replacingOccurrences(of:field,with:replacement)
@@ -162,6 +174,9 @@ private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSele
 }
 
 private actor DCServer {
+    let host: String
+    init(host: String = "composition.synthetic.example") { self.host = host }
+
     var signedIn = false
     // A relaunched ephemeral client has no cookie. Preserve server receipts.
     func newClient() { signedIn = false }
@@ -177,7 +192,7 @@ private actor DCServer {
     func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
         let url = try #require(request.url)
         let method = request.httpMethod
-        #expect(url.host == "composition.synthetic.example")
+        #expect(url.host == host)
         func result(_ body: String, _ status: Int = 200) -> PREPasswordSession.Reply {
             .init(status: status, body: bytes(body))
         }
@@ -216,7 +231,7 @@ private actor DCServer {
             if mode == "badlookup" { return result(rejection,400) }
             return result(value)
         }
-        #expect(request.value(forHTTPHeaderField:"Origin") == "https://composition.synthetic.example")
+        #expect(request.value(forHTTPHeaderField:"Origin") == "https://" + host)
         let data = try #require(request.httpBody)
         let fields = try checkedWireObject(data)
         if url.path == path + "/selection" {
@@ -336,7 +351,9 @@ private actor DCServer {
 private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
 
 private actor NewServer {
-    let base = DCServer()
+    let base: DCServer
+    init(host: String = "composition.synthetic.example") { base = DCServer(host:host) }
+
     var posts = 0, lookups = 0
     var mode = "ok"
     var result = ""
@@ -363,7 +380,7 @@ private actor NewServer {
         }
         guard url.path.hasPrefix(path) else { return try await base.reply(request) }
         #expect(url.query == nil)
-        #expect(url.host == "composition.synthetic.example")
+        #expect(url.host == base.host)
         #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
         if url.path == path + "/senders" {
             #expect(request.httpMethod == "GET")
@@ -374,7 +391,7 @@ private actor NewServer {
         #expect(url.path == path)
         if request.httpMethod == "POST" {
             posts += 1
-            #expect(request.value(forHTTPHeaderField:"Origin") == "https://composition.synthetic.example")
+            #expect(request.value(forHTTPHeaderField:"Origin") == "https://" + base.host)
             #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/json")
             #expect(request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == nil)
             let body = try #require(request.httpBody)
@@ -557,6 +574,224 @@ private actor NewServer {
         #expect(other.creation.review?.fields.body == "later edit")
         #expect(try ledger.load() == nil)
         #expect(await server.posts == 1)
+    }
+}
+
+@Test func sourceDraftFramingVector() throws {
+    let from = Composition.Identity(addressId:"a",domainId:"d",name:"阿/达",email:"a@example.test",
+                                    canSend:true,canReceive:true)
+    let target = Organization.Target(entityKind:"inbound",id:"email:m",folder:"inbox",addressId:"a",domainId:"d")
+    let draft = Composition.Candidate(from:from,to:[.init(name:"🙂",email:"t@example.test")],cc:[],
+        subject:"Re: e\u{301}",body:"\n\n> A/B\r\n> 中文",inReplyTo:nil,references:nil,attachments:[])
+    let data = Composition.SourceReview.framed(owner:"u",target:target,revision:String(repeating:"0",count:64),
+                                              mode:.replyAll,quote:true,draft:draft)
+    #expect(data.count == 242)
+    var frameCount = 0, rest = data[...]
+    while !rest.isEmpty {
+        let end = try #require(rest.firstIndex(of:58))
+        let width = String(decoding:rest[..<end],as:UTF8.self)
+        let count = try #require(width == "-" ? 0 : Int(width))
+        rest = rest[(end+1)...]
+        try #require(rest.count >= count)
+        rest = rest.dropFirst(count)
+        frameCount += 1
+    }
+    #expect(frameCount == 25)
+    #expect(CreateProof.sum(data) == "81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433")
+}
+
+private actor SourceServer {
+    // Separate independent tests by origin. Both routes within this test must
+    // share the same origin, Owner and cross-window creation epoch.
+    let regular = NewServer(host:"source.synthetic.example")
+    var mode = ""
+    var posts = 0, checks = 0, previews = 0, selections = 0
+    var receipt: String?
+    var hold: CheckedContinuation<Void,Never>?
+    func resume() { hold?.resume(); hold = nil }
+    func set(_ name: String) { mode = name }
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        let path = "/api/workspace/composition/v1"
+        func ok(_ wire: String) -> PREPasswordSession.Reply { .init(status:200,body:bytes(wire)) }
+        if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") == true {
+            #expect(request.httpMethod == "GET")
+            return ok(inboxDC)
+        }
+        if url.path == "/api/workspace/mail-identities", mode == "aliases" {
+            return ok(dcDirectory.replacingOccurrences(of:#""addresses":["#,with:
+                #""addresses":[{"id":"copy","email":"copy@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null},"#))
+        }
+        if url.path == path + "/create", let receipt {
+            checks += 1
+            #expect(request.httpMethod == "GET" && url.query == nil && request.httpBody == nil)
+            for header in ["X-Composition-Operation-Id","X-Composition-Request-SHA256"] {
+                let value = try #require(request.value(forHTTPHeaderField:header))
+                #expect(receipt.contains(value))
+            }
+            if let status = Int(mode) { return .init(status:status,body:Data()) }
+            return ok(receipt)
+        }
+        if !["/selection","/preview","/create/from-source"].contains(where:{ url.path == path + $0 }) {
+            return try await regular.reply(request)
+        }
+        #expect(request.httpMethod == "POST" && url.host == "source.synthetic.example" && url.query == nil)
+        #expect(request.value(forHTTPHeaderField:"Origin") == "https://source.synthetic.example")
+        #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+        #expect(request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == nil)
+        #expect(request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == nil)
+        let data = try #require(request.httpBody)
+        let fields = try checkedWireObject(data)
+        let target = try #require(fields["target"] as? [String:String])
+        if target["entityKind"] == "draft" {
+            #expect(url.path == path + "/selection" && target["id"] == "c9f134cd-1329-4166-8819-1ca5a0b90560")
+            let operation = try #require((checkedWireObject(bytes(receipt ?? ""))["data"] as? [String:Any])?["operation"] as? [String:Any])
+            let date = try #require(operation["updatedAt"] as? String)
+            return ok(draftSelectionDC.replacingOccurrences(of:"draft-1",with:target["id"]!)
+                .replacingOccurrences(of:"2026-08-19T00:00:00Z",with:date)
+                .replacingOccurrences(of:"Draft",with:mode == "changed" ? "Other" : "Re: Field notes"))
+        }
+        #expect(target == ["entityKind":"inbound","id":"email:mail-1","addressId":"addr","domainId":"domain","folder":"inbox"])
+        #expect(fields["ownerUserId"] as? String == "owner")
+        if url.path == path + "/selection" {
+            selections += 1
+            if mode == "stale" { return ok(inboxSelectionDC.replacingOccurrences(of:"3fa385c1",with:"aaaaaaaa")) }
+            if mode == "archive" { return ok(inboxSelectionDC.replacingOccurrences(of:#""archivedAt":null"#,with:#""archivedAt":"2026-09-01T00:00:00Z""#)) }
+            return ok(inboxSelectionDC)
+        }
+        let forward = fields["mode"] as? String == "forward"
+        #expect(fields["includeText"] as? Bool == true)
+        #expect((fields["attachments"] as? [String])?.isEmpty == true)
+        if url.path == path + "/preview" {
+            previews += 1
+            if mode == "changed" { return ok(inboxreplyAllDC.replacingOccurrences(of:"Sample body",with:"Different body")) }
+            return ok(forward ? inboxforwardDC : inboxreplyAllDC)
+        }
+        posts += 1
+        #expect(data.count <= 8192 && !data.starts(with:[0xef,0xbb,0xbf]))
+        #expect(Set(fields.keys) == ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"])
+        let id = try #require(fields["operationId"] as? String)
+        let issued = try #require(Int(id.prefix(10)))
+        let sum = CreateProof.sum(data)
+        #expect(fields["candidateDigest"] as? String != sum)
+        let format = ISO8601DateFormatter()
+        format.formatOptions.insert(.withFractionalSeconds)
+        let now = format.string(from:Date())
+        let wire = #"{"ok":true,"requestId":"fixture","data":{"operation":{"version":1,"ownerUserId":"owner","action":"create","outcome":"committed","entityKind":"draft","folder":"drafts","operationId":"\#(id)","requestSha256":"\#(sum)","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","updatedAt":"\#(now)","attachmentRevision":0,"bodyRevision":null,"expiresAt":\#(issued+86400)}}}"#
+        receipt = wire
+        if mode == "loss" { throw URLError(.timedOut) }
+        if mode == "late" { await withCheckedContinuation { hold = $0 } }
+        if mode == "wrong" { return ok(wire.replacingOccurrences(of:sum,with:String(repeating:"0",count:64))) }
+        if let status = Int(mode) { return .init(status:status,body:Data()) }
+        return ok(wire)
+    }
+}
+
+@Test @MainActor func sourceDraftExplicitConfirmationAndSharedLedger() async throws {
+    for mode in ["reply","forward","disabled","local","revoke","stale","archive","aliases","changed",
+                 "loss","late","401","wrong","409","503","ordinary"] {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = SourceServer()
+        let origin = try SelfHostedOrigin("https://source.synthetic.example")
+        func start() async throws -> SelfHostedInbox {
+            await server.regular.base.newClient()
+            let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+            let model = SelfHostedInbox(origin:origin,session:session)
+            model.compositionRoot = root
+            await model.signIn(username:"fixture",password:"synthetic-only")
+            if mode != "disabled" { model.setMailboxEditsEnabled(true) }
+            return model
+        }
+        func preview(_ model: SelfHostedInbox) async throws {
+            await model.showCountIdentities()
+            let option = try #require(model.identityCounts.options.first { $0.kind == .address })
+            await model.showCounts(for:option)
+            await model.showIdentityMail(.inbox)
+            let row = try #require(model.identityCounts.mail?.rows.first)
+            await model.openComposition(row)
+            await model.previewComposition(mode == "forward" ? .forward : .replyAll,quote:true,files:[],stamp:model.composition.stamp)
+            try #require(model.composition.state == .candidate)
+        }
+        let model = try await start()
+        try await preview(model)
+        #expect(await server.posts == 0)
+        if mode == "disabled" {
+            #expect(model.composition.sourceReviewID == nil)
+            continue
+        }
+        let window = model.composition.windowID
+        let id = try #require(model.composition.sourceReviewID)
+        let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+        let frozen = try #require(model.composition.sourceReview)
+        let other = try await start()
+        await other.openCreation()
+        var fields = DraftCreation.Fields()
+        fields.senderID = "addr"
+        try #require(other.reviewCreation(fields))
+        let ordinary = try #require(other.creation.review?.id)
+        if mode == "ordinary" {
+            await server.regular.set("loss")
+            await other.confirmCreation(ordinary)
+            await model.confirmSourceDraft(id)
+            #expect(await server.posts == 0)
+            #expect(await server.regular.posts == 1)
+            #expect(model.creation.phase == .blocked)
+            #expect(try ledger.load() != nil)
+            continue
+        }
+        if mode == "revoke" { model.setMailboxEditsEnabled(false) }
+        if mode == "local" { model.useLocalCandidate(stamp:model.composition.stamp) }
+        await server.set(mode)
+        let task = Task { await model.confirmSourceDraft(id) }
+        if mode == "late" {
+            for _ in 0..<200 where await server.hold == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.hold != nil)
+            model.closeComposition(windowID:window)
+            await server.resume()
+        }
+        await task.value
+        await model.confirmSourceDraft(id)
+        if ["stale","revoke","local","archive","aliases","changed"].contains(mode) {
+            #expect(await server.posts == 0)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(await server.posts == 1)
+        #expect(await server.previews == 2)
+        if mode == "reply" || mode == "forward" {
+            #expect(model.creation.phase == .committed)
+            if mode == "reply" {
+                await model.checkCreatedVersion()
+                #expect(model.creation.currentVersion == true)
+                await server.set("changed")
+                await model.checkCreatedVersion()
+                #expect(model.creation.currentVersion == false)
+            }
+        } else {
+            if mode == "401" || mode == "late" {
+                #expect(model.composition.candidate == nil && model.creation.receiptID == nil)
+            } else { #expect(model.creation.phase == .unknown) }
+            #expect(try ledger.load() == frozen.proof)
+            let next = try await start()
+            await next.openCreation()
+            #expect(next.creation.phase == .unknown)
+            for code in ["404","409","410","503"] {
+                await server.set(code)
+                await next.lookupCreation()
+                #expect(try ledger.load() == frozen.proof)
+            }
+            await server.set("ok")
+            await next.lookupCreation()
+            #expect(next.creation.phase == .priorCommitted)
+            #expect(await server.checks == 5)
+        }
+        #expect(try ledger.load() == nil)
+        await other.confirmCreation(ordinary)
+        #expect(await server.regular.posts == 0)
+        #expect(await server.posts == 1)
+        model.closeComposition(windowID:window)
+        #expect(model.creation.originalSubject.isEmpty)
     }
 }
 #endif

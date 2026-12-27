@@ -1601,10 +1601,16 @@ public final class SelfHostedInbox {
         await creationStep(.lookup)
     }
 
-    private enum CreationStep { case open, submit(DraftCreation.Review), lookup }
+    private enum CreationStep { case open, submit(DraftCreation.Review), source(Composition.SourceReview), lookup }
+
+    private func creationKey(_ owner: String) -> String {
+        CreateProof.sum(Data((origin.url.absoluteString + "\n" + owner).utf8))
+    }
+
     private func creationStep(_ step: CreationStep) async {
         guard mailboxEditsEnabled, status == .ready, !retired else { return }
         let token = creation.stamp, sessionStamp = generation
+        let sourceWindow = composition.sourceCreationWindow == creation.windowID ? composition.windowID : nil
         creation.phase = .busy
         creation.review = nil
         var pending = false
@@ -1612,6 +1618,10 @@ public final class SelfHostedInbox {
         func check() throws {
             guard !Task.isCancelled, token == creation.stamp, generation == sessionStamp,
                   mailboxEditsEnabled, status == .ready, !retired else { throw CancellationError() }
+            if let sourceWindow {
+                guard composition.windowID == sourceWindow, composition.state == .creating,
+                      let source = composition.source, compositionCurrent(source) else { throw CancellationError() }
+            }
         }
         func directory() async throws -> VerifiedCollection.Directory {
             try check()
@@ -1628,7 +1638,7 @@ public final class SelfHostedInbox {
             let dir = try await directory()
             creation.owner = dir.owner
             let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:dir.owner,root:compositionRoot)
-            let key = CreateProof.sum(Data((origin.url.absoluteString + "\n" + dir.owner).utf8))
+            let key = creationKey(dir.owner)
             let epoch = Self.creationEpochs[key,default:UUID()]
             Self.creationEpochs[key] = epoch
             let proof: CreateProof
@@ -1640,6 +1650,7 @@ public final class SelfHostedInbox {
             }
             if let existing = try ledger.load() {
                 if case .submit = step { creation.phase = .blocked; return }
+                if case .source = step { creation.phase = .blocked; return }
                 if let previous = creation.pendingProof, previous != existing {
                     creation.phase = .blocked
                     return
@@ -1659,25 +1670,47 @@ public final class SelfHostedInbox {
                     creation.phase = .blocked
                     return
                 }
-                guard case .submit(let review) = step else {
+                let original: DraftCreation.Sender
+                let subject: String
+                switch step {
+                case .open:
                     creation.senders = choices
                     creation.epoch = epoch
                     creation.phase = .editing
                     return
+                case .lookup: throw PREPasswordSession.Failure.invalidResponse
+                case .submit(let review):
+                    guard epoch == creation.epoch, review.proof.current,
+                          choices.contains(where: { $0.matches(review.sender) })
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    proof = review.proof
+                    original = review.sender
+                    subject = review.fields.subject
+                    route = .create(review)
+                case .source(let review):
+                    guard sourceWindow != nil, epoch == review.epoch,
+                          let candidate = composition.candidate,
+                          let sender = choices.first(where: { $0.id == candidate.from.id }),
+                          sender.domainId == candidate.from.domainId, sender.email == candidate.from.email,
+                          sender.name.utf8.elementsEqual(candidate.from.name.utf8)
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    try await recheckSource(review,check:check,directory:directory)
+                    try check()
+                    guard Self.creationEpochs[key] == epoch, try ledger.load() == nil,
+                          (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued)
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    proof = review.proof
+                    original = sender
+                    subject = candidate.subject
+                    route = .createSource(review)
                 }
-                guard epoch == creation.epoch, review.proof.current,
-                      choices.contains(where: { $0.matches(review.sender) }) else {
-                    throw PREPasswordSession.Failure.invalidResponse
-                }
-                proof = review.proof
                 try ledger.reserve(proof)
                 creation.pendingProof = proof
                 creation.reservedHere = true
-                creation.original = review.sender
-                creation.originalSubject = review.fields.subject
+                creation.original = original
+                creation.originalSubject = subject
                 Self.creationEpochs[key] = UUID()
                 pending = true
-                route = .create(review)
             }
             try check()
             let response = try await session.compose(route)
@@ -1742,7 +1775,61 @@ public final class SelfHostedInbox {
     public private(set) var composition = Composition()
     var compositionRoot: URL?
 
-    public func closeComposition() { composition = Composition() }
+    public func closeComposition(windowID: UUID) {
+        if composition.windowID == windowID { closeComposition() }
+    }
+
+    private func closeComposition() {
+        if let id = composition.sourceCreationWindow { closeCreation(windowID:id) }
+        composition = Composition()
+    }
+
+    public func useLocalCandidate(stamp: UUID) {
+        guard composition.stamp == stamp, composition.state == .candidate else { return }
+        composition.sourceReview = nil
+    }
+
+    public func confirmSourceDraft(_ id: UUID) async {
+        guard composition.state == .candidate, let review = composition.sourceReview, review.id == id,
+              let source = composition.source, compositionCurrent(source), mailboxEditsEnabled,
+              creation.phase == .idle, !Task.isCancelled else { return }
+        composition.sourceReview = nil
+        composition.sourceCreationWindow = creation.windowID
+        composition.state = .creating
+        creation.owner = source.owner
+        await creationStep(.source(review))
+    }
+
+    private func recheckSource(_ review: Composition.SourceReview, check: () throws -> Void,
+                               directory: () async throws -> VerifiedCollection.Directory) async throws {
+        guard let source = composition.source, let selected = composition.selection,
+              review.proof.current else { throw PREPasswordSession.Failure.invalidResponse }
+        let response = try await session.compose(.selection(source.request()))
+        try check()
+        guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        let dir = try await directory()
+        try check()
+        let fresh = try Composition.Selection.parse(response.body,source:source,directory:dir)
+        guard fresh == selected, fresh.archivedAt == nil else { throw PREPasswordSession.Failure.invalidResponse }
+        let request = try Composition.Candidate.request(fresh,mode:review.mode,quote:review.quote,pins:[])
+        let result = try await session.compose(.preview(request))
+        try check()
+        guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        let data = try await session.organizationDirectory()
+        try check()
+        var validator = Organization()
+        try validator.checkDirectory(data)
+        let current = try VerifiedCollection.Directory(data)
+        let own = Set(try IdentityCounts.catalog(data).filter { $0.kind == .address }.map { $0.name.lowercased() })
+        guard own == review.aliases, current.owner == source.owner, fresh.from.matches(current)
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        let candidate = try Composition.Candidate.parse(result.body,source:fresh,mode:review.mode,
+                                                         quote:review.quote,pins:[],own:own)
+        let frozen = try Composition.SourceReview(source:source,selection:fresh,draft:candidate,mode:review.mode,
+                                                   quote:review.quote,aliases:own,epoch:review.epoch,
+                                                   operation:review.proof.operation)
+        guard frozen.bytes == review.bytes else { throw PREPasswordSession.Failure.invalidResponse }
+    }
 
     private func compositionCurrent(_ source: Composition.Source) -> Bool {
         guard !retired, status == .ready, let page = identityCounts.mail,
@@ -1812,6 +1899,16 @@ public final class SelfHostedInbox {
         guard !retired, status == .ready, !Task.isCancelled else { return }
         let grant = fixtureTriageScope, stamp = UUID(), source = composition.source
         let previous = composition.selection
+        // Observe before the first suspension so a concurrent reservation invalidates this preview.
+        var previewEpoch: UUID?
+        if case .preview = step, let source, mailboxEditsEnabled, source.archive == nil,
+           let ledger = try? OperationLedger<CreateProof>(origin:origin.url,owner:source.owner,root:compositionRoot),
+           (try? ledger.load() == nil) == true {
+            let key = creationKey(source.owner)
+            let epoch = Self.creationEpochs[key,default:UUID()]
+            Self.creationEpochs[key] = epoch
+            previewEpoch = epoch
+        }
         composition.stamp = stamp
         composition.review = nil
         composition.state = .loading
@@ -1892,6 +1989,12 @@ public final class SelfHostedInbox {
                     guard fresh == own else { throw PREPasswordSession.Failure.invalidResponse }
                     composition.candidate = try Composition.Candidate.parse(result.body,source:current,mode:mode,
                                                                           quote:quote,pins:pins,own:fresh)
+                    if let epoch = previewEpoch, epoch == Self.creationEpochs[creationKey(source.owner)],
+                       let candidate = composition.candidate, pins.isEmpty, creation.phase == .idle {
+                        let op = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+                        composition.sourceReview = try? .init(source:source,selection:current,draft:candidate,
+                            mode:mode,quote:quote,aliases:fresh,epoch:epoch,operation:op)
+                    }
                     finish(.candidate)
                     return
                 case .save(let review):
