@@ -1512,3 +1512,7 @@ ordered set. A pending record blocks further attachment changes and edits to
 that draft. Check only the original receipt until it confirms the operation.
 Files provider behavior and Data Protection require physical-device acceptance.
 Binary export and sending are separate scopes.
+
+## D · Single-file export v4 · C3 / R3
+
+[Single-file export](BINARY_EXPORT.md) uses the dedicated Web #80 route from an eligible ordinary Inbox or Sent detail. Each download requires explicit confirmation. Saving to Files requires another action and a fresh check of the same source. Legacy servers, ambiguous evidence, inactive addresses, stale objects and mismatched bytes stop here. This adds no rendering, batch export, mailbox edits or attachment support for search, draft or archived results. Deployment, Files providers and physical-device privacy checks remain open.

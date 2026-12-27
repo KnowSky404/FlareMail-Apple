@@ -294,6 +294,9 @@ struct NativeMailReader: View {
                                      index: index, active: $activeFile)
                         .id(files.page)
                 }
+                if let files, let file = files.model.inboxExport(index,rowID:summary.id,pageToken:files.page) {
+                    BinaryExportButton(model:files.model,file:file,page:files.page)
+                }
                 #endif
             }
             if files == nil {

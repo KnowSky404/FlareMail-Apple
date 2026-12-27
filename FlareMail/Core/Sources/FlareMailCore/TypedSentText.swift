@@ -97,7 +97,9 @@ struct SentDetailTarget: Sendable, Equatable {
               value.ownerUserId.utf8.elementsEqual(owner.utf8), value.id.utf8.elementsEqual(id.utf8),
               value.body.utf8.count <= 256 * 1024, value.bodyState == (value.body.isEmpty ? "empty" : "text")
         else { throw PREPasswordSession.Failure.invalidResponse }
-        return SentMessageContent(text: value.body, attachments: isSearch ? nil : value.attachments.files)
+        var content = SentMessageContent(text: value.body, attachments: isSearch ? nil : value.attachments.files)
+        content.exportProjection = !isSearch && (try? checkedWireObject(bytes,limit:2*1024*1024)) != nil
+        return content
     }
 }
 #endif

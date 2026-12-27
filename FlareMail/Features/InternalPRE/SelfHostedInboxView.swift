@@ -1650,7 +1650,7 @@ struct SelfHostedInboxView: View {
     private var automaticReadScope: AutomaticReadScope? {
         guard scenePhase == .active, workspaceTab == .mail, !folderDrawerOpen, !signingOut,
               !showFixtureChoices, !editorPresentationBusy,
-              let route = readerRoute, route.model.automaticReadEnabled,
+              let route = readerRoute, route.model.automaticReadEnabled, route.model.binaryExport == nil,
               route.model.showsFixtureTriage, route.folder == .inbox,
               let row = scopedSummary(route), row.source == .inbound, !row.read,
               phase(for: route).isReady else { return nil }
@@ -1707,7 +1707,8 @@ struct SelfHostedInboxView: View {
         let token = route.reader.fixtureTriagePageToken
         guard phase(for: route).isReady, route.folder == .inbox, route.query.isEmpty,
               route.reader.attachments.indices.contains(where: {
-                  route.model.canCheckInboundFile($0, rowID: route.rowID, pageToken: token)
+                  route.model.canCheckInboundFile($0, rowID: route.rowID, pageToken: token) ||
+                  route.model.inboxExport($0,rowID:route.rowID,pageToken:token) != nil
               }) else { return nil }
         return .init(model: route.model, page: token) {
             readerRoute?.id == route.id && phase(for: route).isReady &&
@@ -3703,6 +3704,9 @@ private struct SentAttachmentReview: View {
                     .font(.system(.footnote, design: .monospaced))
                     .fixedSize(horizontal: false, vertical: true)
                 if file.supportsTextDownload { controls(index, file) }
+                if let source = model.sentExport(details,pageToken:pageToken,content:content,index:index) {
+                    BinaryExportButton(model:model,file:source,page:pageToken)
+                }
             }
         }
     }
@@ -6821,5 +6825,166 @@ private struct MessageLabelEditor: View {
             failed = choices == nil
         }
     }
+}
+#endif
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+/// Only the active row owns a modal. No preview or byte request on mount.
+struct BinaryExportButton: View {
+    let model: SelfHostedInbox
+    let file: ExportSource
+    let page: UUID
+    @Environment(\.scenePhase) private var phase
+    @State private var window: ExportWindow?
+
+    var body: some View {
+        Button("Review file export") {
+            guard phase == .active, window == nil else { return }
+            window = model.beginExport(file,page:page)
+        }
+        .buttonStyle(.borderless)
+        .frame(minHeight:44)
+        .accessibilityValue(Text(verbatim:file.filename))
+        .accessibilityIdentifier("export-review")
+        .sheet(item:$window) { opening in
+            BinaryExportPanel(model:model,opening:opening)
+        }
+        .onDisappear { if let window { model.endExport(window) } }
+    }
+}
+
+private struct BinaryExportPanel: View {
+    let model: SelfHostedInbox
+    let opening: ExportWindow
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
+    @State private var task: Task<Void,Never>?
+    @State private var picking = false
+    @State private var closing = false
+    private var active: Bool { !closing && model.exportIsCurrent(opening) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if active && scene == .active {
+                    Section {
+                        Text(verbatim:model.origin.url.absoluteString).font(.caption)
+                        Text(verbatim:opening.source.filename).font(.headline)
+                        Text(verbatim:opening.source.mime)
+                        LabeledContent("Size in bytes") { Text(verbatim:String(opening.source.size)) }
+                        if let digest = opening.sha256 {
+                            Text("Expected SHA-256").font(.subheadline)
+                            Text(verbatim:digest).font(.caption.monospaced())
+                                .fixedSize(horizontal:false,vertical:true)
+                        }
+                    }
+                    Section {
+                        Text("Matching file details do not mean the file is safe to open.")
+                            .font(.footnote)
+                        switch opening.phase {
+                        case .review:
+                            Button("Confirm download") {
+                                task = Task {
+                                    if active && scene == .active { await model.confirmDownload(opening) }
+                                }
+                            }.accessibilityIdentifier("export-download")
+                        case .verified:
+                            Text("Size and SHA-256 verified. Only save files you trust.")
+                                .accessibilityIdentifier("export-verified")
+                            Button("Save to Files") {
+                                task = Task {
+                                    guard active, scene == .active else { return }
+                                    await model.prepareFilesCopy(opening)
+                                    guard active, scene == .active, !Task.isCancelled else { close(); return }
+                                    if opening.pickerSource != nil { picking = true }
+                                }
+                            }.accessibilityIdentifier("export-save")
+                        case .unavailable:
+                            Text("Could not verify this file. Reopen the message to check the current version.")
+                                .accessibilityIdentifier("export-unavailable")
+                        case .closed: EmptyView()
+                        default: ProgressView()
+                        }
+                    }
+                }
+            }
+            .privacySensitive()
+            .navigationTitle("File export")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button("Cancel") { close() }.accessibilityIdentifier("export-cancel")
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+        .task {
+            guard active && scene == .active else { close(); return }
+            await model.checkExport(opening)
+        }
+        .task {
+            do { try await Task.sleep(until:opening.deadline,clock:.continuous) }
+            catch { return }
+            close()
+        }
+        .sheet(isPresented:$picking,onDismiss:close) {
+            if active, let url = opening.pickerSource {
+                picker(url)
+            }
+        }
+        .onChange(of:active) { _, current in if !current { close() } }
+        .onChange(of:scene) { _, next in
+            if next == .background || (next != .active && !picking) { close() }
+        }
+        .onDisappear { if !picking { clear() } }
+    }
+
+    @ViewBuilder private func picker(_ url: URL) -> some View {
+        #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--fixture-binary-export") {
+            // Exercise the protected staging path and cancellation without
+            // ever presenting the device's real document providers in tests.
+            Button("Cancel simulated export") { close() }.accessibilityIdentifier("export-cancel-fixture")
+        } else {
+            FilesCopyPicker(source:url,finish:close)
+        }
+        #else
+        FilesCopyPicker(source:url,finish:close)
+        #endif
+    }
+
+    private func clear() {
+        task?.cancel()
+        task = nil
+        picking = false
+        model.endExport(opening)
+    }
+
+    private func close() {
+        guard !closing else { return }
+        closing = true
+        clear()
+        dismiss()
+    }
+}
+
+private struct FilesCopyPicker: UIViewControllerRepresentable {
+    let source: URL
+    let finish: @MainActor () -> Void
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: @MainActor () -> Void
+        init(_ finish: @escaping @MainActor () -> Void) { self.finish = finish }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting:[source],asCopy:true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }
 #endif
