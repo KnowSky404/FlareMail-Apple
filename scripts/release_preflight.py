@@ -128,6 +128,7 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
         "session route": "/api/workspace/session",
     }
     triage = {
+        "managed identity directory": "/api/workspace/mail-identities",
         "scoped mutation route": "/api/workspace/mailbox/mutate",
         "per-session opt-in": "Allow mailbox changes for this session",
         "plain-text draft entry": "New plain-text draft",
@@ -139,7 +140,7 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
         "explicit send confirmation": "Send confirmed message",
         "durable outbound sentinel": "FlareMailOutboundWriteAhead-v1",
         "outbound receipt type": "InternalSendReceipt",
-        "authoritative sender lookup": "/api/workspace/mail-identities",
+        "outbound request type": "InternalSendPayload",
     }
     if outbound:
         required.update(delivery)
@@ -162,12 +163,16 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
         "logout delay test host": "logout-delay.synthetic.example",
         "large list test host": "large-list.synthetic.example",
         "read expiry delay test host": "read-expiry-delay.synthetic.example",
+        "simulated export picker": "Cancel simulated export",
+        "binary fixture selector": "--fixture-binary-export",
         "outbound simulator storage probe": "Storage probe passed",
     })
     if not feature and not outbound:
         excluded.update(triage)
     if not outbound:
         excluded.update(delivery)
+        # Swift can inline this short string. Its presence is a veto, but
+        # its absence cannot prove the send path was compiled out.
         excluded["send mutation path"] = "/api/send"
     for label, marker in excluded.items():
         if marker in strings or marker in imports:
@@ -189,10 +194,18 @@ def verify_self_hosted_app(app, market, build, *, private_hosts=(), feature=Fals
     strings = subprocess.check_output(["/usr/bin/strings", "-a", str(binary)], text=True, errors="replace")
     imports = subprocess.check_output(["/usr/bin/nm", "-u", str(binary)], text=True, errors="replace")
     verify_self_hosted_profile(strings, imports, private_hosts=private_hosts, feature=feature, outbound=outbound)
-    verify_privacy_manifest(app, outbound=outbound)
+    verify_file_imports(imports, files=feature or outbound)
+    verify_privacy_manifest(app, feature=feature, outbound=outbound)
 
 
-def verify_privacy_manifest(app, *, outbound=False):
+def verify_file_imports(imports, *, files):
+    """Check known Release Mach-O markers. Source review establishes their purposes."""
+    found = set(re.findall(r"(?m)^\s*_(fstatat|fstat|lstat|stat)(?:\$[A-Za-z0-9_]+)?\s*$", imports))
+    if found != ({"fstat", "fstatat", "lstat"} if files else set()):
+        raise ValueError("unexpected file metadata imports for this build profile")
+
+
+def verify_privacy_manifest(app, *, feature=False, outbound=False):
     """Require exactly the reason entries used by this build profile."""
     manifest = app / "PrivacyInfo.xcprivacy"
     if app.is_symlink() or not app.is_dir():
@@ -220,10 +233,10 @@ def verify_privacy_manifest(app, *, outbound=False):
         "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
         "NSPrivacyAccessedAPITypeReasons": ["CA92.1"],
     }]
-    if outbound:
+    if feature or outbound:
         reasons.append({
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
-            "NSPrivacyAccessedAPITypeReasons": ["C617.1"],
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1", "3B52.1"],
         })
     if privacy != {"NSPrivacyAccessedAPITypes": reasons}:
         raise ValueError("unexpected required-reason manifest for this build profile")

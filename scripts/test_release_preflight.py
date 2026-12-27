@@ -9,7 +9,7 @@ from unittest.mock import patch
 from release_preflight import (
     candidate_version, load_private_host_denylist, main, precedence,
     project_settings, verify_bundle, verify_self_hosted_profile, verify_privacy_manifest,
-    verify_ordinary_bundle,
+    verify_ordinary_bundle, verify_file_imports,
 )
 
 
@@ -65,7 +65,7 @@ class ReleasePreflightTests(unittest.TestCase):
         }
         timestamp = {
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
-            "NSPrivacyAccessedAPITypeReasons": ["C617.1"],
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1", "3B52.1"],
         }
         with tempfile.TemporaryDirectory() as temp:
             app = Path(temp)
@@ -77,6 +77,14 @@ class ReleasePreflightTests(unittest.TestCase):
                 verify_privacy_manifest(app, outbound=outbound)
                 with self.assertRaisesRegex(ValueError, "unexpected required-reason"):
                     verify_privacy_manifest(app, outbound=not outbound)
+            verify_privacy_manifest(app, feature=True)
+            for codes in (["C617.1"], ["3B52.1"], ["C617.1", "3B52.1", "3B52.1"],
+                          ["C617.1", "3B52.1", "DDA9.1"], ["3B52.1", "C617.1"]):
+                wrong = dict(timestamp, NSPrivacyAccessedAPITypeReasons=codes)
+                path.write_bytes(plistlib.dumps({"NSPrivacyAccessedAPITypes": [user_defaults, wrong]}))
+                for opts in ({"feature": True}, {"outbound": True}):
+                    with self.subTest(codes=codes, opts=opts), self.assertRaises(ValueError):
+                        verify_privacy_manifest(app, **opts)
             malformed = (
                 {},
                 {"NSPrivacyAccessedAPITypes": []},
@@ -151,6 +159,14 @@ class ReleasePreflightTests(unittest.TestCase):
             (app / "OutsideLink").symlink_to(outside_dir, target_is_directory=True)
             verify_privacy_manifest(app)
 
+    def test_file_imports_follow_release_profile(self):
+        markers = "  _fstat\n_lstat$INODE64\n_fstatat\n"
+        verify_file_imports(markers, files=True)
+        verify_file_imports("_fstatfs\n", files=False)
+        for imports, files in [(markers, False), ("_stat", False), ("_fstat", True), ("", True)]:
+            with self.subTest(imports=imports, files=files), self.assertRaises(ValueError):
+                verify_file_imports(imports, files=files)
+
     def test_semver_order(self):
         values = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta",
                   "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11",
@@ -211,14 +227,16 @@ class ReleasePreflightTests(unittest.TestCase):
     def test_internal_feature_requires_opt_in_and_excludes_fixture_paths(self):
         strings = ("HTTPS service address\n/detail\n/api/workspace/mailbox\n"
                     "/api/workspace/session\n/api/workspace/mailbox/mutate\n/api/workspace/drafts\nNew plain-text draft\n"
-                    "Allow mailbox changes for this session")
+                    "Allow mailbox changes for this session\n/api/workspace/mail-identities")
         self.verify_profile(strings, "URLSession", feature=True)
+        with self.assertRaises(ValueError):
+            self.verify_profile(strings.replace("/api/workspace/mail-identities", ""), "URLSession", feature=True)
         with self.assertRaises(ValueError):
             self.verify_profile(strings, "URLSession")
         with self.assertRaises(ValueError):
             self.verify_profile(strings.replace("Allow mailbox changes for this session", ""),
                                        "URLSession", feature=True)
-        for marker in ("/__native_fake_delivery/test", "Mark test message unread", "/api/send", "Save test draft", "logout-delay.synthetic.example", "large-list.synthetic.example", "read-expiry-delay.synthetic.example"):
+        for marker in ("/__native_fake_delivery/test", "Mark test message unread", "/api/send", "InternalSendPayload", "--fixture-binary-export", "Cancel simulated export", "Save test draft", "logout-delay.synthetic.example", "large-list.synthetic.example", "read-expiry-delay.synthetic.example"):
             with self.subTest(marker=marker), self.assertRaises(ValueError):
                 self.verify_profile(strings + "\n" + marker, "URLSession", feature=True)
 
@@ -226,8 +244,12 @@ class ReleasePreflightTests(unittest.TestCase):
         strings = ("HTTPS service address\n/detail\n/api/workspace/mailbox\n"
                    "/api/workspace/session\n/api/workspace/mailbox/mutate\n/api/workspace/drafts\n"
                    "New plain-text draft\nAllow mailbox changes for this session\n"
-                   "Send confirmed message\nFlareMailOutboundWriteAhead-v1\nInternalSendReceipt\n/api/workspace/mail-identities")
+                   "Send confirmed message\nFlareMailOutboundWriteAhead-v1\nInternalSendReceipt\n/api/workspace/mail-identities\nInternalSendPayload")
         self.verify_profile(strings, "URLSession", outbound=True)
+        for marker in ("InternalSendPayload", "InternalSendReceipt", "Send confirmed message",
+                       "FlareMailOutboundWriteAhead-v1", "/api/workspace/mail-identities"):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                self.verify_profile(strings.replace(marker, ""), "URLSession", outbound=True)
         with self.assertRaises(ValueError):
             self.verify_profile(strings, "URLSession", feature=True)
         with self.assertRaises(ValueError):
