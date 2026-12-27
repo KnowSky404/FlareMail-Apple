@@ -1496,4 +1496,10 @@ is no local reset or automatic retry. In the original window, Check current
 draft version reads a fresh typed selection with the original sender after a
 matching commit. On relaunch only the historical receipt is available. Choose
 the original managed address in Mail by identity to inspect the current row.
-Candidate saving, attachments, export and sending remain separate scopes.
+## B · Save a confirmed source preview · C3 / R3
+
+[B1–B4](DRAFT_CREATE.md#confirmed-source-draft--b-v1) cover an explicit
+Reply all or Forward preview, text-only creation and shared A/B receipt
+recovery. Only the original typed, unarchived Inbox or Sent selection
+qualifies. Local edits and selected file references cannot be submitted.
+Attachment management, export and delivery remain separate scopes.

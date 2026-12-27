@@ -1259,7 +1259,7 @@ extension PREPasswordSession {
 
     enum CompositionRoute: Sendable {
         case selection(Data), preview(Data), save(Composition.Review), lookup(CompositionProof)
-        case createSenders, create(DraftCreation.Review), createLookup(CreateProof)
+        case createSenders, create(DraftCreation.Review), createLookup(CreateProof), createSource(Composition.SourceReview)
     }
 
     func compose(_ route: CompositionRoute) async throws -> Reply {
@@ -1273,6 +1273,12 @@ extension PREPasswordSession {
         case .create(let review):
             guard review.proof.current, CreateProof.sum(review.bytes) == review.proof.hash else { throw Failure.invalidResponse }
             request.url = base.appending(path:"create")
+            request.httpMethod = "POST"
+            request.httpBody = review.bytes
+        case .createSource(let review):
+            guard review.proof.current, review.bytes.count <= 8192,
+                  CreateProof.sum(review.bytes) == review.proof.hash else { throw Failure.invalidResponse }
+            request.url = base.appending(path:"create/from-source")
             request.httpMethod = "POST"
             request.httpBody = review.bytes
         case .createLookup(let proof):

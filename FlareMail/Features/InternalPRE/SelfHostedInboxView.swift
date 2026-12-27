@@ -4467,7 +4467,7 @@ private struct SavedRoutingView: View {
 }
 
 private struct CompositionOpening: Identifiable {
-    let id = UUID()
+    let id: UUID
     let row: IdentityMail.Row?
 }
 
@@ -4484,13 +4484,16 @@ private struct CompositionPanel: View {
     @State private var files: [String] = []
     @State private var mode: Composition.Mode = .replyAll
     @State private var candidateAccepted = false
+    @State private var closing = false
+    @State private var confirming = false
+    private var current: Bool { !closing && opening.id == model.composition.windowID }
     @State private var note = ""
     private var page: Composition { model.composition }
 
     var body: some View {
         NavigationStack {
             List {
-                if phase == .active {
+                if current && phase == .active {
                     if let item = page.selection {
                         Section("Selected message") {
                             Text(verbatim:model.origin.url.absoluteString).font(.caption)
@@ -4516,6 +4519,8 @@ private struct CompositionPanel: View {
                         if let source = page.selection { choose(source) }
                     case .candidate:
                         if let result = page.candidate { candidate(result) }
+                    case .creating:
+                        if page.sourceCreationWindow == model.creation.windowID { creationResult }
                     case .confirmed:
                         Text("Draft change confirmed. Refresh to see the latest version.")
                             .accessibilityIdentifier("dc-saved")
@@ -4557,27 +4562,40 @@ private struct CompositionPanel: View {
         }
         .interactiveDismissDisabled()
         .task {
-            guard phase == .active else { close(); return }
+            guard current, phase == .active else { close(); return }
             if let row = opening.row { await model.openComposition(row) }
             else { await model.lookupComposition() }
+            guard current else { return }
             if page.state == .editing, let selection = page.selection { edit = .init(selection) }
             if page.state == .idle { close() }
         }
         .onChange(of: page.state) { _, next in
             if next == .confirmed { edit = nil }
-            if next == .idle { dismiss() }
+            if next == .idle { close() }
         }
         .onChange(of: phase) { _, next in
-            if next == .background { close() }
+            if next == .background || (next != .active && (page.state == .creating || confirming)) { close() }
         }
-        .onDisappear { task?.cancel(); model.closeComposition() }
+        .onDisappear { clearPanel() }
+    }
+
+    private func clearPanel() {
+        closing = true
+        task?.cancel()
+        task = nil
+        edit = nil
+        note = ""
+        files = []
+        invalid = false
+        confirming = false
+        candidateAccepted = false
+        discarding = false
+        model.closeComposition(windowID:opening.id)
     }
 
     private func close() {
-        task?.cancel()
-        edit = nil
-        note = ""
-        model.closeComposition()
+        guard !closing else { return }
+        clearPanel()
         dismiss()
     }
 
@@ -4758,22 +4776,81 @@ private struct CompositionPanel: View {
     }
 
     @ViewBuilder private func candidate(_ result: Composition.Candidate) -> some View {
-        Text("Local only. No server draft, file transfer or delivery.").accessibilityIdentifier("dc-local")
+        Text("Preview only. Nothing has been saved or sent.").accessibilityIdentifier("dc-local")
         Text(verbatim:result.subject).accessibilityIdentifier("dc-result")
         people("To",result.to)
         people("Cc",result.cc)
-        if let thread = result.inReplyTo { Text(verbatim:thread) }
-        if let refs = result.references { Text(verbatim:refs) }
+        LabeledContent("From") { Text(verbatim:result.from.name + " <" + result.from.email + ">") }
+        if let thread = result.inReplyTo { LabeledContent("In reply to") { Text(verbatim:thread) } }
+        if let refs = result.references { LabeledContent("References") { Text(verbatim:refs) } }
         attachments(result.attachments)
         if candidateAccepted {
             TextEditor(text:$note).frame(minHeight:160).accessibilityLabel("Plain text")
         } else {
-            Text(verbatim:result.body)
-            Button("Use as local text") { note = result.body; candidateAccepted = true }
+            if !result.body.isEmpty { Text(verbatim:result.body).accessibilityIdentifier("dc-quote-text") }
+            else { Text("Original text excluded") }
+            if !result.attachments.isEmpty {
+                Text("File references stay local. To save text only, close and preview again without files.")
+            } else if let id = page.sourceReviewID {
+                Button("Save preview as draft") { confirming = true }
+                    .accessibilityIdentifier("dc-create")
+                    .alert("Create this draft without sending?",isPresented:$confirming) {
+                        Button("Create draft") {
+                            task = Task {
+                                guard current, phase == .active else { return }
+                                await model.confirmSourceDraft(id)
+                            }
+                        }
+                        Button("Cancel",role:.cancel) {}
+                    } message: {
+                        Text("Save the reviewed text and visible recipients only. No Bcc or attachments.")
+                    }
+            } else if model.mailboxEditsEnabled {
+                Text("Saving unavailable. Check pending creation in Drafts or refresh the original.")
+            } else {
+                Text("To save a preview, enable mailbox changes for this session before opening the message.")
+            }
+            Button("Use as local text") {
+                guard current else { return }
+                model.useLocalCandidate(stamp:page.stamp)
+                note = result.body
+                candidateAccepted = true
+            }.accessibilityIdentifier("dc-use-local")
+        }
+    }
+
+    @ViewBuilder private var creationResult: some View {
+        let state = model.creation
+        switch state.phase {
+        case .busy: ProgressView()
+        case .unknown:
+            Text("Creation unconfirmed. Check the receipt here or in Drafts. Do not repeat.")
+                .accessibilityIdentifier("dc-create-unknown")
+            Button("Check creation receipt") {
+                task = Task {
+                    guard current, phase == .active, page.sourceCreationWindow == model.creation.windowID else { return }
+                    await model.lookupCreation()
+                }
+            }.accessibilityIdentifier("dc-create-check")
+        case .committed:
+            Text("Draft creation confirmed. No mail sent.").accessibilityIdentifier("dc-created")
+            if let id = state.receiptID { Text(verbatim:id).font(.caption.monospaced()) }
+            Text("Open Drafts with the original identity to review current contents.")
+            Button("Check current draft version") {
+                task = Task {
+                    guard current, phase == .active, page.sourceCreationWindow == model.creation.windowID else { return }
+                    await model.checkCreatedVersion()
+                }
+            }.disabled(state.checking)
+            if let matches = state.currentVersion {
+                if matches { Text("The current draft matches the creation version.") }
+                else { Text("Current version unavailable or changed.") }
+            }
+        default:
+            Text("Could not verify creation. Check pending operations in Drafts before preparing another preview.")
         }
     }
 }
-
 
 private struct IdentityCountBrowser: View {
     @State private var composing: CompositionOpening?
@@ -4893,7 +4970,7 @@ private struct IdentityCountBrowser: View {
                         }
                     }
                 } else {
-                    Button("Check draft change receipt") { composing = .init(row:nil) }
+                    Button("Check draft change receipt") { composing = .init(id:model.composition.windowID,row:nil) }
                         .accessibilityIdentifier("dc-recover")
                     options("Domains", state.options.filter { $0.kind == .domain })
                     options("Addresses", state.options.filter { $0.kind == .address })
@@ -5146,7 +5223,7 @@ private struct IdentityCountBrowser: View {
                 if row.canCompose && (!row.isDraft || model.mailboxEditsEnabled) {
                     Button {
                         guard phase == .active else { return }
-                        composing = .init(row:row)
+                        composing = .init(id:model.composition.windowID,row:row)
                     } label: {
                         Text(row.isDraft ? "Edit draft" : "Reply all or forward").frame(minHeight:44)
                     }
