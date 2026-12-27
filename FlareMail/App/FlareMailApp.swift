@@ -2,6 +2,10 @@ import FlareMailCore
 import Foundation
 import SwiftUI
 
+#if (FLAREMAIL_INTERNAL_FIXTURE || FLAREMAIL_SELF_HOSTED_UI_TEST || FLAREMAIL_INTERNAL_FEATURE_UI_TEST) && (!DEBUG || !targetEnvironment(simulator))
+#error("Synthetic mailbox screens require a dedicated Debug simulator configuration.")
+#endif
+
 #if FLAREMAIL_INTERNAL_OUTBOUND && (!FLAREMAIL_INTERNAL_FEATURE || !FLAREMAIL_SELF_HOSTED)
 #error("The outbound candidate requires the genuine internal feature profile.")
 #endif

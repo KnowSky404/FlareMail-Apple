@@ -1,3 +1,4 @@
+#if (os(macOS) && SWIFT_PACKAGE) || (DEBUG && targetEnvironment(simulator) && (FLAREMAIL_INTERNAL_FIXTURE || FLAREMAIL_SELF_HOSTED_UI_TEST || FLAREMAIL_INTERNAL_FEATURE_UI_TEST || FLAREMAIL_OUTBOUND_EDITOR_UI_TEST))
 import Foundation
 import Observation
 
@@ -1764,4 +1765,5 @@ extension SelfHostedInbox {
         return model
     }
 }
+#endif
 #endif

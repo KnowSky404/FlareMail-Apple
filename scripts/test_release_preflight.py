@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import plistlib
 import tempfile
 import unittest
@@ -7,15 +8,108 @@ from pathlib import Path
 from unittest.mock import patch
 
 from release_preflight import (
-    candidate_version, load_private_host_denylist, main, precedence,
+    candidate_version, catalog_keys, load_private_host_denylist, main, precedence,
     project_settings, verify_bundle, verify_self_hosted_profile, verify_privacy_manifest,
-    verify_ordinary_bundle, verify_file_imports,
+    verify_ordinary_bundle, verify_file_imports, verify_release_contents, verify_self_hosted_app,
 )
 
 
 class ReleasePreflightTests(unittest.TestCase):
     def verify_profile(self, strings, imports, **kwargs):
         verify_self_hosted_profile(strings, imports, private_hosts=("excluded.synthetic.invalid",), **kwargs)
+
+    def test_simulator_strings_are_separate_from_shipping_localizations(self):
+        root = Path(__file__).resolve().parents[1] / "FlareMail/Resources"
+        fixture = json.loads((root / "FixtureUI.xcstrings").read_text())["strings"]
+        shared = json.loads((root / "Localizable.xcstrings").read_text())["strings"]
+        self.assertFalse(fixture.keys() & shared.keys())
+        for key in ("Sign in to the fixture", "Practice drafting", "Test actions", "Save test draft"):
+            self.assertTrue(fixture[key]["localizations"]["zh-Hans"]["stringUnit"]["value"])
+        self.assertIn("Review server address", shared)
+        offline = json.loads((root / "OfflineDemoUI.xcstrings").read_text())["strings"]
+        self.assertFalse(offline.keys() & (fixture.keys() | shared.keys()))
+        for key in ("Offline demo", "Sample identity", "Try read-only demo", "Related sample messages"):
+            self.assertTrue(offline[key]["localizations"]["zh-Hans"]["stringUnit"]["value"])
+        for key in ("All messages", "Clear search", "Search messages", "Unread", "Mailbox"):
+            self.assertIn(key, shared)
+
+    def test_release_products_distinguish_demo_and_test_service(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "FlareMail.app"
+            app.mkdir()
+            exe = app / "FlareMail"
+            host = ("excluded.synthetic.invalid",)
+            for marker in ("read-demo.example", "BundledReadDemo", "synthetic+second",
+                           "Your library hold is ready", '{"recipientAddressId":"library-reader"}'):
+                exe.write_bytes(b"\xcf\xfa\xed\xfe" + marker.encode())
+                verify_release_contents(app, online=False)
+                for profile in ({}, {"feature": True}, {"outbound": True}):
+                    with self.subTest(marker=marker, profile=profile), self.assertRaisesRegex(
+                            ValueError, "excluded marker"):
+                        verify_self_hosted_app(app, "0.1.0", "2", private_hosts=host, **profile)
+            for marker in ("PREInboxFixture", "FixtureService", "internal-test-fixture",
+                           "--fixture-inline-reading", "DraftSimulationReceipt-v1"):
+                exe.write_bytes(b"x" * (256 * 1024 - 4) + marker.encode())
+                for online in (False, True):
+                    with self.subTest(marker=marker, online=online), self.assertRaisesRegex(
+                            ValueError, "excluded marker"):
+                        verify_release_contents(app, online=online, private_hosts=host)
+
+    def test_nested_bundle_resources_and_private_hosts_are_checked_discreetly(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "FlareMail.app"
+            folder = app / "zh-Hans.lproj"
+            folder.mkdir(parents=True)
+            resource = folder / "Localizable.strings"
+            host = ("excluded.synthetic.invalid",)
+            shared = {"No matching messages.": "未找到匹配的邮件。", "Clear search": "清除搜索"}
+            resource.write_bytes(plistlib.dumps(shared, fmt=plistlib.FMT_BINARY))
+            verify_release_contents(app, online=True, private_hosts=host)
+            resource.write_bytes(plistlib.dumps({"Sample identity": "示例身份"}, fmt=plistlib.FMT_BINARY))
+            verify_release_contents(app, online=False)
+            with self.assertRaisesRegex(ValueError, "excluded marker"):
+                verify_release_contents(app, online=True, private_hosts=host)
+            for data in (plistlib.dumps({"Practice drafting": "练习撰写"}, fmt=plistlib.FMT_BINARY),
+                         "Sign in to the fixture".encode("utf-16-le"),
+                         "EXCLUDED.SYNTHETIC.INVALID".encode("utf-16-be"),
+                         b"other\x00https://excluded.synthetic.invalid"):
+                resource.write_bytes(data)
+                with self.assertRaises(ValueError) as error:
+                    verify_release_contents(app, online=True, private_hosts=host)
+                self.assertEqual(str(error.exception), "release bundle contains an excluded marker")
+            resource.unlink()
+            link = folder / "resource"
+            link.symlink_to(Path(temp))
+            with self.assertRaisesRegex(ValueError, "nonregular"):
+                verify_release_contents(app, online=True, private_hosts=host)
+
+    def test_each_private_catalog_key_in_a_shared_table_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp)
+            resource = app / "Localizable.strings"
+            host = ("excluded.synthetic.invalid",)
+            for table in ("OfflineDemoUI", "FixtureUI"):
+                for key in catalog_keys(table):
+                    resource.write_bytes(plistlib.dumps({key: "示例"}, fmt=plistlib.FMT_BINARY))
+                    with self.subTest(table=table, key=key):
+                        if table == "OfflineDemoUI":
+                            verify_release_contents(app, online=False)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "excluded marker"):
+                                verify_release_contents(app, online=False)
+                        with self.assertRaisesRegex(ValueError, "excluded marker"):
+                            verify_release_contents(app, online=True, private_hosts=host)
+            resource.unlink()
+            (app / "OfflineDemoUI.strings").write_bytes(plistlib.dumps({}))
+            verify_release_contents(app, online=False)
+            with self.assertRaisesRegex(ValueError, "excluded marker"):
+                verify_release_contents(app, online=True, private_hosts=host)
+
+    def test_fixture_handlers_and_response_markers_in_imports_are_rejected(self):
+        base = "HTTPS service address\n/detail\n/api/workspace/mailbox\n/api/workspace/session"
+        for marker in ("PREInboxFixture", "FixtureService", "read-demo.example", "demo-delivery-issue"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "fixture or offline"):
+                self.verify_profile(base, "URLSession\n" + marker)
 
     def test_local_denylist_is_required_and_validated(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -102,6 +196,14 @@ class ReleasePreflightTests(unittest.TestCase):
                 verify_privacy_manifest(app)
             path.write_bytes(plistlib.dumps({"NSPrivacyAccessedAPITypes": [user_defaults]}))
             (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "2"}))
+            with self.assertRaisesRegex(ValueError, "cannot verify compiled localization"):
+                verify_ordinary_bundle(app, "0.1.0", "2")
+            demo = app / "zh-Hans.lproj" / "OfflineDemoUI.strings"
+            demo.parent.mkdir()
+            demo.write_bytes(plistlib.dumps({"Offline demo": "离线演示"}))
+            with self.assertRaisesRegex(ValueError, "missing offline demo"):
+                verify_ordinary_bundle(app, "0.1.0", "2")
+            demo.write_bytes(plistlib.dumps(dict.fromkeys(catalog_keys("OfflineDemoUI"), "示例")))
             verify_ordinary_bundle(app, "0.1.0", "2")
             path.unlink()
             with self.assertRaisesRegex(ValueError, "exactly one regular"):

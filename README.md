@@ -6,6 +6,8 @@ An open-source native email client for Apple platforms, built with Swift and Swi
 
 ## Status
 
+The [release checks](docs/RELEASE.md#r4--release-fixture-isolation-revision-2) keep the offline sample mailbox in the ordinary app. Online Release builds use the HTTPS server you enter. Synthetic login screens are for dedicated Debug simulator runs only.
+
 A dedicated [Debug Simulator workspace](docs/DRAFT_SIMULATION.md) brings new drafts, reply-all, forwarding, sample attachments and final review together against a local schema 51 fixture. Only the fake gateway can acknowledge a simulation. No email is delivered.
 
 The [privacy manifest guide](docs/FILE_PRIVACY.md) maps each build to its file access. InternalFeature and InternalOutbound share file checks. Only InternalOutbound includes sending.

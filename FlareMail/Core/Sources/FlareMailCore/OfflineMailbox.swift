@@ -1,3 +1,4 @@
+#if (os(macOS) && SWIFT_PACKAGE) || (!FLAREMAIL_SELF_HOSTED && !FLAREMAIL_SELF_HOSTED_UI_TEST && !FLAREMAIL_INTERNAL_FIXTURE)
 import Foundation
 import Observation
 
@@ -273,3 +274,4 @@ public final class OfflineMailbox {
         return message.markingRead()
     }
 }
+#endif
