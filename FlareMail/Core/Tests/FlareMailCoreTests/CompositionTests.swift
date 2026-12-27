@@ -475,6 +475,7 @@ private actor NewServer {
         fields.subject = "Sample title"
         fields.body = "private fixture"
         #expect(model.reviewCreation(fields))
+        let window = model.creation.windowID
         let frozen = try #require(model.creation.review)
         fields.body = "later edit"
         #expect(frozen.fields.body == "private fixture")
@@ -518,6 +519,10 @@ private actor NewServer {
         #expect(other.creation.receiptID == nil)
         await other.openCreation()
         #expect(other.creation.phase == .unknown)
+        model.closeCreation(windowID:window)
+        #expect(model.creation.review == nil)
+        #expect(model.creation.originalSubject.isEmpty)
+        #expect(model.creation.windowID != window)
         let proof = try #require(try ledger.load())
         #expect(proof == frozen.proof)
         let marker = try checkedWireObject(JSONEncoder().encode(proof))
@@ -542,6 +547,13 @@ private actor NewServer {
         await other.openCreation()
         #expect(other.creation.phase == .editing)
         #expect(other.reviewCreation(fields))
+        #expect(other.creation.review?.fields.body == "later edit")
+        let prior = other.creation.windowID
+        other.closeCreation(windowID:prior)
+        #expect(other.creation.review == nil)
+        await other.openCreation()
+        #expect(other.reviewCreation(fields))
+        other.closeCreation(windowID:prior)
         #expect(other.creation.review?.fields.body == "later edit")
         #expect(try ledger.load() == nil)
         #expect(await server.posts == 1)

@@ -1550,7 +1550,12 @@ public final class SelfHostedInbox {
     // Invalidate simultaneous reviews even if another scene already consumed its receipt.
     private static var creationEpochs: [String:UUID] = [:]
 
-    public func closeCreation() { creation = DraftCreation() }
+    private func closeCreation() { creation = DraftCreation() }
+
+    public func closeCreation(windowID: UUID) {
+        guard windowID == creation.windowID else { return }
+        closeCreation()
+    }
 
     public func suspendCreation() {
         switch creation.phase {

@@ -412,6 +412,7 @@ struct CompositionProof: LedgerProof {
 
 // Schema 49. A new draft has neither an existing selection nor a client-assigned draft ID.
 public struct DraftCreation: Sendable {
+    public let windowID = UUID()
     public enum Phase: Sendable { case idle, busy, editing, review, unknown, unavailable, committed, priorCommitted, blocked }
     public struct Sender: Codable, Identifiable, Sendable {
         public let addressId, domainId, name, email: String

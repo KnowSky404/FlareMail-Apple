@@ -444,10 +444,10 @@ struct SelfHostedInboxView: View {
             if !ProcessInfo.processInfo.arguments.contains("--fixture-composition") {
                 InternalPlainTextDraftView(model: editor.model, editor: editor.id).presentationSizing(.page)
             } else {
-                NewDraftSheet(model:editor.model).presentationSizing(.page)
+                NewDraftSheet(model:editor.model,windowID:editor.id).presentationSizing(.page)
             }
             #else
-            NewDraftSheet(model:editor.model).presentationSizing(.page)
+            NewDraftSheet(model:editor.model,windowID:editor.id).presentationSizing(.page)
             #endif
         }
         #if FLAREMAIL_INTERNAL_OUTBOUND
@@ -1997,7 +1997,7 @@ struct SelfHostedInboxView: View {
         guard !editorPresentationBusy, self.model === model, model.reader != nil else { return }
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--fixture-composition") {
-            draftEditor = .init(model:model,id:UUID())
+            draftEditor = .init(model:model,id:model.creation.windowID)
             return
         }
         openingDraft = true
@@ -2016,7 +2016,7 @@ struct SelfHostedInboxView: View {
             }
         }
         #else
-        draftEditor = .init(model:model,id:UUID())
+        draftEditor = .init(model:model,id:model.creation.windowID)
         #endif
     }
     #endif
@@ -2448,6 +2448,26 @@ private struct InternalOutboundEditorView: View {
 
 private struct NewDraftSheet: View {
     let model: SelfHostedInbox
+    let windowID: UUID
+    @State private var closing = false
+    private var current: Bool { !closing && model.creation.windowID == windowID }
+
+    private func clearEditor() {
+        closing = true
+        focused = false
+        reveal = false
+        invalid = false
+        discard = false
+        input = DraftCreation.Fields()
+        model.closeCreation(windowID:windowID)
+    }
+
+    private func close() {
+        guard !closing else { return }
+        clearEditor()
+        dismiss()
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @State private var input = DraftCreation.Fields()
@@ -2464,12 +2484,12 @@ private struct NewDraftSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if scene == .active {
+                if !closing && scene == .active {
                     Text(verbatim:model.origin.url.absoluteString).font(.footnote)
-                    if !model.mailboxEditsEnabled || model.status != .ready {
+                    if !current || !model.mailboxEditsEnabled || model.status != .ready {
                         Text("Session ended. Local text will be discarded when you close.")
-                        Text(verbatim:input.subject)
-                        Text(verbatim:input.body)
+                        Text(verbatim:input.subject).accessibilityIdentifier("create-retired-subject")
+                        Text(verbatim:input.body).accessibilityIdentifier("create-retired-body")
                         reviewPeople("To",input.to)
                         reviewPeople("Cc",input.cc)
                         if !input.bcc.isEmpty {
@@ -2485,25 +2505,27 @@ private struct NewDraftSheet: View {
             .navigationTitle("New plain-text draft")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { creationToolbar }
-            .confirmationDialog("Discard local changes?",isPresented:$discard) {
-                Button("Discard",role:.destructive) { dismiss() }
+            .alert("Discard local changes?",isPresented:$discard) {
+                Button("Discard",role:.destructive) { close() }
+                Button("Cancel",role:.cancel) {}
             }
             .alert("Check sender, recipient addresses, duplicates and text limits.",isPresented:$invalid) {
                 Button("OK") {}
             }
         }
         .interactiveDismissDisabled()
-        .task { await model.openCreation() }
+        .task { if current { await model.openCreation() } }
         .onChange(of:scene) { _, phase in
             reveal = false
+            guard current else { return }
             if phase != .active {
                 focused = false
                 model.suspendCreation()
                 input.senderID = ""
-            } else if state.phase == .idle { Task { await model.openCreation() } }
+            } else if state.phase == .idle { Task { if current { await model.openCreation() } } }
         }
         .onChange(of:model.mailboxEditsEnabled) { _, _ in reveal = false }
-        .onDisappear { model.closeCreation() }
+        .onDisappear { clearEditor() }
     }
 
     @ViewBuilder private var creationContent: some View {
@@ -2515,7 +2537,7 @@ private struct NewDraftSheet: View {
         case .unknown:
             Text("Creation unconfirmed. Check the receipt only. Closing discards local text but keeps the pending operation.")
                 .accessibilityIdentifier("create-unknown")
-            Button("Check creation receipt") { Task { await model.lookupCreation() } }
+            Button("Check creation receipt") { Task { if current { await model.lookupCreation() } } }
                 .accessibilityIdentifier("create-check")
         case .blocked:
             Text("Another window changed the pending operation. Check the original window. This text is still local.")
@@ -2532,7 +2554,7 @@ private struct NewDraftSheet: View {
             Text("Draft creation confirmed. Check current contents under Mail by identity with the original sender.")
                 .accessibilityIdentifier("create-saved")
             if let id = state.receiptID { Text(verbatim:id).font(.caption.monospaced()) }
-            Button("Check current draft version") { Task { await model.checkCreatedVersion() } }
+            Button("Check current draft version") { Task { if current { await model.checkCreatedVersion() } } }
                 .disabled(state.checking)
             if let matches = state.currentVersion {
                 if matches { Text("The current draft matches the creation version.") }
@@ -2544,7 +2566,7 @@ private struct NewDraftSheet: View {
     private var refresh: some View {
         Button("Refresh senders") {
             input.senderID = ""
-            Task { await model.openCreation() }
+            Task { if current { await model.openCreation() } }
         }
     }
 
@@ -2552,15 +2574,15 @@ private struct NewDraftSheet: View {
         ToolbarItem(placement:.cancellationAction) {
             Button("Close") {
                 focused = false
-                if dirty && state.phase != .committed { discard = true } else { dismiss() }
-            }.disabled(state.phase == .busy)
+                if dirty && (!current || state.phase != .committed) { discard = true } else { close() }
+            }.disabled(closing || (current && state.phase == .busy))
         }
         ToolbarItem(placement:.confirmationAction) {
-            if state.phase == .editing {
+            if current && state.phase == .editing {
                 Button("Review") {
                     focused = false
                     reveal = false
-                    invalid = !model.reviewCreation(input)
+                    if current { invalid = !model.reviewCreation(input) }
                 }.disabled(input.senderID.isEmpty).accessibilityIdentifier("create-review")
             }
         }
@@ -2586,10 +2608,10 @@ private struct NewDraftSheet: View {
         group("To",$input.to)
         group("Cc",$input.cc)
         Toggle("Show Bcc",isOn:$reveal)
-        if reveal { group("Bcc",$input.bcc) }
+        if reveal { group("Bcc",$input.bcc,blind:true) }
     }
 
-    private func group(_ title: LocalizedStringKey, _ values: Binding<[Composition.Person]>) -> some View {
+    private func group(_ title: LocalizedStringKey, _ values: Binding<[Composition.Person]>, blind: Bool = false) -> some View {
         Section(title) {
             ForEach(values.wrappedValue.indices,id:\.self) { i in
                 let person = Binding<Composition.Person>(
@@ -2606,6 +2628,7 @@ private struct NewDraftSheet: View {
                 }
             }
             Button("Add recipient") { values.wrappedValue.append(.init()) }
+                .accessibilityIdentifier(blind ? "create-bcc-add" : "create-recipient-add")
                 .disabled(input.to.count + input.cc.count + input.bcc.count >= 50)
         }
     }
@@ -2621,7 +2644,7 @@ private struct NewDraftSheet: View {
     }
 
     @ViewBuilder private func summary(_ review: DraftCreation.Review) -> some View {
-        Button("Back to editing") { reveal = false; model.editCreation() }.accessibilityIdentifier("create-edit")
+        Button("Back to editing") { reveal = false; if current { model.editCreation() } }.accessibilityIdentifier("create-edit")
         Section("From") {
             Text(verbatim:review.sender.name)
             Text(verbatim:review.sender.email)
@@ -2636,7 +2659,7 @@ private struct NewDraftSheet: View {
         Section("Body") { Text(verbatim:review.fields.body) }
         Button("Create draft without sending") {
             reveal = false
-            Task { await model.confirmCreation(review.id) }
+            Task { if current { await model.confirmCreation(review.id) } }
         }.accessibilityIdentifier("create-confirm")
     }
 }

@@ -1199,6 +1199,11 @@ extension SelfHostedInbox {
         }
         let inbox = SelfHostedInbox(origin: origin, session: session)
         inbox.restoreRoot = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let arguments = ProcessInfo.processInfo.arguments
+        if let flag = arguments.firstIndex(of:"--fixture-create-401"), arguments.indices.contains(flag+1),
+           let run = UUID(uuidString:arguments[flag+1]) {
+            inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
+        }
         return inbox
     }
 }
@@ -1248,6 +1253,12 @@ private actor CompositionFixture {
             let format = ISO8601DateFormatter()
             format.formatOptions.insert(.withFractionalSeconds)
             let json = #"{"ok":true,"requestId":"ui","data":{"operation":{"version":1,"action":"create","outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","operationId":"\#(operation)","requestSha256":"\#(hash)","updatedAt":"\#(format.string(from:Date()))","bodyRevision":null,"attachmentRevision":0,"expiresAt":\#(issued+86400)}}}"#
+            if ProcessInfo.processInfo.arguments.contains("--fixture-create-401") {
+                guard input["body"] as? String == "Retained text",
+                      (input["bcc"] as? [[String:String]])?.first?["email"] == "hidden@example.test"
+                else { return invalid }
+                return .init(status:401,body:Data())
+            }
             creationReceipt = (operation,hash,json)
             return .init(status:503,body:Data())
         }
