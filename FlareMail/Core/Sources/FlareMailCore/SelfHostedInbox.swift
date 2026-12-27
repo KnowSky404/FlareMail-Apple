@@ -446,6 +446,7 @@ public final class SelfHostedInbox {
         cancelNewLabel()
         cancelTextReview()
         clearRestore()
+        closeCreation()
         mailboxEditsEnabled = enabled
         fixtureTriageScope = UUID()
         fixtureTriageStatus = .idle
@@ -1545,6 +1546,199 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var creation = DraftCreation()
+    // Invalidate simultaneous reviews even if another scene already consumed its receipt.
+    private static var creationEpochs: [String:UUID] = [:]
+
+    private func closeCreation() { creation = DraftCreation() }
+
+    public func closeCreation(windowID: UUID) {
+        guard windowID == creation.windowID else { return }
+        closeCreation()
+    }
+
+    public func suspendCreation() {
+        switch creation.phase {
+        case .committed, .priorCommitted:
+            creation.stamp = UUID()
+            creation.checking = false
+            creation.currentVersion = nil
+            return
+        default: break
+        }
+        creation.stamp = UUID()
+        creation.review = nil
+        creation.senders = []
+        creation.phase = creation.pendingProof == nil ? .idle : .unknown
+    }
+
+    public func reviewCreation(_ fields: DraftCreation.Fields) -> Bool {
+        guard creation.phase == .editing, mailboxEditsEnabled, status == .ready, !retired,
+              let review = try? creation.freeze(fields) else { return false }
+        creation.review = review
+        creation.phase = .review
+        return true
+    }
+
+    public func editCreation() {
+        guard creation.phase == .review else { return }
+        creation.review = nil
+        creation.phase = .editing
+    }
+
+    public func openCreation() async {
+        guard creation.phase == .idle || creation.phase == .unavailable || creation.phase == .blocked || creation.phase == .priorCommitted else { return }
+        await creationStep(.open)
+    }
+
+    public func confirmCreation(_ id: UUID) async {
+        guard creation.phase == .review, let frozen = creation.review, frozen.id == id else { return }
+        await creationStep(.submit(frozen))
+    }
+
+    public func lookupCreation() async {
+        guard creation.phase == .unknown else { return }
+        await creationStep(.lookup)
+    }
+
+    private enum CreationStep { case open, submit(DraftCreation.Review), lookup }
+    private func creationStep(_ step: CreationStep) async {
+        guard mailboxEditsEnabled, status == .ready, !retired else { return }
+        let token = creation.stamp, sessionStamp = generation
+        creation.phase = .busy
+        creation.review = nil
+        var pending = false
+        if case .lookup = step { pending = true }
+        func check() throws {
+            guard !Task.isCancelled, token == creation.stamp, generation == sessionStamp,
+                  mailboxEditsEnabled, status == .ready, !retired else { throw CancellationError() }
+        }
+        func directory() async throws -> VerifiedCollection.Directory {
+            try check()
+            let data = try await session.organizationDirectory()
+            try check()
+            var verified = Organization()
+            try verified.checkDirectory(data)
+            let directory = try VerifiedCollection.Directory(data)
+            guard creation.owner == nil || creation.owner == directory.owner,
+                  draftOwner == nil || draftOwner == directory.owner else { throw PREPasswordSession.Failure.invalidResponse }
+            return directory
+        }
+        do {
+            let dir = try await directory()
+            creation.owner = dir.owner
+            let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:dir.owner,root:compositionRoot)
+            let key = CreateProof.sum(Data((origin.url.absoluteString + "\n" + dir.owner).utf8))
+            let epoch = Self.creationEpochs[key,default:UUID()]
+            Self.creationEpochs[key] = epoch
+            let proof: CreateProof
+            let route: PREPasswordSession.CompositionRoute
+            if case .open = step, !creation.reservedHere {
+                // A different window may have reconciled or replaced its own reservation.
+                creation.pendingProof = nil
+                creation.receiptID = nil
+            }
+            if let existing = try ledger.load() {
+                if case .submit = step { creation.phase = .blocked; return }
+                if let previous = creation.pendingProof, previous != existing {
+                    creation.phase = .blocked
+                    return
+                }
+                creation.pendingProof = existing
+                pending = true
+                guard case .lookup = step, existing.current else { creation.phase = .unknown; return }
+                proof = existing
+                route = .createLookup(existing)
+            } else {
+                guard !pending && creation.pendingProof == nil else { creation.phase = .blocked; return }
+                let response = try await session.compose(.createSenders)
+                try check()
+                guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+                let choices = try DraftCreation.choices(response.body,directory:dir)
+                guard Self.creationEpochs[key] == epoch, try ledger.load() == nil else {
+                    creation.phase = .blocked
+                    return
+                }
+                guard case .submit(let review) = step else {
+                    creation.senders = choices
+                    creation.epoch = epoch
+                    creation.phase = .editing
+                    return
+                }
+                guard epoch == creation.epoch, review.proof.current,
+                      choices.contains(where: { $0.matches(review.sender) }) else {
+                    throw PREPasswordSession.Failure.invalidResponse
+                }
+                proof = review.proof
+                try ledger.reserve(proof)
+                creation.pendingProof = proof
+                creation.reservedHere = true
+                creation.original = review.sender
+                creation.originalSubject = review.fields.subject
+                Self.creationEpochs[key] = UUID()
+                pending = true
+                route = .create(review)
+            }
+            try check()
+            let response = try await session.compose(route)
+            try check()
+            guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            let receipt = try proof.committed(response.body,owner:dir.owner)
+            _ = try await directory()
+            try check()
+            guard proof.current else { throw PREPasswordSession.Failure.invalidResponse }
+            try ledger.finish(proof)
+            creation.receiptID = receipt.id
+            creation.savedAt = receipt.date
+            creation.savedBody = receipt.body
+            creation.pendingProof = nil
+            creation.phase = creation.reservedHere ? .committed : .priorCommitted
+        } catch {
+            if await !session.authenticated { await signOut(); return }
+            guard token == creation.stamp, sessionStamp == generation else { return }
+            creation.phase = pending ? .unknown : .unavailable
+        }
+    }
+
+    // A historical receipt cannot authorize adoption of a later edit or another identity.
+    public func checkCreatedVersion() async {
+        guard creation.phase == .committed, !creation.checking, mailboxEditsEnabled, !retired,
+              let id = creation.receiptID, let owner = creation.owner, let sender = creation.original else { return }
+        let token = creation.stamp
+        creation.checking = true
+        creation.currentVersion = nil
+        defer { if creation.stamp == token { creation.checking = false } }
+        func verifiedDirectory() async throws -> VerifiedCollection.Directory {
+            let raw = try await session.organizationDirectory()
+            var validator = Organization()
+            try validator.checkDirectory(raw)
+            let dir = try VerifiedCollection.Directory(raw)
+            guard token == creation.stamp, mailboxEditsEnabled, !retired, !Task.isCancelled,
+                  dir.owner == owner else { throw CancellationError() }
+            return dir
+        }
+        do {
+            let dir = try await verifiedDirectory()
+            guard let address = dir.options.first(where: { $0.kind == .address && $0.key == sender.id }),
+                  address.domainID == sender.domainId, address.name == sender.email, dir.permits(address,receiving:false)
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            let title = creation.originalSubject.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
+            let target = Organization.Target(entityKind:"draft",id:id,folder:"drafts",addressId:sender.id,domainId:sender.domainId)
+            let source = Composition.Source(target:target,owner:owner,option:address,
+                                             subject:title.isEmpty ? "未命名草稿" : title,date:creation.savedAt,
+                                             archive:nil,messageID:nil,token:token,page:token)
+            let result = try await session.compose(.selection(source.request()))
+            guard result.status == 200, token == creation.stamp else { throw PREPasswordSession.Failure.invalidResponse }
+            let snapshot = try await verifiedDirectory()
+            let selected = try Composition.Selection.parse(result.body,source:source,directory:snapshot)
+            creation.currentVersion = selected.bodyRevision == creation.savedBody && selected.attachmentRevision == 0
+                && selected.attachments.isEmpty && selected.subject.utf8.elementsEqual(creation.originalSubject.utf8)
+        } catch {
+            if await !session.authenticated { await signOut() }
+            if creation.stamp == token { creation.currentVersion = false }
+        }
+    }
+
     public private(set) var composition = Composition()
     var compositionRoot: URL?
 
@@ -2613,6 +2807,7 @@ public final class SelfHostedInbox {
         clearTrash()
         clearOrganization()
         closeComposition()
+        closeCreation()
         clearServerDrafts()
         draftOwner = nil
         observedDraftReceipt = false

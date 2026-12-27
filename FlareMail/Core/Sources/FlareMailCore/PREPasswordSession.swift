@@ -994,7 +994,11 @@ extension PREPasswordSession {
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                if url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
+                // The original synthetic editor cannot provide a creation receipt.
+                if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
+                if url.path == "/api/workspace/composition/v1/create" ||
+                    url.path == "/api/workspace/composition/v1/create/senders" ||
+                    url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
                     url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
                     url.path == "/api/workspace/composition/v1" || url.path == "/api/workspace/composition/v1/selection" ||
                     url.path == "/api/workspace/composition/v1/preview" ||
@@ -1255,6 +1259,7 @@ extension PREPasswordSession {
 
     enum CompositionRoute: Sendable {
         case selection(Data), preview(Data), save(Composition.Review), lookup(CompositionProof)
+        case createSenders, create(DraftCreation.Review), createLookup(CreateProof)
     }
 
     func compose(_ route: CompositionRoute) async throws -> Reply {
@@ -1263,6 +1268,18 @@ extension PREPasswordSession {
         let base = serviceOrigin.url.appending(path: "/api/workspace/composition/v1")
         var request = URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData)
         switch route {
+        case .createSenders:
+            request.url = base.appending(path:"create/senders")
+        case .create(let review):
+            guard review.proof.current, CreateProof.sum(review.bytes) == review.proof.hash else { throw Failure.invalidResponse }
+            request.url = base.appending(path:"create")
+            request.httpMethod = "POST"
+            request.httpBody = review.bytes
+        case .createLookup(let proof):
+            guard proof.current else { throw Failure.invalidResponse }
+            request.url = base.appending(path:"create")
+            request.setValue(proof.operation,forHTTPHeaderField:"X-Composition-Operation-Id")
+            request.setValue(proof.hash,forHTTPHeaderField:"X-Composition-Request-SHA256")
         case .selection(let data), .preview(let data):
             guard !data.isEmpty, data.count <= 8192 else { throw Failure.invalidResponse }
             if case .selection = route { request.url = base.appending(path:"selection") }

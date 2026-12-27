@@ -1706,9 +1706,10 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
                                                   paging: Bool = false, restore: Bool = false,
                                                   verified: Bool = false, organize: Bool = false,
-                                                  composition: Bool = false) throws -> XCUIApplication {
+                                                  composition: Bool = false, createExpiry: UUID? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         if composition { app.launchArguments.append("--fixture-composition") }
+        if let createExpiry { app.launchArguments += ["--fixture-create-401",createExpiry.uuidString] }
         if organize { app.launchArguments.append("--fixture-organization") }
         if verified { app.launchArguments.append("--fixture-verified-collection") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
@@ -1767,6 +1768,126 @@ final class SelfHostedInboxUITests: XCTestCase {
             try compositionTap(app,id)
         }
         return app
+    }
+
+    @MainActor func testNewDraftExplicitReviewAndLostReceipt() throws {
+        let app = try launchEditableFixture(composition:true)
+        selectWorkspaceTab(app,"Drafts")
+        let start = app.buttons["New plain-text draft"]
+        XCTAssertTrue(revealFormElement(app,start))
+        start.tap()
+        let sender = app.buttons["create-from-addr"]
+        XCTAssertTrue(sender.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["create-review"].isEnabled)
+        sender.tap()
+        let subject = app.textFields["create-subject"]
+        subject.tap()
+        subject.typeText("probe")
+        app.buttons["create-review"].tap()
+        let edit = app.buttons["create-edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout:6))
+        edit.tap()
+        XCTAssertTrue(subject.waitForExistence(timeout:6))
+        XCTAssertTrue((subject.value as? String)?.contains("probe") == true)
+        app.buttons["create-review"].tap()
+        let confirm = app.buttons["create-confirm"]
+        XCTAssertTrue(revealFormElement(app,confirm))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["create-unknown"].waitForExistence(timeout:8))
+        XCTAssertFalse(confirm.exists)
+        app.buttons["create-check"].tap()
+        XCTAssertTrue(app.staticTexts["create-saved"].waitForExistence(timeout:8))
+        XCTAssertFalse(confirm.exists)
+    }
+
+    @MainActor func testNewDraft401DiscardKeepsReceiptLock() throws {
+        let run = UUID()
+        let app = try launchEditableFixture(composition:true,createExpiry:run)
+        selectWorkspaceTab(app,"Drafts")
+        let start = app.buttons["New plain-text draft"]
+        guard revealFormElement(app,start) else { return }
+        start.tap()
+        let sender = app.buttons["create-from-addr"]
+        XCTAssertTrue(sender.waitForExistence(timeout:8))
+        sender.tap()
+        let subject = app.textFields["create-subject"]
+        subject.tap()
+        subject.typeText("probe")
+        // The last collection may belong to the background tab on iPad.
+        // Drag inside this editor, above the keyboard, and recheck the exact control.
+        func revealInEditor(_ element: XCUIElement) throws {
+            if element.exists && element.isHittable { return }
+            let bar = app.navigationBars["New plain-text draft"]
+            _ = try XCTUnwrap(bar.waitForExistence(timeout:3) ? bar : nil)
+            for _ in 0..<8 {
+                let bounds = bar.frame
+                let keyboard = app.keyboards.firstMatch
+                let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+                let offset = min(345,bottom - bounds.maxY - 32)
+                _ = try XCTUnwrap(offset > 90 ? true : nil)
+                let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:1))
+                anchor.withOffset(CGVector(dx:0,dy:offset)).press(forDuration:0.08,
+                    thenDragTo:anchor.withOffset(CGVector(dx:0,dy:36)))
+                if element.exists && element.isHittable { return }
+            }
+            XCTFail("New draft control not reachable: \(element)")
+            throw NSError(domain:"DraftFixture",code:1)
+        }
+        let body = app.textViews["create-body"]
+        try revealInEditor(body)
+        body.tap()
+        body.typeText("Retained text")
+        let toggle = app.switches["Show Bcc"]
+        try revealInEditor(toggle)
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+        let add = app.buttons["create-bcc-add"]
+        try revealInEditor(add)
+        add.tap()
+        let email = app.textFields["Email address"]
+        try revealInEditor(email)
+        email.tap()
+        email.typeText("hidden@example.test")
+        app.buttons["create-review"].tap()
+        let blind = app.staticTexts["hidden@example.test"]
+        XCTAssertTrue(app.buttons["create-edit"].waitForExistence(timeout:6))
+        XCTAssertFalse(blind.exists)
+        let confirm = app.buttons["create-confirm"]
+        try revealInEditor(confirm)
+        confirm.tap()
+        let retained = app.staticTexts["create-retired-body"]
+        let title = app.staticTexts["create-retired-subject"]
+        XCTAssertTrue(retained.waitForExistence(timeout:8))
+        XCTAssertEqual(retained.label,"Retained text")
+        XCTAssertEqual(title.label,"probe")
+        XCTAssertFalse(blind.exists)
+        app.buttons["Close"].tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertEqual(retained.label,"Retained text")
+        XCTAssertEqual(title.label,"probe")
+        try revealInEditor(toggle)
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+        XCTAssertTrue(blind.waitForExistence(timeout:5))
+        app.buttons["Close"].tap()
+        app.alerts.buttons["Discard"].tap()
+        XCTAssertTrue(app.buttons["Change server or sign out"].waitForExistence(timeout:8))
+        XCTAssertFalse(retained.exists)
+        XCTAssertFalse(title.exists)
+        XCTAssertFalse(blind.exists)
+        XCTAssertFalse(subject.exists)
+        XCTAssertFalse(body.exists)
+        XCTAssertFalse(email.exists)
+        app.terminate()
+        let reopened = try launchEditableFixture(composition:true,createExpiry:run)
+        selectWorkspaceTab(reopened,"Drafts")
+        let next = reopened.buttons["New plain-text draft"]
+        guard revealFormElement(reopened,next) else { return }
+        next.tap()
+        XCTAssertTrue(reopened.staticTexts["create-unknown"].waitForExistence(timeout:8))
+        XCTAssertTrue(reopened.buttons["create-check"].exists)
+        XCTAssertFalse(reopened.buttons["create-review"].exists)
+        XCTAssertFalse(reopened.staticTexts["hidden@example.test"].exists)
+        XCTAssertFalse(reopened.staticTexts["probe"].exists)
+        XCTAssertFalse(reopened.staticTexts["Retained text"].exists)
     }
 
     @MainActor func testCompositionEditReviewAndSave() throws {
@@ -2494,6 +2615,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         guard revealFormElement(app, app.staticTexts["draft-subject-byte-count"],
                                 requireHittable: false) else { return }
         XCTAssertEqual(app.staticTexts["draft-subject-byte-count"].label, "15 / 998 bytes")
+        // In landscape the keyboard can cover the editor while the drawer's
+        // collection remains scrollable behind the sheet. Finish subject input first.
+        if expectLandscape {
+            let done = app.buttons["draft-keyboard-done"]
+            if done.exists && done.isHittable { done.tap() }
+        }
         let body = app.textViews["Draft body"]
         guard revealFormElement(app, body) else { return }
         body.tap()

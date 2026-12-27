@@ -1199,6 +1199,11 @@ extension SelfHostedInbox {
         }
         let inbox = SelfHostedInbox(origin: origin, session: session)
         inbox.restoreRoot = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let arguments = ProcessInfo.processInfo.arguments
+        if let flag = arguments.firstIndex(of:"--fixture-create-401"), arguments.indices.contains(flag+1),
+           let run = UUID(uuidString:arguments[flag+1]) {
+            inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
+        }
         return inbox
     }
 }
@@ -1208,6 +1213,8 @@ extension SelfHostedInbox {
 import CryptoKit
 
 private actor CompositionFixture {
+    private var creationReceipt: (operation:String,hash:String,json:String)?
+    private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
     private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
     private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"owner@example.test","senderAddressId":"addr","toEmail":"reader@example.test","subject":"Draft","body":"","sentAt":"2026-08-19T00:00:00Z","read":true,"starred":false,"entityKind":"draft","deliveryStatus":"draft","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"c4d5a345-e7d4-4ec5-a634-31b76f74616a"}"#
     private let draftSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"},"revision":"5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141","subject":"Draft","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"options":[{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true}],"to":[{"name":"Reader","email":"reader@example.test"}],"cc":[],"replyTo":[],"hasBcc":true,"body":"Sample","updatedAt":"2026-08-19T00:00:00Z","bodyRevision":null,"attachmentRevision":0,"attachments":[]},"requestId":"ce1844d9-4621-4ff2-8009-edc360ab5f66"}"#
@@ -1230,6 +1237,31 @@ private actor CompositionFixture {
         let path = "/api/workspace/composition/v1"
         guard url.path.hasPrefix(path) else { return nil }
         let invalid = PREPasswordSession.Reply(status:400,body:Data())
+        if url.path == path + "/create/senders", request.httpMethod == "GET" { return ok(newSenders) }
+        if url.path == path + "/create" {
+            if request.httpMethod == "GET", let receipt = creationReceipt,
+               request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == receipt.operation,
+               request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == receipt.hash {
+                return ok(receipt.json)
+            }
+            guard request.httpMethod == "POST", creationReceipt == nil,
+                  let bytes = request.httpBody, let input = try? checkedWireObject(bytes),
+                  let operation = input["operationId"] as? String, let issued = Int(operation.prefix(10)),
+                  (input["from"] as? [String:String])?["addressId"] == "addr",
+                  (input["subject"] as? String)?.contains("probe") == true else { return invalid }
+            let hash = CreateProof.sum(bytes)
+            let format = ISO8601DateFormatter()
+            format.formatOptions.insert(.withFractionalSeconds)
+            let json = #"{"ok":true,"requestId":"ui","data":{"operation":{"version":1,"action":"create","outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","operationId":"\#(operation)","requestSha256":"\#(hash)","updatedAt":"\#(format.string(from:Date()))","bodyRevision":null,"attachmentRevision":0,"expiresAt":\#(issued+86400)}}}"#
+            if ProcessInfo.processInfo.arguments.contains("--fixture-create-401") {
+                guard input["body"] as? String == "Retained text",
+                      (input["bcc"] as? [[String:String]])?.first?["email"] == "hidden@example.test"
+                else { return invalid }
+                return .init(status:401,body:Data())
+            }
+            creationReceipt = (operation,hash,json)
+            return .init(status:503,body:Data())
+        }
         guard let data = request.httpBody, let body = try? checkedWireObject(data),
               let target = body["target"] as? [String:String] else { return invalid }
         if url.path == path + "/selection" { return ok(target["id"] == "draft-1" ? draftSelectionDC : inboxSelectionDC) }
