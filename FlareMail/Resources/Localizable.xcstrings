@@ -1,6 +1,18 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Check server support and finish pending edits or receipt checks before selecting again." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "请检查服务器是否支持此操作，完成待处理的编辑或回执核对后再重新选择。" } } } },
+    "Label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "标签" } } } },
+    "Category" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "分类" } } } },
+    "Choose a label" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择标签" } } } },
+    "Change category" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "更改分类" } } } },
+    "Use automatic category" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "恢复自动分类" } } } },
+    "Review move to Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核对移入垃圾箱" } } } },
+    "Move to Trash" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移入垃圾箱" } } } },
+    "Manual" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "手动" } } } },
+    "Move only the selected messages to Trash. Restore them individually from Trash." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅把选中的邮件移入垃圾箱。之后可在垃圾箱中逐封恢复。" } } } },
+    "Set manual category" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置手动分类" } } } },
+    "Remove the manual category and use automatic classification." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除手动分类，恢复自动分类。" } } } },
     "Review file export" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核对导出文件" } } } },
     "Expected SHA-256" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "预期 SHA-256" } } } },
     "Matching file details do not mean the file is safe to open." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "文件信息匹配也不能保证打开文件是安全的。" } } } },

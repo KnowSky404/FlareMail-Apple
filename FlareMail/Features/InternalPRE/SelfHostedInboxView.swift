@@ -2117,6 +2117,7 @@ struct SyntheticOutboundEditor: View {
 private struct InternalOutboundEditorView: View {
     let model: SelfHostedInbox
     let reply: InternalOutboundReply?
+    @State private var filingEditor = UUID()
     @Environment(\.dismiss) private var dismiss
     @State private var choices: [InternalOutboundSender] = []
     @State private var selected = ""
@@ -2183,6 +2184,8 @@ private struct InternalOutboundEditorView: View {
                 Button("Keep editing", role: .cancel) {}
             }
             .interactiveDismissDisabled()
+            .onAppear { model.setFilingEditor(filingEditor, active: true) }
+            .onDisappear { model.setFilingEditor(filingEditor, active: false) }
             .task { await load() }
             .onChange(of: model.reader != nil) { _, active in
                 if !active && state != .accepted && state != .acceptedWithCleanupWarning {
@@ -3220,7 +3223,11 @@ private struct LocalDraftStageView: View {
         .onChange(of: preview?.id) { clearCheck() }
         .onChange(of: phase) { clearCheck() }
         .onChange(of: model.mailboxEditsEnabled) { clearCheck() }
-        .onDisappear { clearCheck() }
+        .onAppear { model.setFilingEditor(draft.id, active: true) }
+        .onDisappear {
+            model.setFilingEditor(draft.id, active: false)
+            clearCheck()
+        }
         .alert("Save this draft text?", isPresented: $reviewOpen, presenting: review) { frozen in
             Button("Cancel", role: .cancel) { clearCheck() }
             Button("Confirm save") {
@@ -5508,6 +5515,9 @@ private struct OrganizationBrowser: View {
     @State private var editing: Organization.Label?
     @State private var name = ""
     @State private var folder: IdentityMail.Scope = .inbox
+    @State private var filterCategory = IdentityMail.Category.all
+    @State private var showingCategories = false
+    @State private var labelID: String?
 
     private var page: Organization { model.organization }
 
@@ -5522,7 +5532,7 @@ private struct OrganizationBrowser: View {
                 case .list, .preview:
                     if let address = page.address {
                         Text(verbatim: address.name).font(.headline)
-                        folderText(page.scope)
+                        source(page)
                     }
                     if page.state == .list { rows(page) }
                     else { actions(page) }
@@ -5530,6 +5540,7 @@ private struct OrganizationBrowser: View {
                 case .review:
                     if let review = page.review { confirmation(review) }
                 case .unknown:
+                    if let action = model.pendingOrganizationAction { Text(title(action)).font(.headline) }
                     Text("The result is unknown. Do not repeat this operation.")
                     Button("Check receipt") { request = Task { await model.checkOrganizationReceipt() } }
                 case .expired:
@@ -5543,6 +5554,8 @@ private struct OrganizationBrowser: View {
                     refresh
                 case .unavailable:
                     Text("Could not verify the current labels or messages.")
+                    Text("Check server support and finish pending edits or receipt checks before selecting again.")
+                        .font(.footnote)
                     refresh
                 }
             }
@@ -5555,6 +5568,8 @@ private struct OrganizationBrowser: View {
                 }
             }
         }
+        .onChange(of: page.state) { showingCategories = false }
+        .onChange(of: page.selected) { showingCategories = false }
         .task { if phase == .active { await model.loadOrganization() } }
         .onChange(of: phase) { if phase != .active { close(); dismiss() } }
         .onDisappear { close() }
@@ -5571,6 +5586,7 @@ private struct OrganizationBrowser: View {
         Button("Refresh labels and mail") {
             editing = nil
             name = ""
+            labelID = nil
             request = Task { await model.loadOrganization() }
         }.accessibilityIdentifier("org-refresh")
     }
@@ -5580,7 +5596,22 @@ private struct OrganizationBrowser: View {
         case .inbox: Text("Inbox")
         case .archive: Text("Archive")
         case .sent: Text("Sent")
-        default: Text("Drafts")
+        case .drafts: Text("Drafts")
+        case .starred: Text("Starred")
+        case .label: Text("Label")
+        case .unread: Text("Unread")
+        }
+    }
+
+    @ViewBuilder private func source(_ snapshot: Organization) -> some View {
+        HStack {
+            folderText(snapshot.scope)
+            Spacer()
+            if snapshot.scope == .inbox {
+                Text(categoryTitle(snapshot.sourceCategory)).foregroundStyle(.secondary)
+            } else if let label = snapshot.sourceLabel {
+                Text(verbatim: label.name).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -5606,16 +5637,36 @@ private struct OrganizationBrowser: View {
         } else {
             Section("Choose a folder and address") {
                 Picker("Folder", selection: $folder) {
-                    ForEach([IdentityMail.Scope.inbox, .archive, .sent, .drafts], id: \.self) { scope in
+                    ForEach([IdentityMail.Scope.inbox, .archive, .sent, .drafts, .starred, .label], id: \.self) { scope in
                         folderText(scope).tag(scope)
                     }
                 }
+                if folder == .inbox {
+                    Picker("Category", selection: $filterCategory) {
+                        ForEach(IdentityMail.Category.allCases, id: \.self) { item in
+                            Text(categoryTitle(item)).tag(item)
+                        }
+                    }.accessibilityIdentifier("org-category-filter")
+                } else if folder == .label {
+                    Picker("Label", selection: $labelID) {
+                        Text("Choose a label").tag(String?.none)
+                        ForEach(snapshot.labels) { item in
+                            Text(verbatim: item.name).tag(Optional(item.id))
+                        }
+                    }
+                }
+                let selectedLabel = folder == .label ? snapshot.labels.first { $0.id == labelID } : nil
                 ForEach(snapshot.options) { option in
                     Button {
                         let chosen = folder
-                        request = Task { await model.browseOrganization(option, scope: chosen, stamp: snapshot.stamp) }
+                        let category = chosen == .inbox ? filterCategory : .all
+                        request = Task {
+                            await model.browseOrganization(option, scope: chosen, category: category,
+                                                           label: selectedLabel, stamp: snapshot.stamp)
+                        }
                     } label: { Text(verbatim: option.name) }
-                        .accessibilityIdentifier("org-address")
+                    .disabled(folder == .label && selectedLabel == nil)
+                    .accessibilityIdentifier("org-address")
                 }
             }
             Section("Labels") {
@@ -5635,6 +5686,25 @@ private struct OrganizationBrowser: View {
             Button("Review selection") {
                 request = Task { await model.previewOrganization(stamp: snapshot.stamp) }
             }.disabled(snapshot.selected.isEmpty).accessibilityIdentifier("org-preview")
+            if !snapshot.selected.isEmpty {
+                if snapshot.scope == .inbox {
+                    Button("Change category", systemImage: showingCategories ? "chevron.up" : "chevron.down") {
+                        showingCategories.toggle()
+                    }
+                    .accessibilityIdentifier("org-category")
+                    if showingCategories {
+                        ForEach(IdentityMail.Category.allCases.filter { $0 != .all }, id: \.self) { target in
+                            Button(categoryTitle(target)) { file(snapshot, .setCategory, target) }
+                                .disabled(!snapshot.canFile(.setCategory, category: target))
+                        }
+                        Button("Use automatic category") { file(snapshot, .setCategory, nil) }
+                            .disabled(!snapshot.canFile(.setCategory, category: nil))
+                    }
+                }
+                Button("Review move to Trash") { file(snapshot, .trash, nil) }
+                    .disabled(!snapshot.canFile(.trash, category: nil))
+                    .accessibilityIdentifier("org-trash")
+            }
         }
         if snapshot.rows.isEmpty { Text("No matching messages.") }
         ForEach(snapshot.rows) { row in
@@ -5656,12 +5726,26 @@ private struct OrganizationBrowser: View {
         }
     }
 
+    private func file(_ snapshot: Organization, _ action: Organization.Action, _ category: IdentityMail.Category?) {
+        showingCategories = false
+        request = Task { await model.previewFiling(action, category: category, stamp: snapshot.stamp) }
+    }
+
     private func summary(_ item: Organization.Item) -> some View {
         VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
-            if item.subject.isEmpty { Text("No subject") }
-            else { Text(verbatim: item.subject) }
+            if item.reviewSubject.isEmpty { Text("No subject") }
+            else { Text(verbatim: item.reviewSubject) }
             Text(verbatim: item.addressEmail)
             Text(verbatim: item.id).font(.caption2)
+            if item.folder == "drafts" { Text("Drafts") }
+            else if item.folder == "sent" { Text("Sent") }
+            else { Text("Inbox") }
+            if let category = item.category {
+                HStack {
+                    Text(categoryTitle(category))
+                    if item.categoryOverride == nil { Text("Automatic") } else { Text("Manual") }
+                }.font(.caption)
+            }
             if item.read { Text("Read") } else { Text("Unread") }
             if item.starred { Text("Starred") }
             if item.archived { Text("Archive") }
@@ -5684,6 +5768,8 @@ private struct OrganizationBrowser: View {
         case .unread: "Mark as unread"
         case .archive: "Archive"
         case .unarchive: "Move to Inbox"
+        case .trash: "Move to Trash"
+        case .setCategory: "Change category"
         }
     }
 
@@ -5723,11 +5809,24 @@ private struct OrganizationBrowser: View {
             if review.action == .deleteLabel {
                 Text("This removes the label from every linked message. All messages are kept.")
             }
-            if !review.items.isEmpty { folderText(page.scope) }
+            if !review.items.isEmpty { source(page) }
+            if review.action == .trash {
+                Text("Move only the selected messages to Trash. Restore them individually from Trash.")
+                    .accessibilityIdentifier("org-trash-effect")
+            } else if review.action == .setCategory {
+                if let category = review.category {
+                    LabeledContent("Set manual category") { Text(categoryTitle(category)) }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("org-category-effect")
+                } else {
+                    Text("Remove the manual category and use automatic classification.")
+                        .accessibilityIdentifier("org-reset-effect")
+                }
+            }
             ForEach(review.items) { summary($0) }
         }
         Section {
-            Button("Confirm change", role: review.action == .deleteLabel ? .destructive : nil) {
+            Button("Confirm change", role: [.deleteLabel,.trash].contains(review.action) ? .destructive : nil) {
                 request = Task { await model.confirmOrganization(review.id) }
             }.accessibilityIdentifier("org-confirm")
             Button("Cancel") { model.cancelOrganizationReview() }.accessibilityIdentifier("org-cancel")

@@ -1449,6 +1449,16 @@ private actor CompositionFixture {
 private actor OrganizationFixture {
     private var label: String? = "Travel"
     private var starred = false
+    private var overrides = [String:String]()
+    private var trashed = Set<String>()
+    private var generation = 0
+    private var receipts = [String:(digest: String, data: Data)]()
+
+    private func effective(_ id: String) -> String { overrides[id] ?? "updates" }
+    private func manual(_ id: String) -> Any { overrides[id].map { $0 as Any } ?? NSNull() }
+    private func sha(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format:"%02x",$0) }.joined()
+    }
 
     func respond(_ request: URLRequest) -> PREPasswordSession.Reply? {
         guard let url = request.url else { return nil }
@@ -1468,24 +1478,101 @@ private actor OrganizationFixture {
         let revision = String(repeating:"a", count:64)
         let labels = label.map { [["id":"travel","name":$0,"nameKey":$0.lowercased(),"revision":revision]] } ?? []
         if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") == true {
-            let messages: [[String:Any]] = targets.map { target in
-                ["ownerUserId":"owner","id":target["id"]!,"entityKind":"inbound","source":"inbound","folder":"inbox",
-                 "subject":"Ticket " + target["id"]!,"recipientAddressId":"addr","toEmail":"owner@example.test",
-                 "fromEmail":"guest@example.test","envelopeRecipient":"owner@example.test","sentAt":"2026-08-01T12:00:00Z",
-                 "read":false,"starred":starred,"userLabels":[],"archivedAt":NSNull()]
+            let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            func field(_ key: String) -> String? { query.first { $0.name == key }?.value }
+            guard request.httpMethod == "GET", field("identity") == "address:addr",
+                  field("limit") == "20", let section = field("folder"),
+                  ["inbox","starred"].contains(section) else { return invalid }
+            let category = field("category") ?? "all"
+            let messages: [[String:Any]] = targets.compactMap { target in
+                guard let id = target["id"], !trashed.contains(id), section == "inbox" || starred,
+                      category == "all" || category == effective(id) else { return nil }
+                return ["ownerUserId":"owner","id":id,"entityKind":"inbound","source":"inbound","folder":"inbox",
+                    "subject":"Ticket " + id,"recipientAddressId":"addr","toEmail":"owner@example.test",
+                    "fromEmail":"guest@example.test","envelopeRecipient":"owner@example.test","sentAt":"2026-08-01T12:00:00Z",
+                    "read":false,"starred":starred,"userLabels":[],"archivedAt":NSNull(),
+                    "inboxCategory":effective(id),"inboxCategoryOverride":manual(id)]
             }
-            return reply(["page":["messages":messages,"identityFilter":["kind":"address","id":"addr"],"section":"inbox",
-                 "folder":"inbox","category":"all","query":"","filter":"all","limit":20,"nextCursor":NSNull(),
+            return reply(["page":["messages":messages,"identityFilter":["kind":"address","id":"addr"],"section":section,
+                 "folder":section,"category":category,"query":"","filter":"all","limit":20,"nextCursor":NSNull(),
                  "labelId":NSNull(),"deliveryStatus":NSNull(),"hasMore":false]])
         }
-        guard url.path.hasPrefix(path) else { return nil }
-        if request.httpMethod == "GET" {
+        guard url.path == path || url.path == path + "/selection" else { return nil }
+        guard url.query == nil else { return invalid }
+        let operation = request.value(forHTTPHeaderField:"X-Organization-Operation-Id")
+        let digestHeader = request.value(forHTTPHeaderField:"X-Organization-Request-SHA256")
+        if request.httpMethod == "GET", url.path == path {
+            if operation != nil || digestHeader != nil {
+                guard let operation, let saved = receipts[operation], digestHeader == saved.digest
+                else { return .init(status:404,body:Data()) }
+                return .init(status:200,body:saved.data)
+            }
             return reply(["version":1,"ownerUserId":"owner","labels":labels,"items":[]])
         }
-        guard let body = request.httpBody,
-              let row = try? JSONSerialization.jsonObject(with: body) as? [String:Any],
+        guard request.httpMethod == "POST", operation == nil, digestHeader == nil,
+              let body = request.httpBody, let row = try? checkedWireObject(body,limit:32*1024),
               let chosen = row["targets"] as? [[String:String]], row["ownerUserId"] as? String == "owner"
         else { return invalid }
+        // Schema 52 binds each preview to the requested change, current state and section.
+        if let action = row["action"] as? String, ["trash","setCategory"].contains(action) {
+            let preview = url.path != path
+            let keys: Set<String> = ["ownerUserId","targets","action","category","scope"]
+            let category = row["category"] as? String
+            guard Set(row.keys) == (preview ? keys : keys.union(["operationId"])),
+                  let scope = row["scope"] as? [String:Any], Set(scope.keys) == ["section","category","labelId"],
+                  let section = scope["section"] as? String, scope["labelId"] is NSNull,
+                  let filter = scope["category"] as? String,
+                  section == "inbox" || (section == "starred" && starred && filter == "all" && action == "trash"),
+                  row["category"] is NSNull || (action == "setCategory" && category != "all" &&
+                    IdentityMail.Category(rawValue:category ?? "") != nil),
+                  (1...targets.count).contains(chosen.count) else { return invalid }
+            let digest = sha(body)
+            let op = row["operationId"] as? String
+            if let op, let saved = receipts[op] {
+                return saved.digest == digest ? .init(status:200,body:saved.data) : invalid
+            }
+            var ids = Set<String>()
+            var items = [[String:Any]]()
+            for target in chosen {
+                guard let id = target["id"], ids.insert(id).inserted, !trashed.contains(id),
+                      filter == "all" || filter == effective(id),
+                      action == "trash" || category != overrides[id],
+                      var expected = targets.first(where:{ $0["id"] == id }) else { return invalid }
+                expected["addressEmail"] = "owner@example.test"
+                let evidence = [id,action,category ?? "-",section,filter,String(generation),effective(id),
+                                overrides[id] ?? "-",String(starred),label ?? "-"].joined(separator:"|")
+                let pin = sha(Data(evidence.utf8))
+                if !preview { expected["revision"] = pin }
+                guard expected == target else { return invalid }
+                var item: [String:Any] = target
+                item["subject"] = "Ticket " + id
+                item["read"] = false
+                item["starred"] = starred
+                item["archivedAt"] = NSNull()
+                item["labelIds"] = [String]()
+                item["inboxCategory"] = effective(id)
+                item["inboxCategoryOverride"] = manual(id)
+                item["revision"] = pin
+                items.append(item)
+            }
+            if preview {
+                return reply(["version":1,"ownerUserId":"owner","action":action,"scope":scope,
+                              "category":row["category"] ?? NSNull(),"items":items,"labels":labels])
+            }
+            guard let op, let issued = Int(op.prefix(10)),
+                  op.wholeMatch(of:#/[0-9]{10}\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/#) != nil
+            else { return invalid }
+            let result = reply(["operation":["version":1,"ownerUserId":"owner","outcome":"committed","operationId":op,
+                "action":action,"requestSha256":digest,"affected":ids.count,
+                "committedAt":ISO8601DateFormatter().string(from:Date()),"expiresAt":issued+86400]])
+            for id in ids {
+                if action == "trash" { trashed.insert(id) }
+                else { overrides[id] = category }
+            }
+            generation += 1
+            receipts[op] = (digest,result.body)
+            return result
+        }
         if url.path == path + "/selection" {
             guard chosen == targets else { return invalid }
             let items: [[String:Any]] = chosen.map { target in

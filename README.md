@@ -59,6 +59,8 @@ On a server supporting [single-file export v4](docs/BINARY_EXPORT.md), select an
 
 On a server supporting typed organization v1, Mail → Organize mail lets you rename a label or remove it from all linked mail without deleting any messages. For message changes choose one managed address and folder, select 1–8 items, review the current selection, then confirm one shared change to labels, stars, read status or Inbox archiving. Editing starts off. If the outcome is unclear, use Check receipt only. Confirmation lasts 24 hours from issuance. An unresolved operation keeps this organizer locked, including after expiry.
 
+With schema 52, choose a single address and open Inbox, Archive, Sent, Drafts, Starred or a label. Select individual messages and choose Review move to Trash. Confirm the list, then use Trash to restore items individually if needed. In Inbox you can also filter by category, set a manual category or return to automatic classification. Finish any pending edits or receipt checks first. Unsupported servers cannot apply these changes.
+
 In the internal self-hosted Inbox and Archive, group loaded conversations when linked messages are available. Counts include only visible loaded mail. Expand a group to open individual messages. Searches stay ungrouped.
 
 In View server drafts, selecting a search result shows a summary. Choose Verify and read text to check up to 120 active matches on a compatible service. Search results never open the editor, recipients or attachments. If the check fails, refresh or refine the search. Clear the search to open a full draft.

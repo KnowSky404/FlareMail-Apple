@@ -110,6 +110,10 @@ public final class SelfHostedInbox {
         #if !FLAREMAIL_SELF_HOSTED || DEBUG
         self.allowsSentText = allowsSentText
         #endif
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        Self.filingWindows = Self.filingWindows.filter { $0.value.model != nil }
+        Self.filingWindows[ObjectIdentifier(self)] = TextWindow(model: self)
+        #endif
     }
 
 #if FLAREMAIL_SELF_HOSTED
@@ -2422,7 +2426,8 @@ public final class SelfHostedInbox {
                     finish(.candidate)
                     return
                 case .save(let review):
-                    guard current.isDraft, mailboxEditsEnabled, filesAllowEdit(dir.owner,current.reference),
+                    guard current.isDraft, mailboxEditsEnabled, noPendingFiling(dir.owner),
+                          filesAllowEdit(dir.owner,current.reference),
                           (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued),
                           try Composition.Review(current,edit:review.edit,operation:review.proof.operation).bytes == review.bytes
                     else { throw PREPasswordSession.Failure.invalidResponse }
@@ -2468,18 +2473,85 @@ public final class SelfHostedInbox {
     public private(set) var organization = Organization()
     var organizationRoot: URL?
 
-    public func clearOrganization() { organization = Organization() }
+    // A different scene can finish an operation before this scene's
+    // confirmation returns. A vacant ledger alone cannot validate that review.
+    private static var filingWindows: [ObjectIdentifier:TextWindow] = [:]
+    private static var organizationEpochs: [String:UUID] = [:]
+    private var filingEditors = Set<UUID>()
+    private var organizationEpoch: UUID?
+    private var pendingOrganization: OrganizationProof?
+    public var pendingOrganizationAction: Organization.Action? {
+        organization.state == .unknown ? pendingOrganization?.action : nil
+    }
+
+    public func setFilingEditor(_ id: UUID, active: Bool) {
+        if active { filingEditors.insert(id) } else { filingEditors.remove(id) }
+    }
+
+    public func clearOrganization() {
+        organization = Organization()
+        pendingOrganization = nil
+        organizationEpoch = nil
+    }
+
+    private func filingWindowsHere() -> [SelfHostedInbox] {
+        Self.filingWindows.values.compactMap { entry in
+            guard let window = entry.model, !window.retired, window.status == .ready,
+                  window.origin.url == origin.url, window.organizationRoot == organizationRoot else { return nil }
+            return window
+        }
+    }
+
+    private var filingWindowFree: Bool {
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        guard !outboundOperationPending, outboundReviewToken == nil else { return false }
+        #endif
+        #if FLAREMAIL_DRAFT_SIMULATION
+        guard simulation.phase == .idle else { return false }
+        #endif
+        return filingEditors.isEmpty && creation.phase == .idle && draftFiles.phase == .idle &&
+            composition.state == .idle && labelReviewID == nil && labelCreation != .pending &&
+            uncertainLabelKeys.isEmpty && [.idle,.confirmed].contains(fixtureTriageStatus) &&
+            ![.loading,.review,.submitting,.unknown,.expired].contains(restoreState) &&
+            !textOperations.values.contains { [.pending,.unknown,.expired].contains($0.status) }
+    }
+
+    private func requireFilingReady(_ owner: String) throws {
+        let root = compositionRoot ?? organizationRoot
+        guard mailboxEditsEnabled, filingWindowsHere().allSatisfy(\.filingWindowFree),
+              try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:root).load() == nil,
+              try OperationLedger<CompositionProof>(origin:origin.url,owner:owner,root:root).load() == nil,
+              try OperationLedger<FileProof>(origin:origin.url,owner:owner,root:root).load() == nil,
+              try RestoreLedger(origin:origin.url,owner:owner,root:restoreRoot ?? organizationRoot).load() == nil
+        else { throw PREPasswordSession.Failure.denied }
+        #if FLAREMAIL_DRAFT_SIMULATION
+        if let simulationStore, try simulationStore.pending() != nil { throw PREPasswordSession.Failure.denied }
+        #endif
+    }
+
+    private func noPendingFiling(_ owner: String) -> Bool {
+        do {
+            let ledger = try OperationLedger<OrganizationProof>(origin:origin.url,owner:owner,root:organizationRoot)
+            return try ledger.load()?.action.isFiling != true
+        } catch { return false }
+    }
 
     public func loadOrganization() async {
         guard organization.state != .loading, organization.state != .submitting else { return }
         await organizationStep(.open)
     }
 
-    public func browseOrganization(_ address: IdentityCounts.Option, scope: IdentityMail.Scope, stamp: UUID) async {
+    public func browseOrganization(_ address: IdentityCounts.Option, scope: IdentityMail.Scope,
+                                   category: IdentityMail.Category = .all, label: Organization.Label? = nil,
+                                   stamp: UUID) async {
         guard organization.stamp == stamp, organization.options.contains(address),
-              organization.state == .catalog, [.inbox,.sent,.archive,.drafts].contains(scope) else { return }
+              organization.state == .catalog, scope != .unread, mailboxEditsEnabled,
+              scope == .inbox || category == .all, (scope == .label) == (label != nil),
+              label.map(organization.labels.contains) ?? true else { return }
         organization.address = address
         organization.scope = scope
+        organization.sourceCategory = category
+        organization.sourceLabel = label
         await organizationStep(.list)
     }
 
@@ -2501,6 +2573,12 @@ public final class SelfHostedInbox {
         await organizationStep(.preview)
     }
 
+    public func previewFiling(_ action: Organization.Action, category: IdentityMail.Category? = nil, stamp: UUID) async {
+        guard organization.stamp == stamp, organization.state == .list, mailboxEditsEnabled,
+              organization.canFile(action, category: category) else { return }
+        await organizationStep(.filing(action, category))
+    }
+
     public func reviewOrganization(_ action: Organization.Action, label: Organization.Label? = nil,
                                    name: String? = nil, stamp: UUID) {
         guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
@@ -2514,7 +2592,13 @@ public final class SelfHostedInbox {
         guard organization.state == .review, let review = organization.review else { return }
         organization.review = nil
         organization.stamp = UUID()
-        organization.state = review.action.catalogOnly ? .catalog : .preview
+        if review.action.isFiling {
+            let selection = organization.selected
+            organization.selected = selection.compactMap { item in organization.rows.first { $0.id == item.id } }
+            organization.state = .list
+        } else {
+            organization.state = review.action.catalogOnly ? .catalog : .preview
+        }
     }
 
     public func confirmOrganization(_ id: UUID) async {
@@ -2530,6 +2614,15 @@ public final class SelfHostedInbox {
 
     private enum OrganizationStep {
         case open, list, preview, submit(Organization.Review), lookup
+        case filing(Organization.Action, IdentityMail.Category?)
+
+        var filingRequest: (Organization.Action, IdentityMail.Category?)? {
+            switch self {
+            case let .filing(action, category): (action, category)
+            case let .submit(review) where review.action.isFiling: (review.action, review.category)
+            default: nil
+            }
+        }
     }
 
     private func organizationStep(_ step: OrganizationStep) async {
@@ -2538,6 +2631,8 @@ public final class SelfHostedInbox {
         if case .open = step {
             page = Organization()
             page.owner = organization.owner
+            pendingOrganization = nil
+            organizationEpoch = nil
         }
         let stamp = UUID(), grant = fixtureTriageScope
         page.stamp = stamp
@@ -2556,6 +2651,7 @@ public final class SelfHostedInbox {
             var fresh = Organization()
             fresh.owner = page.owner
             fresh.state = state
+            if state != .unknown { pendingOrganization = nil }
             organization = fresh
         }
         defer {
@@ -2569,17 +2665,36 @@ public final class SelfHostedInbox {
             let proof: OrganizationProof
             let route: PREPasswordSession.OrganizationRoute
             if let existing = try ledger.load() {
-                pending = true
+                // Only a fresh opening can adopt another window's unresolved
+                // operation. A stale confirm must never report that result.
+                switch step {
+                case .open:
+                    pendingOrganization = existing
+                    finish(Int(Date().timeIntervalSince1970) < existing.expires ? .unknown : .expired)
+                    return
+                case .lookup:
+                    guard pendingOrganization == existing else { finish(.changed); return }
+                default:
+                    finish(.changed)
+                    return
+                }
                 guard Int(Date().timeIntervalSince1970) < existing.expires else { finish(.expired); return }
-                guard case .lookup = step else { finish(.unknown); return }
+                pending = true
                 proof = existing
                 route = .lookup(existing)
             } else {
                 if case .lookup = step { finish(.unavailable); return }
+                let key = creationKey(owner)
+                if case .open = step {
+                    let epoch = Self.organizationEpochs[key, default: UUID()]
+                    Self.organizationEpochs[key] = epoch
+                    organizationEpoch = epoch
+                }
                 if case .list = step {
                     guard let address = page.address else { throw CancellationError() }
-                    let data = try await session.identityMail(for: address, scope: page.scope, category: .all,
-                        query: "", cursor: page.cursor, label: nil, subset: .all)
+                    let label = page.sourceLabel.map { MailCollection.Label(id:$0.id, name:$0.name) }
+                    let data = try await session.identityMail(for: address, scope: page.scope, category: page.sourceCategory,
+                        query: "", cursor: page.cursor, label: label, subset: .all)
                     try check()
                     try page.receiveList(data)
                     page.state = .list
@@ -2587,8 +2702,14 @@ public final class SelfHostedInbox {
                     return
                 }
                 if !page.selected.isEmpty && !mailboxEditsEnabled { throw CancellationError() }
-                let read: PREPasswordSession.OrganizationRoute = page.selected.isEmpty
-                    ? .catalog : .selection(try page.selectionBody())
+                let read: PREPasswordSession.OrganizationRoute
+                if let (action, category) = step.filingRequest {
+                    guard organizationEpoch == Self.organizationEpochs[key] else { finish(.changed); return }
+                    try requireFilingReady(owner)
+                    read = .selection(try page.filingSelection(action, category: category))
+                } else {
+                    read = page.selected.isEmpty ? .catalog : .selection(try page.selectionBody())
+                }
                 let reply = try await session.organize(read)
                 try check()
                 guard reply.status == 200 else {
@@ -2601,10 +2722,31 @@ public final class SelfHostedInbox {
                     organization = page
                     return
                 }
-                try page.receive(reply.body)
+                let freshReview: Organization.Review?
+                if let (action, category) = step.filingRequest {
+                    freshReview = try page.receiveFiling(reply.body, action: action, category: category)
+                    for window in filingWindowsHere() {
+                        try await window.session.checkFilingSession()
+                        try check()
+                    }
+                } else {
+                    freshReview = nil
+                    try page.receive(reply.body)
+                }
                 try page.checkDirectory(await session.organizationDirectory())
                 try check()
                 guard mailboxEditsEnabled else { throw CancellationError() }
+                if let freshReview {
+                    guard organizationEpoch == Self.organizationEpochs[key], try ledger.load() == nil
+                    else { finish(.changed); return }
+                    try requireFilingReady(owner)
+                    if case .filing = step {
+                        page.review = freshReview
+                        page.state = .review
+                        organization = page
+                        return
+                    }
+                }
                 if case .preview = step {
                     page.state = .preview
                     organization = page
@@ -2613,8 +2755,15 @@ public final class SelfHostedInbox {
                 guard case .submit(let review) = step, review.owner == owner, review.items == page.selected else {
                     throw CancellationError()
                 }
-                page.state = review.action.catalogOnly ? .catalog : .preview
-                guard page.allows(review.action, label: review.label, name: review.name) else { throw CancellationError() }
+                if let freshReview {
+                    guard review.sourceScope == freshReview.sourceScope, review.sourceLabel == freshReview.sourceLabel,
+                          review.sourceCategory == freshReview.sourceCategory, review.action == freshReview.action,
+                          review.category == freshReview.category, review.items == freshReview.items
+                    else { finish(.changed); return }
+                } else {
+                    page.state = review.action.catalogOnly ? .catalog : .preview
+                    guard page.allows(review.action, label: review.label, name: review.name) else { throw CancellationError() }
+                }
                 let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
                 let command = try review.command(operation: operation)
                 proof = command.1
@@ -2622,12 +2771,15 @@ public final class SelfHostedInbox {
                 guard review.items.allSatisfy({ $0.folder != "drafts" || filesAllowEdit(owner,$0.reference) })
                 else { finish(.unavailable); return }
                 try ledger.reserve(proof)
+                Self.organizationEpochs[key] = UUID()
+                pendingOrganization = proof
                 pending = true
                 organization.state = .submitting
                 route = .commit(command.0)
             }
             let response = try await session.organize(route)
             try check()
+            guard pendingOrganization == proof, try ledger.load() == proof else { finish(.unavailable); return }
             if response.status == 200, proof.confirms(response.body, owner: owner) {
                 try ledger.finish(proof)
                 finish(.confirmed)
@@ -2785,7 +2937,9 @@ public final class SelfHostedInbox {
                     }
                     let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
                     proof = try RestoreProof(row, operation: operation)
+                    guard noPendingFiling(owner) else { throw PREPasswordSession.Failure.denied }
                     try ledger.reserve(proof)
+                    Self.organizationEpochs[creationKey(owner)] = UUID()
                     unresolved = true
                     restoreRows = []
                     restoreState = .submitting
@@ -3000,7 +3154,7 @@ public final class SelfHostedInbox {
         let scope = fixtureTriageScope
         let read = draftReadStamp
         if submission != nil {
-            guard filesAllowEdit(proof.version.ownerUserId,id) else { return }
+            guard noPendingFiling(proof.version.ownerUserId), filesAllowEdit(proof.version.ownerUserId,id) else { return }
             // Observe every open editor without imposing a new exclusion
             // between otherwise independent legacy text sessions.
             Self.pruneTextWindows()
