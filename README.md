@@ -51,6 +51,8 @@ For an eligible original, choose Reply all or forward. Confirm the source and ch
 
 On schema 50, enable session edits and choose Mail by identity → managed address → Drafts → Draft attachments. Review one file from Files, a rename or a removal before confirming. After an interruption, use Check attachment receipt. A missing or expired receipt keeps changes locked. See [draft attachments](docs/DRAFT_ATTACHMENTS.md).
 
+On a server supporting [single-file export v4](docs/BINARY_EXPORT.md), select an eligible PDF, PNG, JPEG, GIF or WebP in an unsearched Inbox or Sent message. Review the name, type, size and SHA-256 before downloading. After verification, choose Save to Files and a destination. A matching digest cannot establish that a file is harmless. Closing the app cannot recall a copy you saved.
+
 On a server supporting typed organization v1, Mail → Organize mail lets you rename a label or remove it from all linked mail without deleting any messages. For message changes choose one managed address and folder, select 1–8 items, review the current selection, then confirm one shared change to labels, stars, read status or Inbox archiving. Editing starts off. If the outcome is unclear, use Check receipt only. Confirmation lasts 24 hours from issuance. An unresolved operation keeps this organizer locked, including after expiry.
 
 In the internal self-hosted Inbox and Archive, group loaded conversations when linked messages are available. Counts include only visible loaded mail. Expand a group to open individual messages. Searches stay ungrouped.

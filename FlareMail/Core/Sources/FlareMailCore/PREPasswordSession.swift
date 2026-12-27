@@ -1033,6 +1033,33 @@ extension PREPasswordSession {
                     }
                     return Reply(status: http.statusCode, body: data)
                 }
+                if url.path.hasSuffix("/export/v4") {
+                    let pin = request.value(forHTTPHeaderField:"X-Attachment-Revision")
+                    let inbound = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?
+                        .contains(URLQueryItem(name:"entityKind",value:"inbound")) == true
+                    let cap = pin == nil ? ExportPin.metadataLimit : (inbound ? 15 : 8)*1024*1024
+                    let (stream,response) = try await session.bytes(for:request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    var headers = [String:String]()
+                    for key in ["content-type","content-length","content-disposition","content-digest","cache-control",
+                                "x-content-type-options","content-security-policy","x-attachment-revision",
+                                "content-encoding","content-range"] {
+                        headers[key] = http.value(forHTTPHeaderField:key)
+                    }
+                    guard headers["content-range"] == nil, http.expectedContentLength <= cap,
+                          headers["content-encoding"] == nil || headers["content-encoding"] == "identity"
+                    else { throw Failure.invalidResponse }
+                    var limit = cap
+                    if let pin {
+                        guard headers["x-attachment-revision"] == pin, headers["content-type"] == "application/octet-stream",
+                              let length = headers["content-length"], let n = Int(length), String(n) == length,
+                              (0...cap).contains(n) else { throw Failure.invalidResponse }
+                        limit = n
+                    } else if http.mimeType != "application/json" { throw Failure.invalidResponse }
+                    return try await Reply(status:200,body:ExportPin.read(stream,limit:limit,exact:pin != nil),fileHeaders:headers)
+                }
                 if url.path.hasSuffix("/export") || url.path.hasSuffix("/export/v3") {
                     let binary = request.value(forHTTPHeaderField: "X-Attachment-Revision") != nil
                     let bound = binary ? SentFileSelection.maximum : SentFileSelection.metadataLimit
@@ -1613,6 +1640,44 @@ extension PREPasswordSession {
         let result = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard result.status == 200 else { throw Failure.invalidResponse }
         return try SentDeliveryTimeline(result.data, target: target, status: status)
+    }
+
+    func binaryFile(_ source: ExportSource, domain: String, pin: ExportPin?) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed, source.eligible, ExportSource.token(domain),
+              var parts = URLComponents(url:serviceOrigin.url,resolvingAgainstBaseURL:false)
+        else { throw Failure.denied }
+        let mail = source.id.replacingOccurrences(of:":",with:"%3A")
+        let file = source.fileID.replacingOccurrences(of:":",with:"%3A")
+        parts.percentEncodedPath = "/api/workspace/messages/\(mail)/attachments/\(file)/export/v4"
+        parts.queryItems = [.init(name:"entityKind",value:source.kind),.init(name:"folder",value:source.folder),
+                            .init(name:"ownerUserId",value:source.owner),.init(name:"addressId",value:source.address),
+                            .init(name:"domainId",value:domain),.init(name:"mode",value:pin == nil ? "metadata" : "download")]
+        guard let url = parts.url, serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
+        if let pin {
+            guard pin.source.observation == source.observation, pin.source.fileID == source.fileID,
+                  pin.domain == domain else { throw Failure.invalidResponse }
+            request.setValue(pin.revision,forHTTPHeaderField:"X-Attachment-Revision")
+            request.setValue(pin.sha256,forHTTPHeaderField:"X-Attachment-SHA256")
+        }
+        let stamp = generation
+        let response = try await exchange(request)
+        guard generation == stamp, authenticated, !closed else { throw Failure.denied }
+        if response.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard response.status == 200 else { throw Failure.invalidResponse }
+        if let pin { try pin.verify(response.body,response.fileHeaders) }
+        return response
     }
 
     private func sentFileGET(_ target: SentDetailTarget, file: SentAttachmentSummary,

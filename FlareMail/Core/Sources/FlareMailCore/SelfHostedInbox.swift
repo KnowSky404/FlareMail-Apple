@@ -100,6 +100,9 @@ public final class SelfHostedInbox {
     init(origin: SelfHostedOrigin, session: PREPasswordSession, allowsSentText: Bool = false) {
         self.origin = origin
         self.session = session
+        #if os(iOS) && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        _ = Self.cleanInterruptedExports
+        #endif
         #if !FLAREMAIL_SELF_HOSTED || DEBUG
         self.allowsSentText = allowsSentText
         #endif
@@ -230,6 +233,9 @@ public final class SelfHostedInbox {
         guard let reader, !retired, folder == expectedFolder, activeSearch == expectedSearch, filter == expectedFilter,
               reader.page?.folder == expectedFolder, reader.page?.nextCursor == cursor
         else { return }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        closeBinaryExport()
+        #endif
         await reader.loadMore(expectedFolder: expectedFolder, expectedQuery: expectedSearch,
                               expectedCursor: cursor, expectedFilter: expectedFilter)
         if case .signedOut = reader.state, self.reader === reader {
@@ -247,6 +253,9 @@ public final class SelfHostedInbox {
               let page = reader.page, page.folder == expectedFolder,
               let row = page.messages.firstIndex(where: { $0.id == messageID })
         else { return }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        closeBinaryExport()
+        #endif
         await reader.open(row: row, expectedID: messageID, expectedFolder: expectedFolder,
                           expectedFilter: expectedFilter)
         if case .signedOut = reader.state, self.reader === reader {
@@ -261,6 +270,7 @@ public final class SelfHostedInbox {
     private func invalidateTriageScope() {
         fixtureTriageScope = UUID()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        closeBinaryExport()
         closeDraftFiles(draftFiles.id)
         closeVerifiedCollection()
         clearOrganization()
@@ -406,7 +416,7 @@ public final class SelfHostedInbox {
         rowID: String, query: String, filter expectedFilter: ReadOnlyClient.MailboxFilter,
         pageToken: UUID
     ) async {
-        guard activeSearch.isEmpty, automaticReadEnabled, !Task.isCancelled, showsFixtureTriage,
+        guard binaryExport == nil, activeSearch.isEmpty, automaticReadEnabled, !Task.isCancelled, showsFixtureTriage,
               fixtureTriageStatus != .pending, !ambiguousAutomaticReads.contains(rowID),
               let reader, activeSearch == query, filter == expectedFilter,
               reader.fixtureTriagePageToken == pageToken, case .ready = reader.state,
@@ -611,6 +621,7 @@ public final class SelfHostedInbox {
         guard let target = currentSentTarget(details, pageToken: pageToken) else { return nil }
         guard !target.isSearch || canVerifySentSearch(details, pageToken: pageToken) else { return nil }
         let stamp = UUID()
+        closeBinaryExport()
         sentBodyObservation = (stamp, target, pageToken)
         discardSentDownload()
         let content: SentMessageContent?
@@ -703,6 +714,132 @@ public final class SelfHostedInbox {
         guard let target = currentSentTarget(details, pageToken: pageToken), let page = reader?.page,
               sentSearchLoad != reader?.latestMailboxLoadID || !failedSearchReads.contains(target.nonce) else { return false }
         return ActiveSearchScope(page, target: target) != nil
+    }
+
+    #if os(iOS)
+    private static let cleanInterruptedExports: Void = ExportLease.cleanInterrupted(in:FileManager.default.temporaryDirectory)
+    #endif
+    public private(set) var binaryExport: ExportWindow?
+
+    public func inboxExport(_ index: Int, rowID: String, pageToken: UUID) -> ExportSource? {
+        guard let file = reader?.binaryChoices[index], file.id == rowID, currentExport(file,page:pageToken)
+        else { return nil }
+        return file
+    }
+
+    public func sentExport(_ details: SentMetadata, pageToken: UUID, content: SentMessageContent,
+                           index: Int) -> ExportSource? {
+        guard let target = currentSentTarget(details,pageToken:pageToken), !target.isSearch,
+              let row = reader?.page?.messages.first(where:{ $0.sentDetailTarget == target }),
+              row.exportProjection, content.exportProjection,
+              let address = row.senderAddressId, let files = content.attachments, files.indices.contains(index),
+              !files[index].inline, files[index].noContentID else { return nil }
+        let item = files[index]
+        let file = ExportSource(observation:content.observation,inbound:false,owner:target.owner,id:target.id,
+            address:address,email:details.from,sentAt:details.sentAt,fileID:item.id,filename:item.filename,
+            mime:item.mediaType,size:item.byteCount,digest:item.sha256)
+        return currentExport(file,page:pageToken) ? file : nil
+    }
+
+    private func currentExport(_ file: ExportSource, page: UUID) -> Bool {
+        guard !retired, status == .ready, activeSearch.isEmpty, file.eligible, fixtureTriageStatus != .pending,
+              let reader, case .ready = reader.state, reader.fixtureTriagePageToken == page,
+              let loaded = reader.page, loaded.folder == folder else { return false }
+        if file.inbound {
+            guard folder == .inbox, let selected = reader.selection, loaded.messages.indices.contains(selected),
+                  loaded.messages[selected].id == file.id, loaded.messages[selected].archivedAt == nil else { return false }
+            return reader.binaryChoices.values.contains { $0.observation == file.observation }
+        }
+        guard folder == .sent, let body = sentBodyObservation, body.id == file.observation,
+              body.page == page, !body.target.isSearch, body.target.id == file.id, body.target.owner == file.owner,
+              loaded.typedSent?.matches(query:"",filter:filter) == true,
+              let row = loaded.messages.first(where:{ $0.sentDetailTarget == body.target }) else { return false }
+        return row.archivedAt == nil && row.senderAddressId == file.address && row.fromEmail == file.email &&
+            row.sentAt == file.sentAt && row.canShowSentMetadata
+    }
+
+    public func beginExport(_ source: ExportSource, page: UUID) -> ExportWindow? {
+        guard binaryExport == nil, currentExport(source,page:page) else { return nil }
+        let window = ExportWindow(source:source,page:page,scope:fixtureTriageScope,connection:generation)
+        binaryExport = window
+        return window
+    }
+
+    public func exportIsCurrent(_ window: ExportWindow) -> Bool {
+        binaryExport === window && generation == window.connection && fixtureTriageScope == window.scope &&
+            .now < window.deadline && currentExport(window.source,page:window.page)
+    }
+
+    public func endExport(_ window: ExportWindow) {
+        if binaryExport === window { closeBinaryExport() }
+    }
+
+    private func closeBinaryExport() {
+        binaryExport?.clear(.closed)
+        binaryExport = nil
+    }
+
+    public func checkExport(_ window: ExportWindow) async {
+        guard window.phase == .initial else { return }
+        await performExport(window,.checking)
+    }
+
+    public func confirmDownload(_ window: ExportWindow) async {
+        guard window.phase == .review else { return }
+        await performExport(window,.downloading)
+    }
+
+    public func prepareFilesCopy(_ window: ExportWindow) async {
+        guard window.phase == .verified else { return }
+        await performExport(window,.staging)
+    }
+
+    private func performExport(_ window: ExportWindow, _ step: ExportWindow.Phase) async {
+        let file = window.source
+        func check() throws {
+            guard exportIsCurrent(window), !Task.isCancelled else { throw CancellationError() }
+        }
+        do {
+            try check()
+            window.phase = step
+            let raw = try await session.organizationDirectory()
+            try check()
+            let domain = try file.domain(raw)
+            if step == .checking {
+                let reply = try await session.binaryFile(file,domain:domain,pin:nil)
+                try check()
+                window.pin = try ExportPin(file,domain:domain,metadata:reply.body)
+                window.phase = .review
+                return
+            }
+            guard let pin = window.pin, pin.domain == domain else { throw PREPasswordSession.Failure.invalidResponse }
+            if step == .downloading {
+                let reply = try await session.binaryFile(file,domain:domain,pin:pin)
+                try check()
+                window.bytes = reply.body
+                window.phase = .verified
+                return
+            }
+            // A separate Save gesture checks membership and object version again
+            // without fetching the bytes a second time.
+            let reply = try await session.binaryFile(file,domain:domain,pin:nil)
+            try check()
+            let current = try ExportPin(file,domain:domain,metadata:reply.body)
+            guard current.scopeRevision == pin.scopeRevision, current.revision == pin.revision,
+                  current.sha256 == pin.sha256, let bytes = window.bytes else {
+                throw PREPasswordSession.Failure.invalidResponse
+            }
+            let lease = try await ExportLease.stage(pin,bytes:bytes)
+            try check()
+            window.lease = lease
+            window.bytes = nil
+            window.phase = .picking
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard binaryExport === window else { return }
+            if !exportIsCurrent(window) || Task.isCancelled { endExport(window) }
+            else { window.clear(.unavailable) }
+        }
     }
 
     @ObservationIgnored private var inboundFileStamp = UUID()
@@ -3156,6 +3293,9 @@ public final class SelfHostedInbox {
     public func signOut() async {
         guard !retired else { return }
         retired = true
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        closeBinaryExport()
+        #endif
         invalidateNavigationMetrics()
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
         fixtureTriageStatus = .idle

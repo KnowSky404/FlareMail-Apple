@@ -4,7 +4,7 @@ import Testing
 @testable import FlareMailCore
 
 // Synthetic v3 responses from Web #72 local Worker, D1 and R2 with a text/plain fixture.
-private actor FileService {
+actor FileService {
     let fault: String
     init(_ fault: String) { self.fault = fault }
     private var signedIn = false

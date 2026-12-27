@@ -4,6 +4,7 @@ import Foundation
 
 public struct SentMessageContent: Sendable {
     let observation = UUID()
+    var exportProjection = false
     public let text: String
     /// Nil means the available metadata could not be validated as a complete set.
     public let attachments: [SentAttachmentSummary]?
@@ -15,7 +16,7 @@ public struct SentAttachmentSummary: Sendable {
     public let byteCount: Int
     public let inline: Bool
     let id: String
-    private let noContentID: Bool
+    let noContentID: Bool
 
     /// A local eligibility hint only. The server must attest the exact selection again.
     public var supportsTextDownload: Bool {

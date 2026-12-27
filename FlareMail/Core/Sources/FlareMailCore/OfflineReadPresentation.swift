@@ -119,6 +119,7 @@ public final class OfflineReadPresentation {
         return LoadedConversation.groups(page.messages.filter { filter.subset != .unread || !$0.read })
     }
 
+    private(set) var binaryChoices: [Int:ExportSource] = [:]
     private(set) var inboundFiles: [Int: InboundFileTarget] = [:]
 
     public var offersFormatting: Bool { hasHTML && !closed && body != nil }
@@ -173,6 +174,7 @@ public final class OfflineReadPresentation {
             let recipients: InboundRecipientMetadata
             let technical: InboundTechnicalDetails?
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            var binaries: [Int:ExportSource] = [:]
             var files: [Int: InboundFileTarget] = [:]
             #endif
             switch row.source {
@@ -188,6 +190,9 @@ public final class OfflineReadPresentation {
                 #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
                 if page.folder == .inbox, query?.isEmpty != false, let scope = row.inboundFileScope {
                     files = scope.targets(detail)
+                    if row.exportProjection && detail.exportProjection {
+                        binaries = ExportSource.inbox(scope,detail)
+                    }
                 }
                 #endif
             case .workspace:
@@ -209,6 +214,7 @@ public final class OfflineReadPresentation {
             technicalDetails = technical
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
             inboundFiles = files
+            binaryChoices = binaries
             #endif
             state = .ready
         } catch {
@@ -232,6 +238,7 @@ public final class OfflineReadPresentation {
         attachments = []
         #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
         inboundFiles = [:]
+        binaryChoices = [:]
         #endif
         hasOmittedAttachments = false
         recipientMetadata = .unavailable
@@ -249,6 +256,7 @@ public final class OfflineReadPresentation {
         attachments = []
         #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
         inboundFiles = [:]
+        binaryChoices = [:]
         #endif
         hasOmittedAttachments = false
         recipientMetadata = .unavailable

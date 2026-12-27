@@ -250,3 +250,7 @@ selection. Editing and review are separate steps. Identify the exact service
 and sender and explain omitted fields. Keep Bcc untouched unless explicitly
 cleared or replaced. Never prefill Bcc. Local reply and forward candidates
 have no send or save control. Show file references as metadata only.
+
+## Verified file export
+
+Keep the review action beside a single attachment. Show the full name, type, byte count, digest and file risk before the user chooses Download. After verification offer Save to Files. Use the system copy picker for a destination and leave its copy alone. Do not preview content, open a URL or assume a successful save on dismissal.

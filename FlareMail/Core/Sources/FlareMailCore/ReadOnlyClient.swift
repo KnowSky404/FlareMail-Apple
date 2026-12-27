@@ -105,6 +105,7 @@ public actor ReadOnlyClient {
         fileprivate(set) var isSentSearchResult = false
         fileprivate(set) var inboxSearchScope: ActiveSearchScope?
         fileprivate(set) var inboundFileScope: InboundFileScope?
+        fileprivate(set) var exportProjection = false
         fileprivate var requiresSearchProof = false
 
         public var canShowSentMetadata: Bool {
@@ -255,10 +256,14 @@ public actor ReadOnlyClient {
         let hasHTML: Bool
         #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
         let fileSet: InboundFileScope.Detail?
+        let exportProjection: Bool
         #endif
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
+            #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+            exportProjection = decoder.userInfo[exportEvidenceKey] as? Bool == true
+            #endif
             body = try fields.decode(String.self, forKey: .body)
             envelopeRecipient = try fields.decode(String.self, forKey: .envelopeRecipient)
             recipientAddressId = try fields.decodeIfPresent(String.self, forKey: .recipientAddressId)
@@ -720,13 +725,20 @@ public actor ReadOnlyClient {
         case 408, 429, 500, 502, 503, 504: throw Failure.retryableFailure
         default: throw Failure.unexpectedStatus(response.status)
         }
-        guard let envelope = try? JSONDecoder().decode(Envelope<T>.self, from: response.data),
+        let decoder = JSONDecoder()
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        // Ambiguous source wires never grant export eligibility. Reading is unchanged.
+        decoder.userInfo[exportEvidenceKey] = (try? checkedWireObject(response.data,limit:2*1024*1024)) != nil
+        #endif
+        guard let envelope = try? decoder.decode(Envelope<T>.self, from: response.data),
               envelope.ok, let result = envelope.data else { throw Failure.invalidResponse }
         return result
     }
 }
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private let exportEvidenceKey = CodingUserInfoKey(rawValue:"FlareMail.exportEvidence")!
+
 extension ReadOnlyClient.Page {
     public init(from decoder: Decoder) throws {
         struct Fields: Decodable {
@@ -737,6 +749,9 @@ extension ReadOnlyClient.Page {
         }
         let fields = try Fields(from: decoder)
         self.init(folder: fields.folder, messages: fields.messages, nextCursor: fields.nextCursor, hasMore: fields.hasMore)
+        if decoder.userInfo[exportEvidenceKey] as? Bool == true {
+            for i in messages.indices { messages[i].exportProjection = true }
+        }
         if folder == .sent {
             typedSent = try TypedSentPage(decoder: decoder, page: self)
             if let proof = typedSent, proof.supportsSearchDetails, let owner = proof.owner {

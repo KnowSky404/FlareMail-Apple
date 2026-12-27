@@ -85,11 +85,13 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
-                                                 unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false) -> XCUIApplication {
+                                                 unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false,
+                                                 binary: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if restore { app.launchArguments.append("--fixture-trash-restore") }
         if layoutAudit { app.launchArguments.append("--fixture-layout-audit") }
         if inboundFile { app.launchArguments += ["--fixture-inbound-file"] }
+        if binary { app.launchArguments.append("--fixture-binary-export") }
         if tamper { app.launchArguments += ["--fixture-file-tamper"] }
         if unavailableFile { app.launchArguments += ["--fixture-file-unavailable"] }
         if identityProof { app.launchArguments += ["--fixture-identity-proof"] }
@@ -420,6 +422,59 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
         download.tap()
         return app
+    }
+
+    @MainActor private func binaryExport(sent: Bool, tamper: Bool) throws {
+        let app = launchReadOnlyFixture(tamper:tamper,binary:true)
+        func tap(_ key: String) throws {
+            let item = app.buttons[key]
+            _ = try XCTUnwrap(item.waitForExistence(timeout:8) ? item : nil,key)
+            _ = try XCTUnwrap(revealFormElement(app,item) ? item : nil,key)
+            item.tap()
+        }
+        if sent {
+            try tap("open-mailbox-drawer")
+            try tap("Sent")
+            try tap("Sent notes")
+            try tap("sent-show-text")
+            try tap("Review attachments")
+        } else {
+            try tap("Field notes")
+        }
+        XCTAssertFalse(app.buttons["export-download"].exists || app.buttons["export-save"].exists)
+        try tap("export-review")
+        XCTAssertTrue(app.buttons["export-download"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.staticTexts[sent ? "Proof (1).pdf" : "合成.png"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["export-save"].exists || app.buttons["Check text attachment"].exists)
+        try tap("export-cancel")
+        try tap("export-review")
+        try tap("export-download")
+        XCTAssertFalse(app.webViews.firstMatch.exists || app.links.firstMatch.exists)
+        if tamper {
+            XCTAssertTrue(app.staticTexts["export-unavailable"].waitForExistence(timeout:8))
+            XCTAssertFalse(app.buttons["export-save"].exists || app.staticTexts["export-verified"].exists)
+            try tap("export-cancel")
+        } else {
+            XCTAssertTrue(app.staticTexts["export-verified"].waitForExistence(timeout:8))
+            XCTAssertFalse(app.buttons["export-download"].exists || app.buttons["export-cancel-fixture"].exists)
+            try tap("export-save")
+            try tap("export-cancel-fixture")
+        }
+        XCTAssertTrue(app.buttons["export-review"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.buttons["export-cancel"].waitForNonExistence(timeout:6))
+        XCTAssertFalse(app.buttons["export-save"].exists || app.staticTexts["export-verified"].exists)
+    }
+
+    @MainActor func testInboxBinaryExportStagesOnlyAfterConsent() throws {
+        try binaryExport(sent:false,tamper:false)
+    }
+
+    @MainActor func testSentBinaryExportStagesOnlyAfterConsent() throws {
+        try binaryExport(sent:true,tamper:false)
+    }
+
+    @MainActor func testBinaryExportRejectsTampering() throws {
+        try binaryExport(sent:false,tamper:true)
     }
 
     @MainActor func testInboxAttachmentRequiresConfirmationAndClearsText() throws {

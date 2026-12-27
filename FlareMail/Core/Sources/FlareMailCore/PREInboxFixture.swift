@@ -441,6 +441,69 @@ extension SelfHostedInbox {
     fileprivate func record() { attempts.append(ProcessInfo.processInfo.systemUptime) }
 }
 
+// Synthetic schema 50 list, body, metadata and binary vectors from Web #80.
+// The display-only Sent header is constructed from that same synthetic row.
+private enum ExportFixture {
+    static func reply(_ request: URLRequest) -> PREPasswordSession.Reply {
+        let denied = PREPasswordSession.Reply(status:404,body:Data())
+        guard let url = request.url, request.httpMethod == "GET", request.httpBody == nil else { return denied }
+        let pin = request.value(forHTTPHeaderField:"X-Attachment-Revision")
+        let digest = request.value(forHTTPHeaderField:"X-Attachment-SHA256")
+        func ok(_ json: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(json.utf8)) }
+        switch url.path(percentEncoded:true) + (url.query.map { "?" + $0 } ?? "") {
+        case "/api/workspace/mailbox?folder=inbox":
+            return ok(#"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","inboxCategoryOverride":null,"fromName":"sender","fromEmail":"sender@example.test","toName":"owner","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","preview":"原始邮件已写入 R2，后续可以补充正文解析与预览。","body":"","sentAt":"2026-08-20T00:00:00Z","labels":["Inbound","Cloudflare"],"hasAttachments":true,"read":false,"starred":false,"messageId":"<notes@example.test>","inReplyTo":null,"references":null,"archivedAt":null,"searchHitFields":[],"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"metrics":{"inboxCount":1,"sentCount":1,"archiveCount":0,"draftsCount":0,"trashCount":0,"unreadCount":1,"starredCount":0,"queuedCount":0,"delayedCount":0,"failedCount":0,"bouncedCount":0,"complainedCount":0,"staleDeliveryCount":0}}},"requestId":"ae1deb85-0c28-464a-892d-bd65d75b376f"}"#)
+        case "/api/workspace/mailbox?folder=sent":
+            return ok(#"{"ok":true,"data":{"page":{"folder":"sent","section":"sent","messages":[{"id":"mail-1","folder":"sent","source":"workspace","fromName":"Owner","fromEmail":"owner@example.test","senderAddressId":"addr","recipientAddressId":null,"replyToAddresses":[],"toName":"Other","toEmail":"recipient@example.test","subject":"Sent notes","preview":"","body":"","sentAt":"2026-08-20T00:00:01Z","labels":[],"hasAttachments":true,"read":false,"starred":false,"deliveryStatus":null,"deliveryAttempts":0,"deliveryError":"","deliveredAt":null,"deliveryProvider":null,"deliveryProviderMessageId":null,"deliveryResultKind":null,"deliveryRemoteStatus":null,"deliveryResponsePreview":"","deliveryLastEvent":null,"deliveryLastEventAt":null,"deliveryIdempotencyKey":null,"deliveryAttemptStartedAt":null,"messageId":null,"inReplyTo":null,"references":null,"threadKey":null,"archivedAt":null,"searchHitFields":[],"cc":"","bcc":"","toAddresses":[{"name":"","email":"recipient@example.test"}],"ccAddresses":[],"bccAddresses":[],"entityKind":"message","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":40,"query":"","filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,"metrics":{"inboxCount":1,"sentCount":1,"archiveCount":0,"draftsCount":0,"trashCount":0,"unreadCount":1,"starredCount":0,"queuedCount":0,"delayedCount":0,"failedCount":0,"bouncedCount":0,"complainedCount":0,"staleDeliveryCount":0}}},"requestId":"c4208fa1-9fca-4d57-8d71-c925da39f4a8"}"#)
+        case "/api/workspace/messages/email%3Amail-1/detail":
+            return ok(#"{"ok":true,"data":{"detail":{"body":"Sample body","rawSize":0,"hasHtml":false,"envelopeRecipient":"owner@example.test","recipientAddressId":"addr","toAddresses":[{"name":"","email":"owner@example.test"}],"ccAddresses":[],"replyTo":[],"date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>","inReplyTo":null,"references":null,"returnPath":null,"deliveredTo":null,"headers":[],"unsubscribe":null,"authenticationResults":[],"attachments":[{"id":"attachment-1","filename":"合成.png","contentType":"image/png","size":68,"inline":false,"contentId":null,"downloadUrl":"/api/workspace/messages/email%3Amail-1/attachments/attachment-1"}]}},"requestId":"7b4f13a5-a0cc-4182-aa5b-7f0a85b43fb9"}"#)
+        case "/api/workspace/messages/mail-1/body?entityKind=message&folder=sent":
+            return ok(#"{"ok":true,"data":{"id":"mail-1","entityKind":"message","folder":"sent","ownerUserId":"owner","body":"Sent body","bodyState":"text","attachments":[{"id":"0255a46a-8461-4219-ae17-44ac28e2c0ee","filename":"Proof (1).pdf","contentType":"application/pdf","size":19,"inline":false,"contentId":null,"disposition":"attachment","state":"ready","sha256":"7467b310bdf30a3fda53e2090f9db5aa7ba500200599088d8ed09d49460e71ef","downloadUrl":"/api/workspace/messages/mail-1/attachments/0255a46a-8461-4219-ae17-44ac28e2c0ee"}]},"requestId":"08775bbc-1555-4384-9464-f9c3de1a162f"}"#)
+        case "/api/workspace/messages/mail-1":
+            return ok(#"{"ok":true,"data":{"message":{"id":"mail-1","folder":"sent","source":"workspace","fromName":"Owner","fromEmail":"owner@example.test","senderAddressId":"addr","recipientAddressId":null,"replyToAddresses":[],"toName":"Other","toEmail":"recipient@example.test","subject":"Sent notes","preview":"","body":"","sentAt":"2026-08-20T00:00:01Z","labels":[],"hasAttachments":true,"read":false,"starred":false,"deliveryStatus":null,"deliveryAttempts":0,"deliveryError":"","deliveredAt":null,"deliveryProvider":null,"deliveryProviderMessageId":null,"deliveryResultKind":null,"deliveryRemoteStatus":null,"deliveryResponsePreview":"","deliveryLastEvent":null,"deliveryLastEventAt":null,"deliveryIdempotencyKey":null,"deliveryAttemptStartedAt":null,"messageId":null,"inReplyTo":null,"references":null,"threadKey":null,"archivedAt":null,"searchHitFields":[],"cc":"","bcc":"","toAddresses":[{"name":"","email":"recipient@example.test"}],"ccAddresses":[],"bccAddresses":[],"entityKind":"message","ownerUserId":"owner","userLabels":[]}}}"#)
+        case "/api/workspace/mail-identities":
+            return ok(#"{"ok":true,"data":{"addresses":[{"id":"addr","owner_user_id":"owner","domain_id":"domain","email":"owner@example.test","receive_enabled":1,"send_enabled":1,"routing_state":"active","lifecycle_status":"active","deleted_at":null}],"domains":[{"id":"domain","owner_user_id":"owner","domain_name":"example.test","enabled":1}]},"requestId":"1dfe581c-d26b-42c5-aa02-09160d783e82"}"#)
+        case "/api/workspace/messages/email%3Amail-1/attachments/attachment-1/export/v4?entityKind=inbound&folder=inbox&ownerUserId=owner&addressId=addr&domainId=domain&mode=metadata":
+            guard pin == nil, digest == nil else { return denied }
+            return ok(#"{"ok":true,"data":{"version":4,"ownerUserId":"owner","entityKind":"inbound","folder":"inbox","id":"email:mail-1","addressId":"addr","domainId":"domain","status":"active","addressEmail":"owner@example.test","sentAt":"2026-08-20T00:00:00Z","scopeRevision":"7a31b4702dc7a99dd96c058e6de674afa8826ac28587754851f94f403ec4ce89","attachmentId":"attachment-1","filename":"合成.png","contentType":"image/png","size":68,"sha256":"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460","inline":false,"contentId":null,"disposition":"attachment","state":"ready","exportRevision":"v4.b70b27de2ca69cfd45887d5a615ecb254a999161ae8892c49f684e7f4af82242"},"requestId":"469a40bf-214a-4a71-9650-dcadac12dbf1"}"#)
+        case "/api/workspace/messages/email%3Amail-1/attachments/attachment-1/export/v4?entityKind=inbound&folder=inbox&ownerUserId=owner&addressId=addr&domainId=domain&mode=download":
+            guard pin == "v4.b70b27de2ca69cfd45887d5a615ecb254a999161ae8892c49f684e7f4af82242",
+                  digest == "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  var data = Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=") else { return denied }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-file-tamper") { data[0] ^= 1 }
+            return .init(status:200,body:data,fileHeaders:[
+                "content-type":"application/octet-stream",
+                "content-length":"68",
+                "content-digest":"sha-256=:QxztaRaiohoVbjhwGv5Vu9f4iWn7v8Vtf+CZ1H8mVGA=:",
+                "x-attachment-revision":"v4.b70b27de2ca69cfd45887d5a615ecb254a999161ae8892c49f684e7f4af82242",
+                "cache-control":"private, no-store",
+                "content-security-policy":"default-src 'none'; sandbox",
+                "x-content-type-options":"nosniff",
+                "referrer-policy":"no-referrer",
+                "content-disposition":"attachment; filename=\"__.png\"; filename*=UTF-8''%E5%90%88%E6%88%90.png"])
+        case "/api/workspace/messages/mail-1/attachments/0255a46a-8461-4219-ae17-44ac28e2c0ee/export/v4?entityKind=message&folder=sent&ownerUserId=owner&addressId=addr&domainId=domain&mode=metadata":
+            guard pin == nil, digest == nil else { return denied }
+            return ok(#"{"ok":true,"data":{"version":4,"ownerUserId":"owner","entityKind":"message","folder":"sent","id":"mail-1","addressId":"addr","domainId":"domain","status":"active","addressEmail":"owner@example.test","sentAt":"2026-08-20T00:00:01Z","scopeRevision":"be6ae2a06183b39432e6c9bef45b59c21af15d9d1a2d9c15499df5f27e33e269","attachmentId":"0255a46a-8461-4219-ae17-44ac28e2c0ee","filename":"Proof (1).pdf","contentType":"application/pdf","size":19,"sha256":"7467b310bdf30a3fda53e2090f9db5aa7ba500200599088d8ed09d49460e71ef","inline":false,"contentId":null,"disposition":"attachment","state":"ready","exportRevision":"v4.2e962c10fe4a66b766c43d4c3ea4a97a9eae2e60a8fd61d829543d63177bfbff"},"requestId":"48514847-321d-49ec-b082-ec96ce6067f7"}"#)
+        case "/api/workspace/messages/mail-1/attachments/0255a46a-8461-4219-ae17-44ac28e2c0ee/export/v4?entityKind=message&folder=sent&ownerUserId=owner&addressId=addr&domainId=domain&mode=download":
+            guard pin == "v4.2e962c10fe4a66b766c43d4c3ea4a97a9eae2e60a8fd61d829543d63177bfbff",
+                  digest == "7467b310bdf30a3fda53e2090f9db5aa7ba500200599088d8ed09d49460e71ef",
+                  var data = Data(base64Encoded:"JVBERi0xLjQKJf+hCiUlRU9GCg==") else { return denied }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-file-tamper") { data[0] ^= 1 }
+            return .init(status:200,body:data,fileHeaders:[
+                "content-type":"application/octet-stream",
+                "content-length":"19",
+                "content-digest":"sha-256=:dGezEL3zCj/aU+IJD521qnulACAFmQiNjtCdSUYOce8=:",
+                "x-attachment-revision":"v4.2e962c10fe4a66b766c43d4c3ea4a97a9eae2e60a8fd61d829543d63177bfbff",
+                "cache-control":"private, no-store",
+                "content-security-policy":"default-src 'none'; sandbox",
+                "x-content-type-options":"nosniff",
+                "referrer-policy":"no-referrer",
+                "content-disposition":"attachment; filename=\"Proof (1).pdf\"; filename*=UTF-8''Proof%20(1).pdf"])
+        default: return denied
+        }
+    }
+}
+
 private actor IssueUIFixture {
     var version = 5
     var acknowledged = false
@@ -658,6 +721,9 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-binary-export") {
+                return ExportFixture.reply(request)
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-composition"),
                let reply = await composition.respond(request) { return reply }
             if ProcessInfo.processInfo.arguments.contains("--fixture-organization"),
