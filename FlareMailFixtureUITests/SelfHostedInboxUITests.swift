@@ -2099,11 +2099,99 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
     }
 
+    // On iPad the short Organize sheet can virtualize the second row when the
+    // review actions appear. The last collection can be the underlying Inbox.
+    @MainActor private func revealOrganizationControl(_ app: XCUIApplication, _ item: XCUIElement) throws {
+        if item.waitForExistence(timeout: 2) && item.isHittable { return }
+        let lists = app.collectionViews.containing(NSPredicate(format: "identifier BEGINSWITH %@", "org-"))
+        let list = try XCTUnwrap(lists.count == 1 ? lists.element : nil, "Expected one Organize list")
+        for delta: CGFloat in [-0.3, 0.3] {
+            for _ in 0..<5 {
+                if item.exists && item.isHittable { return }
+                let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5 - delta / 2))
+                let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5 + delta / 2))
+                start.press(forDuration: 0.1, thenDragTo: end)
+            }
+        }
+        _ = try XCTUnwrap(item.exists && item.isHittable ? item : nil, "Organize action unreachable")
+    }
+
+    @MainActor func testOrganizationCategoryResetAndRecoverableTrash() throws {
+        let app = try launchEditableFixture(audit: true, organize: true)
+        selectWorkspaceTab(app, "Mail")
+        func button(_ id: String, _ index: Int = 0) -> XCUIElement {
+            app.buttons.matching(identifier: id).element(boundBy: index)
+        }
+        func tap(_ id: String, _ index: Int = 0) throws {
+            let item = button(id, index)
+            if id != "open-mailbox-drawer" && id != "drawer-organize" {
+                try revealOrganizationControl(app, item)
+            }
+            XCTAssertTrue(item.waitForExistence(timeout: 8), id)
+            _ = try XCTUnwrap(revealFormElement(app, item) ? item : nil, id)
+            item.tap()
+        }
+        func selectBoth() throws {
+            try tap("org-address")
+            try tap("org-item")
+            try tap("org-item", 1)
+        }
+        func refresh() throws {
+            XCTAssertTrue(app.staticTexts["org-confirmed"].waitForExistence(timeout: 8))
+            try tap("org-refresh")
+        }
+        try tap("open-mailbox-drawer")
+        try tap("drawer-organize")
+        try tap("org-address")
+        XCTAssertTrue(button("org-item").waitForExistence(timeout: 8))
+        XCTAssertFalse(button("org-trash").exists)
+        try tap("org-item")
+        try tap("org-item", 1)
+        try tap("org-category")
+        try tap("Security")
+        XCTAssertTrue(app.descendants(matching: .any)["org-category-effect"].waitForExistence(timeout: 8))
+        try tap("org-cancel")
+        XCTAssertFalse(app.staticTexts["org-confirmed"].exists)
+        try tap("org-category")
+        try tap("Security")
+        try tap("org-confirm")
+        try refresh()
+        try selectBoth()
+        for index in 0...1 {
+            XCTAssertTrue(button("org-item", index).label.contains("Security"))
+            XCTAssertTrue(button("org-item", index).label.contains("Manual"))
+        }
+        try tap("org-category")
+        try tap("Use automatic category")
+        XCTAssertTrue(app.staticTexts["org-reset-effect"].waitForExistence(timeout: 8))
+        try tap("org-confirm")
+        try refresh()
+        try tap("org-address")
+        XCTAssertTrue(button("org-item").waitForExistence(timeout: 8))
+        XCTAssertTrue(button("org-item").label.contains("Automatic"))
+        XCTAssertTrue(button("org-item").label.contains("Updates"))
+        try tap("org-item")
+        try tap("org-trash")
+        XCTAssertTrue(app.staticTexts["org-trash-effect"].waitForExistence(timeout: 8))
+        try tap("org-cancel")
+        XCTAssertFalse(app.staticTexts["org-confirmed"].exists)
+        try tap("org-trash")
+        try tap("org-confirm")
+        try refresh()
+        try tap("org-address")
+        XCTAssertTrue(button("org-item").waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons.matching(identifier: "org-item").count, 1)
+        XCTAssertTrue(button("org-item").label.contains("Ticket email:two"))
+        XCTAssertTrue(button("org-item").label.contains("Unread"))
+        try tap("org-done")
+    }
+
     @MainActor func testOrganizationRequiresExplicitReview() throws {
         let app = try launchEditableFixture(audit: true, organize: true)
         selectWorkspaceTab(app, "Mail")
         func tap(_ id: String, index: Int = 0) throws {
             let item = app.buttons.matching(identifier: id).element(boundBy: index)
+            if id.hasPrefix("org-") { try revealOrganizationControl(app, item) }
             XCTAssertTrue(item.waitForExistence(timeout: 8), id)
             _ = try XCTUnwrap(revealFormElement(app, item) ? item : nil, id)
             item.tap()

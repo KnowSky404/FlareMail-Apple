@@ -1464,6 +1464,15 @@ extension PREPasswordSession {
     }
 
 
+    func checkFilingSession() throws {
+        guard authenticated, !closed, !draftSaving, !draftRequiresResolution, draftEditorID == nil
+        else { throw Failure.denied }
+        #if FLAREMAIL_INTERNAL_OUTBOUND
+        guard !internalOutboundInFlight, !internalOutboundUncertain, internalOutboundReview == nil,
+              try !outboundLedger().isPending(origin: serviceOrigin.url) else { throw Failure.denied }
+        #endif
+    }
+
     enum OrganizationRoute: Sendable {
         case catalog, selection(Data), commit(Data), lookup(OrganizationProof)
     }

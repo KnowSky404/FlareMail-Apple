@@ -44,9 +44,58 @@ func checkedWireObject(_ data: Data, limit: Int = 512 * 1024) throws -> [String:
     return root
 }
 
+// JSONSerialization may consume a leading U+FEFF inside a string. Use it
+// for shape checks only. Subjects may legitimately start with that scalar,
+// but a changed key, scope or receipt must not validate as its unprefixed value.
+private struct OriginalStrings: Decodable {
+    init(from decoder: Decoder) throws {
+        let box = try decoder.singleValueContainer()
+        if let value = try? box.decode(String.self) {
+            if value.unicodeScalars.first?.value == 0xfeff, decoder.codingPath.last?.stringValue != "subject" {
+                throw invalid
+            }
+        } else if box.decodeNil() || (try? box.decode(Bool.self)) != nil || (try? box.decode(Double.self)) != nil {
+            return
+        } else if var array = try? decoder.unkeyedContainer() {
+            while !array.isAtEnd { _ = try array.decode(OriginalStrings.self) }
+        } else {
+            let fields = try box.decode([String:OriginalStrings].self)
+            guard fields.keys.allSatisfy({ $0.utf8.allSatisfy { $0 < 128 } }) else { throw invalid }
+        }
+    }
+}
+
+private struct Envelope<T: Decodable>: Decodable { let data: T }
+
+private func organizationObject(_ data: Data) throws -> Object {
+    guard !data.starts(with: [0xef, 0xbb, 0xbf]) else { throw invalid }
+    let raw = try checkedWireObject(data)
+    if data.range(of: Data([0xef, 0xbb, 0xbf])) != nil ||
+        (data.contains(92) && String(decoding: data, as: UTF8.self).lowercased().contains("\\ufeff")) {
+        _ = try JSONDecoder().decode(OriginalStrings.self, from: data)
+    }
+    // Reject the trailing comma extension accepted by Foundation.
+    var quoted = false, escaped = false, comma = false
+    for byte in data {
+        if escaped { escaped = false }
+        else if quoted && byte == 92 { escaped = true }
+        else if byte == 34 { quoted.toggle(); comma = false }
+        else if !quoted && byte > 32 {
+            if comma && (byte == 93 || byte == 125) { throw invalid }
+            comma = byte == 44
+        }
+    }
+    return raw
+}
+
+private func integer(_ value: Any?) -> Bool {
+    guard let n = value as? NSNumber else { return false }
+    return CFGetTypeID(n) != CFBooleanGetTypeID() && !["f","d"].contains(String(cString: n.objCType))
+}
+
 private func payload(_ data: Data) throws -> Object {
     struct Header: Decodable { let ok: Bool; let requestId: String }
-    let root = try checkedWireObject(data)
+    let root = try organizationObject(data)
     let header = try JSONDecoder().decode(Header.self, from: data)
     guard Set(root.keys) == ["ok", "requestId", "data"], header.ok, identifier(header.requestId),
           let content = root["data"] as? Object else { throw invalid }
@@ -56,6 +105,8 @@ private func payload(_ data: Data) throws -> Object {
 public struct Organization: Sendable {
     public enum Action: String, Codable, Sendable, CaseIterable {
         case renameLabel, deleteLabel, addLabel, removeLabel, star, unstar, read, unread, archive, unarchive
+        case trash, setCategory
+        public var isFiling: Bool { self == .trash || self == .setCategory }
         public var catalogOnly: Bool { self == .renameLabel || self == .deleteLabel }
         public var requiresLabel: Bool { catalogOnly || self == .addLabel || self == .removeLabel }
     }
@@ -101,7 +152,30 @@ public struct Organization: Sendable {
         let archivedAt: String?
         public var archived: Bool { archivedAt != nil }
         public let labels: [Label]
-        let revision: String?
+        fileprivate(set) var revision: String?
+        public fileprivate(set) var category: IdentityMail.Category?
+        public fileprivate(set) var categoryOverride: IdentityMail.Category?
+        fileprivate var filing: Filing?
+        fileprivate var rawSubject: String?
+        public var reviewSubject: String { rawSubject ?? subject }
+
+        // The mailbox projects titles. Selection returns the stored subject.
+        // Only the first filing preview can establish the original UTF-8 bytes.
+        fileprivate func matchesFilingSubject(_ raw: String) -> Bool {
+            guard raw.utf8.count <= 4096,
+                  !raw.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control })
+            else { return false }
+            if let rawSubject { return exact(rawSubject, raw) }
+            if kind == "draft" {
+                // ECMAScript trim after the control check above. U+200B is not whitespace.
+                let edges = CharacterSet.whitespacesAndNewlines
+                    .subtracting(CharacterSet(charactersIn: "\u{200b}"))
+                    .union(CharacterSet(charactersIn: "\u{feff}"))
+                let title = raw.trimmingCharacters(in: edges)
+                return exact(title.isEmpty ? "未命名草稿" : title, subject)
+            }
+            return exact(kind == "inbound" && raw.isEmpty ? "(no subject)" : raw, subject)
+        }
         public var folder: String { target.folder }
         public var kind: String { target.entityKind }
         public var reference: String { target.id }
@@ -128,6 +202,10 @@ public struct Organization: Sendable {
     public internal(set) var options: [IdentityCounts.Option] = []
     public internal(set) var address: IdentityCounts.Option?
     public internal(set) var scope: IdentityMail.Scope = .inbox
+    public internal(set) var sourceCategory: IdentityMail.Category = .all
+    public internal(set) var sourceLabel: Label?
+    private var directory: VerifiedCollection.Directory?
+    private var listedSource: Source?
     public internal(set) var labels: [Label] = []
     public internal(set) var rows: [Item] = []
     public internal(set) var selected: [Item] = []
@@ -143,10 +221,15 @@ public struct Organization: Sendable {
         public let name: String?
         public let items: [Item]
         let owner: String
+        public var category: IdentityMail.Category? { items.first?.filing?.category }
+        public var sourceScope: IdentityMail.Scope? { items.first?.filing?.source.section }
+        public var sourceCategory: IdentityMail.Category { items.first?.filing?.source.category ?? .all }
+        public var sourceLabel: Label? { items.first?.filing?.source.label }
     }
 
     public func allows(_ action: Action, label: Label? = nil, name: String? = nil) -> Bool {
-        guard action.requiresLabel == (label != nil), label.map(labels.contains) ?? true,
+        guard !action.isFiling, selected.allSatisfy({ $0.filing == nil }),
+              action.requiresLabel == (label != nil), label.map(labels.contains) ?? true,
               (action == .renameLabel) == (name != nil) else { return false }
         if let name, let label {
             let key = name.lowercased(with: Locale(identifier: "und"))
@@ -159,7 +242,7 @@ public struct Organization: Sendable {
     }
 
     mutating func checkDirectory(_ data: Data) throws {
-        let root = try checkedWireObject(data)
+        let root = try organizationObject(data)
         guard let fields = root["data"] as? Object, let domains = fields["domains"] as? [Object],
               let addresses = fields["addresses"] as? [Object],
               (domains + addresses).allSatisfy({ identifier($0["id"] as? String ?? "") &&
@@ -169,11 +252,14 @@ public struct Organization: Sendable {
         guard identifier(directory.owner), owner == nil || owner == directory.owner else { throw invalid }
         let current = directory.options.filter { $0.kind == .address && $0.name.utf8.allSatisfy { $0 < 128 } }
         if let address {
-            guard current.contains(address), directory.permits(address, receiving: scope == .inbox || scope == .archive)
+            guard current.contains(address), address.owner == directory.owner,
+                  scope.isCollection || directory.permits(address, receiving: scope == .inbox || scope == .archive),
+                  selected.allSatisfy({ directory.permits(address, receiving: $0.folder == "inbox") })
             else { throw invalid }
         }
         owner = directory.owner
         options = current
+        self.directory = directory
     }
 
     mutating func receiveList(_ data: Data) throws {
@@ -183,6 +269,7 @@ public struct Organization: Sendable {
             let read, starred: Bool
             let archivedAt, deletedAt, quarantinedAt, senderAddressId, recipientAddressId, envelopeRecipient: String?
             let fromEmail, toEmail: String
+            let inboxCategory, inboxCategoryOverride: String?
             let userLabels: [Link]
         }
         struct Page: Decodable {
@@ -195,29 +282,34 @@ public struct Organization: Sendable {
             let messages: [Message]
         }
         let content = try payload(data)
-        guard let address, [.inbox,.sent,.drafts,.archive].contains(scope),
-              let raw = content["page"] as? Object, raw["labelId"] is NSNull, raw["deliveryStatus"] is NSNull,
+        guard let address, let directory, let source = verifiedSource,
+              listedSource == nil || listedSource == source,
+              let raw = content["page"] as? Object, source.matchesLabel(raw["labelId"]),
+              let identity = raw["identityFilter"] as? Object, Set(identity.keys) == ["kind","id"],
+              let messages = raw["messages"] as? [Object], integer(raw["limit"]), raw["deliveryStatus"] is NSNull,
               raw.keys.contains("nextCursor") else { throw invalid }
-        let page = try JSONDecoder().decode(Page.self, from: JSONSerialization.data(withJSONObject: raw))
+        struct Pages: Decodable { let page: Page }
+        let page = try JSONDecoder().decode(Envelope<Pages>.self, from: data).data.page
         guard page.folder == scope.rawValue, page.section == page.folder, page.filter == "all",
-              page.query.isEmpty, page.category == "all", page.identityFilter.kind == "address",
+              page.query.isEmpty, page.category == sourceCategory.rawValue, page.identityFilter.kind == "address",
               exact(page.identityFilter.id, address.key), page.limit == 20, page.messages.count <= 20,
               page.hasMore == (page.nextCursor != nil),
               page.nextCursor.map({ page.messages.count == 20 && !cursors.contains($0) &&
                   $0.wholeMatch(of: #/[A-Za-z0-9_-]{1,4096}/#) != nil }) ?? true else { throw invalid }
         var seen = Set(rows.map(\.id))
-        let inbox = scope == .inbox || scope == .archive
-        let additions = try page.messages.map { m in
+        let additions = try zip(page.messages, messages).map { m, fields in
+            let inbox = m.folder == "inbox"
             let target = Target(entityKind: m.entityKind, id: m.id, folder: m.folder,
                                 addressId: address.key, domainId: address.domainID)
             guard target.valid, seen.insert(target.key).inserted, identifier(m.ownerUserId), m.ownerUserId == owner,
-                  m.folder == (inbox ? "inbox" : scope.rawValue),
+                  directory.permits(address, receiving: inbox),
+                  !inbox || m.senderAddressId == nil, inbox || m.recipientAddressId == nil,
                   m.source == (m.entityKind == "inbound" ? "inbound" : "workspace"),
                   exact((inbox ? m.recipientAddressId : m.senderAddressId) ?? "", address.key),
                   exact(inbox ? m.toEmail : m.fromEmail, address.name),
                   m.entityKind == "inbound" ? exact(m.envelopeRecipient ?? "", address.name) : m.envelopeRecipient == nil,
                   m.deletedAt == nil, m.quarantinedAt == nil,
-                  scope == .sent || (m.archivedAt != nil) == (scope == .archive),
+                  m.folder == "drafts" ? m.archivedAt == nil : fields.keys.contains("archivedAt"),
                   m.archivedAt.map({ canonicalDate($0) != nil }) ?? true,
                   m.folder != "drafts" || m.read, canonicalDate(m.sentAt) != nil, m.subject.utf8.count <= 4096,
                   !m.subject.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control }),
@@ -227,9 +319,23 @@ public struct Organization: Sendable {
                 else { throw invalid }
                 return label
             }
-            return Item(target: target, subject: m.subject, addressEmail: address.name, read: m.read,
-                        starred: m.starred, archivedAt: m.archivedAt, labels: links, revision: nil)
+            var item = Item(target: target, subject: m.subject, addressEmail: address.name, read: m.read,
+                            starred: m.starred, archivedAt: m.archivedAt, labels: links, revision: nil)
+            // Mailbox includes categories even on archived Inbox rows. The filing
+            // projection exposes them only while the underlying row is in Inbox.
+            if inbox, m.inboxCategory != nil || m.inboxCategoryOverride != nil {
+                guard let raw = m.inboxCategory, let effective = IdentityMail.Category(rawValue: raw),
+                      effective != .all, fields.keys.contains("inboxCategoryOverride"),
+                      m.inboxCategoryOverride == nil || m.inboxCategoryOverride == raw else { throw invalid }
+                if !item.archived {
+                    item.category = effective
+                    item.categoryOverride = m.inboxCategoryOverride == nil ? nil : effective
+                }
+            } else if !inbox, m.inboxCategory != nil || m.inboxCategoryOverride != nil { throw invalid }
+            guard source.contains(item) else { throw invalid }
+            return item
         }
+        listedSource = source
         rows += additions
         cursor = page.nextCursor
         if let cursor { cursors.insert(cursor) }
@@ -237,17 +343,22 @@ public struct Organization: Sendable {
 
     func selectionBody() throws -> Data {
         guard let owner, (1...8).contains(selected.count), Set(selected.map(\.id)).count == selected.count,
-              selected.allSatisfy({ item in rows.contains { $0.target == item.target } }) else { throw invalid }
+              selected.allSatisfy({ item in item.filing == nil && rows.contains { $0.target == item.target } }) else { throw invalid }
         return try JSONSerialization.data(withJSONObject: ["ownerUserId":owner, "targets":selected.map(\.target.fields)])
     }
 
     mutating func receive(_ data: Data, initial: Bool = false) throws {
+        try receive(data, initial: initial, filing: nil)
+    }
+
+    private mutating func receive(_ data: Data, initial: Bool, filing: Filing?) throws {
         struct Preview: Decodable {
             struct Row: Decodable {
                 let entityKind, id, folder, addressId, domainId, addressEmail, subject, revision: String
                 let read, starred: Bool
                 let archivedAt: String?
                 let labelIds: [String]
+                let inboxCategory, inboxCategoryOverride: String?
             }
             let version: Int
             let ownerUserId: String
@@ -255,13 +366,20 @@ public struct Organization: Sendable {
             let items: [Row]
         }
         let raw = try payload(data)
-        guard Set(raw.keys) == ["version","ownerUserId","labels","items"],
+        var keys: Set<String> = ["version","ownerUserId","labels","items"]
+        var fields: Set<String> = ["entityKind","id","folder","addressId","domainId","addressEmail",
+                                   "subject","revision","read","starred","archivedAt","labelIds"]
+        if let filing {
+            keys.formUnion(["action","category","scope"])
+            fields.formUnion(["inboxCategory","inboxCategoryOverride"])
+            guard filing.matches(raw) else { throw invalid }
+        } else if selected.contains(where: { $0.filing != nil }) { throw invalid }
+        guard Set(raw.keys) == keys, integer(raw["version"]),
               let entries = raw["labels"] as? [Object], entries.count <= 100,
               entries.allSatisfy({ Set($0.keys) == ["id","name","nameKey","revision"] }),
               let items = raw["items"] as? [Object], items.count == selected.count, items.count <= 8,
-              items.allSatisfy({ Set($0.keys) == ["entityKind","id","folder","addressId","domainId","addressEmail",
-                "subject","revision","read","starred","archivedAt","labelIds"] }) else { throw invalid }
-        let preview = try JSONDecoder().decode(Preview.self, from: JSONSerialization.data(withJSONObject: raw))
+              items.allSatisfy({ Set($0.keys) == fields }) else { throw invalid }
+        let preview = try JSONDecoder().decode(Envelope<Preview>.self, from: data).data
         guard preview.version == 1, identifier(preview.ownerUserId), owner == preview.ownerUserId, preview.labels.allSatisfy(\.valid),
               Set(preview.labels.map(\.id)).count == entries.count,
               Set(preview.labels.map(\.nameKey)).count == entries.count,
@@ -269,20 +387,168 @@ public struct Organization: Sendable {
         let verified = try zip(selected, preview.items).map { item, echo in
             guard exact(echo.id, item.target.id), echo.entityKind == item.target.entityKind, echo.folder == item.folder,
                   exact(echo.addressId, item.target.addressId), exact(echo.domainId, item.target.domainId),
-                  exact(echo.addressEmail, item.addressEmail), exact(echo.subject, item.subject),
+                  exact(echo.addressEmail, item.addressEmail),
+                  filing == nil ? exact(echo.subject, item.subject) : item.matchesFilingSubject(echo.subject),
                   echo.read == item.read, echo.starred == item.starred, echo.archivedAt == item.archivedAt,
                   echo.labelIds.allSatisfy(identifier), echo.labelIds.count == item.labels.count, Set(echo.labelIds) == Set(item.labels.map(\.id)),
                   hashString(echo.revision), item.revision == nil || item.revision == echo.revision else { throw invalid }
-            return Item(target: item.target, subject: item.subject, addressEmail: item.addressEmail, read: item.read,
-                        starred: item.starred, archivedAt: item.archivedAt, labels: item.labels, revision: echo.revision)
+            if filing != nil {
+                guard echo.inboxCategory == item.category?.rawValue,
+                      echo.inboxCategoryOverride == item.categoryOverride?.rawValue,
+                      echo.labelIds == item.labels.map(\.id).sorted() else { throw invalid }
+            }
+            var updated = item
+            updated.revision = echo.revision
+            updated.filing = filing
+            updated.rawSubject = filing == nil ? nil : echo.subject
+            return updated
         }
         labels = preview.labels
         selected = verified
     }
 }
 
+extension Organization {
+    // A filing selection is bound to the exact mailbox view, unlike the
+    // original organization actions. Keep both revision domains separate.
+    fileprivate struct Source: Sendable, Equatable {
+        let address: IdentityCounts.Option
+        let section: IdentityMail.Scope
+        let category: IdentityMail.Category
+        let label: Label?
+
+        func matchesLabel(_ value: Any?) -> Bool {
+            guard let label else { return value is NSNull }
+            return exact(value as? String ?? "", label.id)
+        }
+
+        func contains(_ row: Item) -> Bool {
+            guard row.target.valid, row.target.addressId == address.key, row.target.domainId == address.domainID,
+                  exact(row.addressEmail, address.name) else { return false }
+            switch section {
+            case .inbox:
+                return row.folder == "inbox" && !row.archived && (category == .all || row.category == category)
+            case .archive: return row.folder == "inbox" && row.archived
+            case .sent, .drafts: return row.folder == section.rawValue
+            case .starred: return row.starred
+            case .label: return row.labels.contains { $0 == label }
+            case .unread: return false
+            }
+        }
+    }
+
+    private var verifiedSource: Source? {
+        guard let address, let owner, address.owner == owner, options.contains(address), scope != .unread,
+              scope == .inbox || sourceCategory == .all, (scope == .label) == (sourceLabel != nil),
+              sourceLabel.map(labels.contains) ?? true else { return nil }
+        return Source(address: address, section: scope, category: sourceCategory, label: sourceLabel)
+    }
+
+    fileprivate struct Filing: Sendable, Equatable {
+        let source: Source
+        let action: Action
+        let category: IdentityMail.Category?
+        let order: [String]
+
+        func matches(_ raw: Object) -> Bool {
+            guard raw["action"] as? String == action.rawValue, let scope = raw["scope"] as? Object,
+                  Set(scope.keys) == ["section","category","labelId"],
+                  scope["section"] as? String == source.section.rawValue,
+                  scope["category"] as? String == source.category.rawValue,
+                  source.matchesLabel(scope["labelId"]) else { return false }
+            if let category { return raw["category"] as? String == category.rawValue }
+            return raw["category"] is NSNull
+        }
+
+        func permits(_ item: Item) -> Bool {
+            guard source.contains(item), item.folder != "inbox" || item.archived || item.category != nil else {
+                return false
+            }
+            switch action {
+            case .trash: return category == nil && !item.reference.contains(".")
+            case .setCategory:
+                return source.section == .inbox && category != .all && item.categoryOverride != category
+            default: return false
+            }
+        }
+
+        func request(_ items: [Item], operation: String?) throws -> Data {
+            guard let owner = source.address.owner, identifier(owner), (1...8).contains(items.count),
+                  items.map(\.id) == order, Set(order).count == items.count, items.allSatisfy(permits) else { throw invalid }
+            // Schema 52 binds the actual request octets, including member order.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            func quote(_ value: String?) throws -> String {
+                String(decoding: try encoder.encode(value), as: UTF8.self)
+            }
+            let targets = try items.map { item in
+                let t = item.target
+                var target = try "{\"entityKind\":\(quote(t.entityKind)),\"id\":\(quote(t.id)),\"folder\":\(quote(t.folder))," +
+                    "\"addressId\":\(quote(t.addressId)),\"domainId\":\(quote(t.domainId)),\"addressEmail\":\(quote(item.addressEmail))"
+                if operation != nil {
+                    guard item.filing == self, item.rawSubject != nil,
+                          let revision = item.revision, hashString(revision) else { throw invalid }
+                    target += ",\"revision\":\(try quote(revision))"
+                }
+                return target + "}"
+            }.joined(separator: ",")
+            var body = try "{\"ownerUserId\":\(quote(owner)),\"action\":\(quote(action.rawValue)),\"category\":\(quote(category?.rawValue))," +
+                "\"scope\":{\"section\":\(quote(source.section.rawValue)),\"category\":\(quote(source.category.rawValue))," +
+                "\"labelId\":\(quote(source.label?.id))},\"targets\":[\(targets)]"
+            if let operation { body += ",\"operationId\":\(try quote(operation))" }
+            body += "}"
+            guard body.utf8.count <= 32_768 else { throw invalid }
+            return Data(body.utf8)
+        }
+    }
+
+    private func intent(_ action: Action, _ category: IdentityMail.Category?) -> Filing? {
+        guard let source = verifiedSource, source == listedSource, let directory,
+              (1...8).contains(selected.count), Set(selected.map(\.id)).count == selected.count else { return nil }
+        let intent = Filing(source: source, action: action, category: category, order: selected.map(\.id))
+        let repeated = selected[0].revision != nil
+        for item in selected {
+            guard intent.permits(item), directory.permits(source.address, receiving: item.folder == "inbox"),
+                  item.filing == (repeated ? intent : nil), (item.revision != nil) == repeated,
+                  (item.rawSubject != nil) == repeated,
+                  let original = rows.first(where: { $0.id == item.id }) else { return nil }
+            var summary = item
+            summary.filing = nil
+            summary.rawSubject = nil
+            summary.revision = nil
+            guard summary == original, exact(summary.subject, original.subject) else { return nil }
+        }
+        return intent
+    }
+
+    public func canFile(_ action: Action, category: IdentityMail.Category?) -> Bool {
+        state == .list && intent(action, category) != nil
+    }
+
+    func filingSelection(_ action: Action, category: IdentityMail.Category?) throws -> Data {
+        guard let filing = intent(action, category) else { throw invalid }
+        return try filing.request(selected, operation: nil)
+    }
+
+    mutating func receiveFiling(_ data: Data, action: Action, category: IdentityMail.Category?) throws -> Review {
+        guard let owner, let filing = intent(action, category) else { throw invalid }
+        try receive(data, initial: false, filing: filing)
+        return Review(action: action, label: nil, name: nil, items: selected, owner: owner)
+    }
+}
+
 extension Organization.Review {
     func command(operation: String) throws -> (Data, OrganizationProof) {
+        if action.isFiling {
+            guard label == nil, name == nil, let intent = items.first?.filing, intent.action == action,
+                  intent.source.address.owner == owner else { throw invalid }
+            let body = try intent.request(items, operation: operation)
+            let digest = SHA256.hash(data: body).map { String(format:"%02x",$0) }.joined()
+            let proof = OrganizationProof(operation: operation, digest: digest, action: action, affected: items.count)
+            guard proof.valid else { throw invalid }
+            return (body, proof)
+        }
+        guard items.allSatisfy({ $0.filing == nil }) else { throw invalid }
         let keys: [[String]] = try items.map { item in
             guard let revision = item.revision, hashString(revision) else { throw invalid }
             let t = item.target
@@ -319,8 +585,18 @@ struct OrganizationProof: LedgerProof {
             hashString(digest) && (1...8).contains(affected) && (!action.catalogOnly || affected == 1)
     }
 
+    static func decodeStored(_ data: Data) throws -> Self {
+        guard data.count <= 4096 else { throw invalid }
+        let fields = try organizationObject(data)
+        guard Set(fields.keys) == ["operation","digest","action","affected"], integer(fields["affected"])
+        else { throw invalid }
+        let proof = try JSONDecoder().decode(Self.self, from: data)
+        guard proof.valid else { throw invalid }
+        return proof
+    }
+
     static func conflict(_ data: Data) -> Bool {
-        guard let root = try? checkedWireObject(data), Set(root.keys) == ["ok","requestId","error"],
+        guard let root = try? organizationObject(data), Set(root.keys) == ["ok","requestId","error"],
               let id = root["requestId"] as? String, identifier(id),
               let ok = root["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), !ok.boolValue,
               let error = root["error"] as? [String:String], Set(error.keys) == ["code","message"],
@@ -334,11 +610,13 @@ struct OrganizationProof: LedgerProof {
             let version, affected, expiresAt: Int
             let ownerUserId, outcome, operationId, action, requestSha256, committedAt: String
         }
+        struct Operation: Decodable { let operation: Receipt }
         guard valid, now >= issued - 60, now < expires, let raw = try? payload(data),
               raw.count == 1, let entry = raw["operation"] as? Object,
               Set(entry.keys) == ["version","ownerUserId","outcome","operationId","action","requestSha256",
                                   "committedAt","affected","expiresAt"],
-              let receipt = try? JSONDecoder().decode(Receipt.self, from: JSONSerialization.data(withJSONObject: entry)),
+              integer(entry["version"]), integer(entry["affected"]), integer(entry["expiresAt"]),
+              let receipt = try? JSONDecoder().decode(Envelope<Operation>.self, from: data).data.operation,
               let time = canonicalDate(receipt.committedAt)?.timeIntervalSince1970,
               time >= Double(issued-60), time <= Double(now+60), time < Double(expires) else { return false }
         return receipt.version == 1 && receipt.outcome == "committed" && receipt.operationId == operation &&

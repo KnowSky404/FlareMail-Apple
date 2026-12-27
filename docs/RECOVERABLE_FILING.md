@@ -1,0 +1,10 @@
+# E4 · Recoverable Trash and Inbox filing
+
+C3 / R3. Apple 427916538214f1611db03b7fe3221792da1748f316b7d7b33d972090c30492ee. Web 080c130cc0f9fa3a782d6ec0387c2210bd547c56, schema 52. InternalFeature and its existing derivatives only. Requires an authenticated Owner session and explicit session editing permission. No automatic filing, permanent deletion, sending or new credentials.
+
+- E4-L · Use Organize, one active managed address and one mailbox section (Inbox with category, archive, Sent, drafts, starred, or a current label). Bind Owner, exact address ID, domain ID and managed envelope or sender email to every typed row. Keep order across pages, pick 1–8 explicitly, never silently split or select all.
+- E4-P · Review a move to Trash, one of six manual Inbox categories or reset to automatic. Recheck the typed selection, current labels, flags, archive and category fields, proposed effect, scope and revision before explicit confirmation. No legacy fallback. Stop for unsupported schema, ambiguity, conflict, pending operations, unsaved edits, revoked grants, stale views or changed selection.
+- E4-R · Reserve the existing per-Owner organization ledger with a fresh operation ID and the digest of the exact UTF-8 request. A lost or unverifiable result permits only GET of the same receipt. No resubmission or automatic unlocking on expiry. Keep old operations and their existing canonical hash separate. Historical confirmation proves a batch commit. Consult a refreshed list for current state.
+- E4-T · Recover through the existing Trash screen with a fresh typed restore selection, including the original archive destination when applicable. No read side effect. Validate per-row postconditions, conflicts and rollback against local authenticated synthetic schema 52 only.
+
+The integration lead owns lifecycle, UI, fixtures and final evidence. The wire owner covers Organization.swift and dedicated wire tests. The local service verifier works outside the checkout. Independent review must inspect the integrated tree. No deployment, live mailbox or distribution approval.
