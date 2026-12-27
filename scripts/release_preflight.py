@@ -165,6 +165,9 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
         "read expiry delay test host": "read-expiry-delay.synthetic.example",
         "simulated export picker": "Cancel simulated export",
         "binary fixture selector": "--fixture-binary-export",
+        "draft simulation launch": "--draft-simulation",
+        "draft simulation ledger": "DraftSimulationReceipt-v1",
+        "draft simulation route": "/api/workspace/composition/v1/send",
         "outbound simulator storage probe": "Storage probe passed",
     })
     if not feature and not outbound:

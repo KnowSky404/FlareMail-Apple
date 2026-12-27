@@ -217,7 +217,10 @@ typealias RestoreLedger = OperationLedger<RestoreProof>
             #if os(iOS)
             let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
             let level = attrs[.protectionKey] as? FileProtectionType
-            #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
+            #if FLAREMAIL_DRAFT_SIMULATION && DEBUG && targetEnvironment(simulator)
+            guard level == .complete || (attrs[.protectionKey] == nil &&
+                ProcessInfo.processInfo.arguments.contains("--draft-simulation")) else { throw invalidRestore }
+            #elseif FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
             // Like the outbound storage probe, a synthetic-only simulator
             // may lack hardware Data Protection metadata. Never accept a
             // different reported level or apply this exception to app builds.

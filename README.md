@@ -6,6 +6,8 @@ An open-source native email client for Apple platforms, built with Swift and Swi
 
 ## Status
 
+A dedicated [Debug Simulator workspace](docs/DRAFT_SIMULATION.md) brings new drafts, reply-all, forwarding, sample attachments and final review together against a local schema 51 fixture. Only the fake gateway can acknowledge a simulation. No email is delivered.
+
 The [privacy manifest guide](docs/FILE_PRIVACY.md) maps each build to its file access. InternalFeature and InternalOutbound share file checks. Only InternalOutbound includes sending.
 
 The first native milestone is an offline, read-only demo for iPhone on iOS 18 or later. It uses Swift 6, SwiftUI and a local Swift package with no external dependencies.
