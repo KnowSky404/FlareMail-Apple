@@ -1485,3 +1485,15 @@ No deployment assumed. Keep all previous readers and sending boundaries.
 - DCP5. Test synthetic Worker/D1 and native fixtures, scope loss, stale writes,
   malformed fields, receipt loss, hidden Bcc, UI and existing behavior.
   No live data, actual device, delivery, hosted CI or release in this batch.
+
+## A · Durable draft creation · C3 / R3
+
+See the [schema 49 contract and acceptance steps](DRAFT_CREATE.md). Creation
+requires an explicit sender and an enabled session. All recipient groups may
+be empty. Recovery uses the original operation and digest without a draft ID.
+An expired or missing receipt can leave this origin and Owner blocked. There
+is no local reset or automatic retry. In the original window, Check current
+draft version reads a fresh typed selection with the original sender after a
+matching commit. On relaunch only the historical receipt is available. Choose
+the original managed address in Mail by identity to inspect the current row.
+Candidate saving, attachments, export and sending remain separate scopes.

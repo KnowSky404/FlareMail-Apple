@@ -1769,6 +1769,36 @@ final class SelfHostedInboxUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testNewDraftExplicitReviewAndLostReceipt() throws {
+        let app = try launchEditableFixture(composition:true)
+        selectWorkspaceTab(app,"Drafts")
+        let start = app.buttons["New plain-text draft"]
+        XCTAssertTrue(revealFormElement(app,start))
+        start.tap()
+        let sender = app.buttons["create-from-addr"]
+        XCTAssertTrue(sender.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["create-review"].isEnabled)
+        sender.tap()
+        let subject = app.textFields["create-subject"]
+        subject.tap()
+        subject.typeText("probe")
+        app.buttons["create-review"].tap()
+        let edit = app.buttons["create-edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout:6))
+        edit.tap()
+        XCTAssertTrue(subject.waitForExistence(timeout:6))
+        XCTAssertTrue((subject.value as? String)?.contains("probe") == true)
+        app.buttons["create-review"].tap()
+        let confirm = app.buttons["create-confirm"]
+        XCTAssertTrue(revealFormElement(app,confirm))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["create-unknown"].waitForExistence(timeout:8))
+        XCTAssertFalse(confirm.exists)
+        app.buttons["create-check"].tap()
+        XCTAssertTrue(app.staticTexts["create-saved"].waitForExistence(timeout:8))
+        XCTAssertFalse(confirm.exists)
+    }
+
     @MainActor func testCompositionEditReviewAndSave() throws {
         let app = try compositionApp("drafts")
         let subject = app.textFields["dc-subject"]
@@ -2494,6 +2524,12 @@ final class SelfHostedInboxUITests: XCTestCase {
         guard revealFormElement(app, app.staticTexts["draft-subject-byte-count"],
                                 requireHittable: false) else { return }
         XCTAssertEqual(app.staticTexts["draft-subject-byte-count"].label, "15 / 998 bytes")
+        // In landscape the keyboard can cover the editor while the drawer's
+        // collection remains scrollable behind the sheet. Finish subject input first.
+        if expectLandscape {
+            let done = app.buttons["draft-keyboard-done"]
+            if done.exists && done.isHittable { done.tap() }
+        }
         let body = app.textViews["Draft body"]
         guard revealFormElement(app, body) else { return }
         body.tap()

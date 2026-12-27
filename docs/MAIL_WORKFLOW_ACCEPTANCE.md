@@ -69,17 +69,18 @@ is not a physical-device/hosted acceptance test.
 | Native From/To/Subject search | One escaped quoted literal using existing Web q parameter or All fields raw grammar; completed UTF16<=200; draft selector vs applied query; no automatic broad fallback | Quote/backslash/colon/plus, Unicode and bounds; iPhone/iPad submit/clear | Actual stock subject and sender field queries through client; To construction tested synthetically | Pending |
 | Bounded To/Cc and delivered recipient metadata | Existing owned detail, server-provided canonical To/Cc (To may fall back to parsed envelope on Web), not guaranteed original MIME header; summary fallback labelled; separate Delivered to; malformed optional data omitted | 32-per-list cap, unsafe address/name handling, stale selection/expiry/session clear; iPhone/iPad distinct fields | Actual stock canonical To/Cc and envelope detail | Pending |
 | Plain inbound body, attachment metadata | Body text only; filename/size and omitted hint; no download/HTML/tracking fetch | Native reader, local attachment metadata and scope regressions | Actual stock body and attachment metadata, no additional download/track request | Pending |
-| Existing limited draft workflow | Small inline plain-text save with version conflict; no server drafts list, attachment or full composer | Existing fixture conflict/401 text retention | Prior isolated draft create/update conflict contract; not a live service test | Pending |
+| [A · Create a plain-text draft](DRAFT_CREATE.md) | Explicit sender, frozen review, single create, protected pending record, historical receipt and separate current version check | Synthetic transport, relaunch, stale scope, multiwindow, fixture UI | Schema 49 local Worker with synthetic login | Pending |
+| Historical draft fixture | Previous inline save and version conflict exercised only by the synthetic fixture | Existing fixture conflict/401 text retention | Prior isolated draft create/update conflict contract; not a live service test | Pending |
 | Existing limited manual compose/reply | One recipient, plain text, explicit confirmation with authoritative From and frozen content, durable uncertainty interlock; no new send scope | Existing feature Core and fixture gates; no real delivery | Prior isolated fake-delivery Worker acceptance only; not re-executed against a hosted service | Pending |
 | Appearance, accessibility and state isolation | System/Light/Dark setting, iPhone bottom/iPad top native tabs, split reader, bounded metadata/search, no stored body | App fixture regressions, max Dynamic Type on a dedicated simulator; independent source review | Not applicable to UI-only presentation; auth/state covered by native local TLS | Pending |
 
 ## Explicit exclusions and later roadmap
 
-- Full server-backed drafts list, multi-recipient composer, CC/BCC sending,
+- The original acceptance run below did not establish the full server drafts list, multi-recipient composer, CC/BCC sending,
   Reply All, attachment upload/download, HTML/full MIME rendering, Sent body
   attribution, push notifications, labels and cross-folder starred view,
   trash/restore/permanent delete, bulk/thread mutation, identity/address
-  management, admin/AI/automation and unrelated settings are not claimed.
+  management, admin/AI/automation or unrelated settings. See the individual feature rows for later scoped work.
 - No hosted server deployment, production configuration, real mailbox data, real credentials,
   external sender, customer data, provider, or API rights were used in this
   increment. The local Web Worker used pinned source, a disposable

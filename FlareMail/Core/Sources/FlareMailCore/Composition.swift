@@ -409,4 +409,142 @@ struct CompositionProof: LedgerProof {
         return status == 409 && error["code"] == "COMPOSITION_CONFLICT" && error["message"] == "邮件、身份、附件或草稿版本不可用，请重新核对。"
     }
 }
+
+// Schema 49. A new draft has neither an existing selection nor a client-assigned draft ID.
+public struct DraftCreation: Sendable {
+    public enum Phase: Sendable { case idle, busy, editing, review, unknown, unavailable, committed, priorCommitted, blocked }
+    public struct Sender: Codable, Identifiable, Sendable {
+        public let addressId, domainId, name, email: String
+        let revision: String
+        public var id: String { addressId }
+        func matches(_ other: Self) -> Bool {
+            addressId == other.addressId && domainId == other.domainId && exact(name,other.name)
+                && email == other.email && revision == other.revision
+        }
+    }
+    public struct Fields: Sendable {
+        public var senderID = "", subject = "", body = ""
+        public var to: [Composition.Person] = [], cc: [Composition.Person] = [], bcc: [Composition.Person] = []
+        public init() {}
+    }
+    public struct Review: Identifiable, Sendable {
+        public let id = UUID()
+        public let fields: Fields
+        public let sender: Sender
+        let proof: CreateProof
+        let bytes: Data
+    }
+    public internal(set) var phase = Phase.idle
+    public internal(set) var senders: [Sender] = []
+    public internal(set) var review: Review?
+    public internal(set) var receiptID: String?
+    var stamp = UUID()
+    var owner: String?
+    var epoch = UUID()
+    var pendingProof: CreateProof?
+    public internal(set) var reservedHere = false
+    var original: Sender?
+    var originalSubject = ""
+    var savedAt = ""
+    var savedBody: String?
+    public internal(set) var checking = false
+    public internal(set) var currentVersion: Bool?
+
+    static func choices(_ bytes: Data, directory: VerifiedCollection.Directory) throws -> [Sender] {
+        struct List: Decodable { let version: Int; let ownerUserId: String; let senders: [Sender] }
+        let map = try content(bytes)
+        guard Set(map.keys) == ["version","ownerUserId","senders"],
+              let rows = map["senders"] as? [Object], (1...100).contains(rows.count),
+              rows.allSatisfy({ Set($0.keys) == ["addressId","domainId","name","email","revision"] })
+        else { throw invalid }
+        let value: List = try decode(map)
+        guard value.version == 1, identifier(value.ownerUserId), exact(value.ownerUserId,directory.owner),
+              Set(value.senders.map(\.id)).count == rows.count,
+              Set(value.senders.map(\.email)).count == rows.count else { throw invalid }
+        for s in value.senders {
+            guard identifier(s.id), identifier(s.domainId), digest(s.revision),
+                  Composition.Person(name:s.name,email:s.email).valid,
+                  let option = directory.options.first(where: { $0.kind == .address && $0.key == s.id }),
+                  option.domainID == s.domainId, option.name == s.email, directory.permits(option,receiving:false)
+            else { throw invalid }
+        }
+        return value.senders
+    }
+
+    func freeze(_ input: Fields) throws -> Review {
+        guard let owner, identifier(owner), let sender = senders.first(where: { $0.id == input.senderID }),
+              input.subject.utf8.count <= 998, safe(input.subject),
+              input.body.utf8.count <= 1024*1024, !input.body.utf8.contains(0) else { throw invalid }
+        func normalize(_ people: [Composition.Person]) throws -> [Composition.Person] {
+            guard people.count <= 50, people.allSatisfy({ $0.email.utf8.allSatisfy { $0 < 128 } }) else { throw invalid }
+            let list = people.map { Composition.Person(name:$0.name,email:$0.email.lowercased()) }
+            guard Composition.Person.check(list) else { throw invalid }
+            return list
+        }
+        var fields = input
+        fields.to = try normalize(input.to)
+        fields.cc = try normalize(input.cc)
+        fields.bcc = try normalize(input.bcc)
+        guard Composition.Person.unique(fields.to + fields.cc + fields.bcc) else { throw invalid }
+        let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+        var map: Object = ["ownerUserId":owner,"operationId":operation,
+            "from":["addressId":sender.id,"domainId":sender.domainId,"name":sender.name,
+                    "email":sender.email,"revision":sender.revision],
+            "subject":fields.subject,"body":fields.body]
+        var size = sender.email.utf8.count + sender.name.utf8.count + 2
+        size += fields.to.first?.email.utf8.count ?? 0
+        size += fields.cc.map(\.serialized).joined(separator:", ").utf8.count
+        for (key,list) in [("to",fields.to),("cc",fields.cc),("bcc",fields.bcc)] {
+            let values = list.map { ["email":$0.email,"name":$0.name] }
+            size += try JSONSerialization.data(withJSONObject:values,options:.withoutEscapingSlashes).count
+            map[key] = values
+        }
+        guard size <= 16384 else { throw invalid }
+        let bytes = try encode(map,limit:2*1024*1024)
+        return Review(fields:fields,sender:sender,proof:CreateProof(operation:operation,hash:CreateProof.sum(bytes)),bytes:bytes)
+    }
+}
+
+struct CreateProof: LedgerProof {
+    static let namespace = "NewDraftReceipt-v1"
+    static let fixture = "--fixture-composition"
+    let operation, hash: String
+    static func sum(_ bytes: Data) -> String {
+        SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined()
+    }
+    var issued: Int { Int(operation.prefix(10)) ?? 0 }
+    var valid: Bool {
+        operation.wholeMatch(of: #/[0-9]{10}\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/#) != nil && digest(hash)
+    }
+    var current: Bool {
+        let now = Int(Date().timeIntervalSince1970)
+        return valid && now >= issued-60 && now < issued+86400
+    }
+    func committed(_ bytes: Data, owner: String) throws -> (id:String,date:String,body:String?) {
+        struct Receipt: Decodable {
+            let version, expiresAt, attachmentRevision: Int
+            let action, outcome, ownerUserId, entityKind, folder, id, operationId, requestSha256, updatedAt: String
+            let bodyRevision: String?
+        }
+        func uuid(_ s: String) -> Bool {
+            s.wholeMatch(of: #/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/#) != nil
+        }
+        let data = try content(bytes)
+        guard current, data.count == 1, let row = data["operation"] as? Object,
+              Set(row.keys) == ["version","action","outcome","ownerUserId","entityKind","folder","id","operationId",
+                                "requestSha256","updatedAt","bodyRevision","attachmentRevision","expiresAt"]
+        else { throw invalid }
+        let r: Receipt = try decode(row)
+        let format = ISO8601DateFormatter()
+        format.formatOptions.insert(.withFractionalSeconds)
+        guard r.version == 1, r.action == "create", r.outcome == "committed", exact(r.ownerUserId,owner),
+              r.entityKind == "draft", r.folder == "drafts", uuid(r.id), r.operationId == operation,
+              r.requestSha256 == hash, r.expiresAt == issued+86400, r.attachmentRevision == 0,
+              r.bodyRevision.map(uuid) ?? true, let date = format.date(from:r.updatedAt),
+              format.string(from:date) == r.updatedAt,
+              date.timeIntervalSince1970 >= Double(issued-60), date.timeIntervalSince1970 < Double(r.expiresAt)
+        else { throw invalid }
+        return (r.id,r.updatedAt,r.bodyRevision)
+    }
+}
 #endif

@@ -332,4 +332,219 @@ private actor DCServer {
         #expect(try (ledger.load() != nil) == (mode == "expired"))
     }
 }
+
+private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
+
+private actor NewServer {
+    let base = DCServer()
+    var posts = 0, lookups = 0
+    var mode = "ok"
+    var result = ""
+    var hold: CheckedContinuation<Void,Never>?
+    func resume() { hold?.resume(); hold = nil }
+    func set(_ name: String) { mode = name }
+
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        let path = "/api/workspace/composition/v1/create"
+        if url.path == "/api/workspace/composition/v1/selection" {
+            let input = try checkedWireObject(try #require(request.httpBody))
+            let target = try #require(input["target"] as? [String:String])
+            let wire = try checkedWireObject(bytes(result))
+            let data = try #require(wire["data"] as? [String:Any])
+            let operation = try #require(data["operation"] as? [String:Any])
+            let date = try #require(operation["updatedAt"] as? String)
+            #expect(target["addressId"] == "addr" && target["domainId"] == "domain")
+            #expect(target["id"] == "c9f134cd-1329-4166-8819-1ca5a0b90560")
+            let selected = draftSelectionDC.replacingOccurrences(of:"draft-1",with:target["id"] ?? "")
+                .replacingOccurrences(of:"2026-08-19T00:00:00Z",with:date)
+                .replacingOccurrences(of:"Draft",with:mode == "changed" ? "Changed" : "Sample title")
+            return .init(status:200,body:bytes(selected))
+        }
+        guard url.path.hasPrefix(path) else { return try await base.reply(request) }
+        #expect(url.query == nil)
+        #expect(url.host == "composition.synthetic.example")
+        #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+        if url.path == path + "/senders" {
+            #expect(request.httpMethod == "GET")
+            if mode == "legacy" { return .init(status:503,body:Data()) }
+            let value = mode == "stale" ? newSenders.replacingOccurrences(of:"aaaa",with:"bbbb") : newSenders
+            return .init(status:200,body:bytes(value))
+        }
+        #expect(url.path == path)
+        if request.httpMethod == "POST" {
+            posts += 1
+            #expect(request.value(forHTTPHeaderField:"Origin") == "https://composition.synthetic.example")
+            #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/json")
+            #expect(request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == nil)
+            let body = try #require(request.httpBody)
+            let row = try checkedWireObject(body)
+            #expect(Set(row.keys) == ["ownerUserId","operationId","from","to","cc","bcc","subject","body"])
+            let id = try #require(row["operationId"] as? String)
+            let sum = SHA256.hash(data:body).map { String(format:"%02x",$0) }.joined()
+            let issued = try #require(Int(id.prefix(10)))
+            let format = ISO8601DateFormatter()
+            format.formatOptions.insert(.withFractionalSeconds)
+            let now = format.string(from:Date())
+            result = #"{"ok":true,"requestId":"fixture","data":{"operation":{"version":1,"ownerUserId":"owner","action":"create","outcome":"committed","entityKind":"draft","folder":"drafts","operationId":"\#(id)","requestSha256":"\#(sum)","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","updatedAt":"\#(now)","attachmentRevision":0,"bodyRevision":null,"expiresAt":\#(issued+86400)}}}"#
+            if mode == "loss" { throw URLError(.timedOut) }
+            if mode == "late" { await withCheckedContinuation { hold = $0 } }
+        } else {
+            lookups += 1
+            #expect(request.httpMethod == "GET")
+            #expect(request.httpBody == nil)
+            for header in ["X-Composition-Operation-Id","X-Composition-Request-SHA256"] {
+                let value = try #require(request.value(forHTTPHeaderField:header))
+                #expect(result.contains(value))
+            }
+        }
+        if let status = Int(mode) { return .init(status:status,body:Data()) }
+        let bad = ["duplicate":(#""version":1"#,#""version":1,"version":1"#),
+                   "owner":(#""owner""#,#""foreign""#),"digest":(#""requestSha256":""#,#""requestSha256":"a"#),
+                   "wrong":("drafts","sent"),"extra":(#""bodyRevision":null"#,#""bodyRevision":null,"bcc":[] "#),
+                   "id":("c9f134cd","bad"),"revision":(#""attachmentRevision":0"#,#""attachmentRevision":1"#)]
+        if let change = bad[mode] {
+            return .init(status:200,body:bytes(result.replacingOccurrences(of:change.0,with:change.1)))
+        }
+        return .init(status:200,body:bytes(result))
+    }
+}
+
+@Test func newDraftExactBytesAndLimits() throws {
+    let directory = try VerifiedCollection.Directory(bytes(dcDirectory))
+    var state = DraftCreation()
+    state.owner = "owner"
+    state.senders = try DraftCreation.choices(bytes(newSenders),directory:directory)
+    var form = DraftCreation.Fields()
+    #expect(throws: (any Error).self) { try state.freeze(form) }
+    form.senderID = "addr"
+    let empty = try checkedWireObject(state.freeze(form).bytes)
+    #expect(empty["body"] as? String == "")
+    #expect((empty["to"] as? [String])?.count == 0)
+    form.subject = "  A  "
+    form.body = "  合成\n  "
+    form.bcc = [.init(email:"HIDDEN@example.test")]
+    let snapshot = try state.freeze(form)
+    let row = try checkedWireObject(snapshot.bytes)
+    #expect(row["subject"] as? String == form.subject)
+    #expect(row["body"] as? String == form.body)
+    #expect(snapshot.fields.bcc.first?.email == "hidden@example.test")
+    form.to = [.init(email:"hidden@example.test")]
+    #expect(throws: (any Error).self) { try state.freeze(form) }
+    form.to = (0..<50).map { .init(email:"a\($0)@example.test") }
+    #expect(throws: (any Error).self) { try state.freeze(form) }
+    form.to = []
+    form.body = String(repeating:"a",count:1_048_577)
+    #expect(throws: (any Error).self) { try state.freeze(form) }
+    for bad in [newSenders.replacingOccurrences(of:"domain\"",with:"other\""),
+                newSenders.replacingOccurrences(of:"addr\"",with:"other\""),
+                newSenders.replacingOccurrences(of:"\"version\":1",with:"\"version\":1,\"version\":1")] {
+        #expect(throws: (any Error).self) { try DraftCreation.choices(bytes(bad),directory:directory) }
+    }
+}
+
+@Test @MainActor func newDraftReceiptLifecycle() async throws {
+    for mode in ["ok","loss","late","stale","legacy","401","409","503","duplicate"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = NewServer()
+        let origin = try SelfHostedOrigin("https://composition.synthetic.example")
+        let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+        func start() async throws -> SelfHostedInbox {
+            await server.base.newClient()
+            let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+            let model = SelfHostedInbox(origin:origin,session:session)
+            model.compositionRoot = root
+            await model.signIn(username:"fixture",password:"synthetic-only")
+            await model.openCreation()
+            #expect(model.creation.phase == .idle)
+            model.setMailboxEditsEnabled(true)
+            await model.openCreation()
+            return model
+        }
+        if mode == "legacy" { await server.set(mode) }
+        let model = try await start()
+        if mode == "legacy" {
+            #expect(model.creation.phase == .unavailable)
+            #expect(await server.posts == 0)
+            continue
+        }
+        var fields = DraftCreation.Fields()
+        fields.senderID = "addr"
+        fields.bcc = [.init(email:"invisible@example.test")]
+        fields.subject = "Sample title"
+        fields.body = "private fixture"
+        #expect(model.reviewCreation(fields))
+        let frozen = try #require(model.creation.review)
+        fields.body = "later edit"
+        #expect(frozen.fields.body == "private fixture")
+        let other = try await start()
+        #expect(other.reviewCreation(fields))
+        let stale = try #require(other.creation.review)
+        await server.set(mode)
+        if mode == "late" {
+            let task = Task { await model.confirmCreation(frozen.id) }
+            for _ in 0..<200 where await server.hold == nil { try await Task.sleep(for:.milliseconds(5)) }
+            #expect(await server.hold != nil)
+            model.setMailboxEditsEnabled(false)
+            await server.resume()
+            await task.value
+            #expect(model.creation.phase == .idle)
+        } else {
+            await model.confirmCreation(frozen.id)
+        }
+        await model.confirmCreation(frozen.id)
+        await other.confirmCreation(stale.id)
+        if mode == "stale" {
+            #expect(await server.posts == 0)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(await server.posts == 1)
+        if mode == "ok" {
+            await model.checkCreatedVersion()
+            #expect(model.creation.currentVersion == true)
+            await server.set("changed")
+            await model.checkCreatedVersion()
+            #expect(model.creation.currentVersion == false)
+            model.suspendCreation()
+            #expect(model.creation.phase == .committed)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(other.creation.phase == .blocked)
+        await other.lookupCreation()
+        #expect(await server.lookups == 0)
+        #expect(other.creation.receiptID == nil)
+        await other.openCreation()
+        #expect(other.creation.phase == .unknown)
+        let proof = try #require(try ledger.load())
+        #expect(proof == frozen.proof)
+        let marker = try checkedWireObject(JSONEncoder().encode(proof))
+        #expect(Set(marker.keys) == ["operation","hash"])
+        let foreign = try OperationLedger<CreateProof>(origin:origin.url,owner:"other",root:root)
+        #expect(try foreign.load() == nil)
+        let restarted = try await start()
+        #expect(restarted.creation.phase == .unknown)
+        #expect(!restarted.reviewCreation(fields))
+        #expect(await server.lookups == 0)
+        for error in ["404","409","410","503","duplicate","owner","digest","wrong","extra","id","revision"] {
+            await server.set(error)
+            await restarted.lookupCreation()
+            #expect(restarted.creation.phase == .unknown)
+            #expect(try ledger.load() == proof)
+        }
+        await server.set("ok")
+        await restarted.lookupCreation()
+        #expect(restarted.creation.phase == .priorCommitted)
+        await other.lookupCreation()
+        #expect(other.creation.phase == .blocked)
+        await other.openCreation()
+        #expect(other.creation.phase == .editing)
+        #expect(other.reviewCreation(fields))
+        #expect(other.creation.review?.fields.body == "later edit")
+        #expect(try ledger.load() == nil)
+        #expect(await server.posts == 1)
+    }
+}
 #endif
