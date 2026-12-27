@@ -1706,9 +1706,10 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
                                                   paging: Bool = false, restore: Bool = false,
                                                   verified: Bool = false, organize: Bool = false,
-                                                  composition: Bool = false, createExpiry: UUID? = nil) throws -> XCUIApplication {
+                                                  composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         if composition { app.launchArguments.append("--fixture-composition") }
+        if draftFiles { app.launchArguments.append("--fixture-draft-files") }
         if let createExpiry { app.launchArguments += ["--fixture-create-401",createExpiry.uuidString] }
         if organize { app.launchArguments.append("--fixture-organization") }
         if verified { app.launchArguments.append("--fixture-verified-collection") }
@@ -1941,6 +1942,68 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
         try compositionTap(app,"dc-close")
         XCTAssertFalse(app.staticTexts["dc-quote-text"].exists)
+    }
+
+    @MainActor func testDraftAttachmentReviewAndReceipts() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,draftFiles:true)
+        selectWorkspaceTab(app,"Mail")
+        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-drafts","df-open"] {
+            try compositionTap(app,id)
+        }
+        func tap(_ id: String) throws {
+            let item = app.buttons[id]
+            if !item.waitForExistence(timeout:3) || !item.isHittable {
+                let bar = app.navigationBars["Draft attachments"]
+                _ = try XCTUnwrap(bar.waitForExistence(timeout:5) ? bar : nil)
+                for _ in 0..<5 {
+                    if item.exists && item.isHittable { break }
+                    let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:1))
+                    anchor.withOffset(CGVector(dx:0,dy:275)).press(forDuration:0.08,
+                        thenDragTo:anchor.withOffset(CGVector(dx:0,dy:36)))
+                }
+            }
+            _ = try XCTUnwrap(item.exists && item.isHittable ? item : nil,id)
+            item.tap()
+        }
+        func finish() throws {
+            XCTAssertTrue(app.staticTexts["df-confirmed"].waitForExistence(timeout:7))
+            XCTAssertFalse(app.buttons["df-confirm"].exists)
+            XCTAssertFalse(app.buttons["Send"].exists)
+            try tap("df-reselect")
+            XCTAssertTrue(app.staticTexts["df-current"].waitForExistence(timeout:7))
+            try tap("df-close")
+            try compositionTap(app,"Refresh messages")
+            try compositionTap(app,"df-open")
+        }
+        try tap("df-add")
+        XCTAssertEqual(app.staticTexts["df-review-file"].label,"sample.bin")
+        try tap("df-cancel")
+        XCTAssertFalse(app.staticTexts["df-name"].exists)
+        try tap("df-add")
+        try tap("df-confirm")
+        XCTAssertTrue(app.staticTexts["df-unknown"].waitForExistence(timeout:7))
+        XCTAssertFalse(app.buttons["df-add"].exists)
+        try tap("df-lookup")
+        try finish()
+        XCTAssertTrue(app.staticTexts["df-name"].waitForExistence(timeout:7))
+        XCTAssertEqual(app.staticTexts["df-name"].label,"sample.bin")
+        try tap("df-rename")
+        let field = app.textFields["df-filename"]
+        field.tap()
+        field.typeText("revised.bin")
+        try tap("df-review-name")
+        XCTAssertEqual(app.staticTexts["df-review-file"].label,"revised.bin")
+        try tap("df-confirm")
+        try finish()
+        XCTAssertTrue(app.staticTexts["df-name"].waitForExistence(timeout:7))
+        XCTAssertEqual(app.staticTexts["df-name"].label,"revised.bin")
+        try tap("df-remove")
+        XCTAssertEqual(app.staticTexts["df-review-file"].label,"revised.bin")
+        try tap("df-confirm")
+        try finish()
+        XCTAssertTrue(app.buttons["df-add"].waitForExistence(timeout:7))
+        XCTAssertFalse(app.staticTexts["df-name"].exists)
+        try tap("df-close")
     }
 
     @MainActor func testCompositionEditReviewAndSave() throws {

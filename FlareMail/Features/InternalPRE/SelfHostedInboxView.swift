@@ -2,6 +2,7 @@
 import FlareMailCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 private struct SessionMailLayoutView: View {
@@ -4852,7 +4853,178 @@ private struct CompositionPanel: View {
     }
 }
 
+private struct DraftFilesPanel: View {
+    let model: SelfHostedInbox
+    let opening: CompositionOpening
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    @State private var task: Task<Void,Never>?
+    @State private var picking = false
+    @State private var closing = false
+    @State private var name = ""
+    @State private var renaming: String?
+    private var state: DraftAttachments { model.draftFiles }
+    private var active: Bool {
+        !closing && model.mailboxEditsEnabled && model.status == .ready &&
+        state.id == opening.id && scene == .active
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if active {
+                    Section("Selected draft") {
+                        Text(verbatim:model.origin.url.absoluteString).font(.caption)
+                        if let subject = state.subject { Text(verbatim:subject).font(.headline) }
+                        if let sender = state.sender { Text(verbatim:sender) }
+                        if let id = state.draftID { Text(verbatim:id).font(.caption) }
+                    }
+                    switch state.phase {
+                    case .idle, .loading, .importing, .saving: ProgressView()
+                    case .ready: files
+                    case .review:
+                        if let review = state.review { confirmation(review) }
+                    case .blocked:
+                        Text("Cannot verify this draft. Check pending changes or refresh Mail by identity.")
+                    case .empty:
+                        Text("No pending attachment operation on this device.")
+                    case .unknown:
+                        Text("Attachment change unconfirmed. Check the receipt only. An expired or missing receipt keeps changes locked.")
+                            .accessibilityIdentifier("df-unknown")
+                        Button("Check attachment receipt") { lookup() }.accessibilityIdentifier("df-lookup")
+                    case .confirmed:
+                        Text("Attachment change confirmed. Refresh the draft to see its current state.")
+                            .accessibilityIdentifier("df-confirmed")
+                        if state.mayReselect {
+                            Button("Check current draft version") {
+                                task = Task { if active { await model.checkDraftFileVersion(window:opening.id) } }
+                            }.accessibilityIdentifier("df-reselect")
+                            if let matches = state.current {
+                                if matches { Text("The current draft matches the recorded version.").accessibilityIdentifier("df-current") }
+                                else { Text("Current version unavailable or changed.") }
+                            }
+                        }
+                    }
+                }
+            }
+            .id(state.phase)
+            .privacySensitive()
+            .navigationTitle("Draft attachments")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button("Close") { close() }.accessibilityIdentifier("df-close")
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+        .fileImporter(isPresented:$picking,allowedContentTypes:[.data],allowsMultipleSelection:false) { result in
+            guard active, case .success(let urls) = result, urls.count == 1, let url = urls.first else { return }
+            task = Task { if active { await model.importDraftFile(url,window:opening.id) } }
+        }
+        .task {
+            guard active else { close(); return }
+            if let row = opening.row { await model.openDraftFiles(row,window:opening.id) }
+            else { await model.lookupDraftFileReceipt(window:opening.id) }
+            if state.phase == .idle { close() }
+        }
+        .onChange(of:state.id) { _, id in if id != opening.id { close() } }
+        .onChange(of:scene) { _, next in if next == .background { close() } }
+        .onDisappear { clear() }
+    }
+
+    private func clear() {
+        closing = true
+        picking = false
+        name = ""
+        renaming = nil
+        task?.cancel()
+        task = nil
+        model.closeDraftFiles(opening.id)
+    }
+
+    private func close() {
+        guard !closing else { return }
+        clear()
+        dismiss()
+    }
+
+    private func lookup() {
+        task = Task { if active { await model.lookupDraftFileReceipt(window:opening.id) } }
+    }
+
+    private func chooseFile() {
+        #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
+            model.stageSyntheticAttachment(window:opening.id)
+            return
+        }
+        #endif
+        picking = true
+    }
+
+    @ViewBuilder private var files: some View {
+        if state.invalid {
+            Text("Check filename, file access and size limits. No change was submitted.").foregroundStyle(.red)
+        }
+        if let id = renaming, let file = state.files.first(where:{ $0.id == id }) {
+            Section("Rename attachment") {
+                Text(verbatim:file.filename)
+                TextField("New filename",text:$name).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().accessibilityIdentifier("df-filename")
+                Button("Review new name") {
+                    model.renameDraftFile(id,to:name,window:opening.id)
+                    if state.phase == .review { renaming = nil; name = "" }
+                }.accessibilityIdentifier("df-review-name")
+                Button("Cancel",role:.cancel) { renaming = nil; name = "" }
+            }
+        } else {
+            Section {
+                Button("Choose one file") { chooseFile() }
+                    .disabled(!state.canAdd || picking).accessibilityIdentifier("df-add")
+                Text("Up to 8 MiB per file, 10 files and 12 MiB total. Review before uploading.").font(.footnote)
+            }
+            ForEach(state.files) { file in
+                Section {
+                    Text(verbatim:file.filename).accessibilityIdentifier("df-name")
+                    Text(verbatim:file.id).font(.caption)
+                    Text(verbatim:"\(file.contentType) · \(file.size) B").font(.caption)
+                    Button("Rename attachment") { renaming = file.id; name = "" }
+                        .accessibilityIdentifier("df-rename")
+                    Button("Review removal") { model.removeDraftFile(file.id,window:opening.id) }
+                        .accessibilityIdentifier("df-remove")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func confirmation(_ review: DraftAttachments.Review) -> some View {
+        Section("Review attachment change") {
+            if let original = review.original {
+                Text(verbatim:original.id).font(.caption)
+                if review.action == .rename { Text(verbatim:original.filename).foregroundStyle(.secondary) }
+            }
+            Text(verbatim:review.filename).bold().accessibilityIdentifier("df-review-file")
+            Text(verbatim:"\(review.contentType) · \(review.size) B")
+            Text(verbatim:review.sha256).font(.caption.monospaced())
+            Text("Only this attachment will change. No mail will be sent.")
+            Button(role:review.action == .remove ? .destructive : nil) {
+                task = Task { if active { await model.confirmDraftFile(review.id,window:opening.id) } }
+            } label: {
+                switch review.action {
+                case .add: Text("Confirm upload")
+                case .rename: Text("Confirm rename")
+                case .remove: Text("Confirm removal")
+                }
+            }.accessibilityIdentifier("df-confirm")
+            Button("Cancel",role:.cancel) { model.cancelDraftFileReview(window:opening.id) }
+                .accessibilityIdentifier("df-cancel")
+        }
+    }
+}
+
 private struct IdentityCountBrowser: View {
+    @State private var managing: CompositionOpening?
     @State private var composing: CompositionOpening?
     let model: SelfHostedInbox
     @Environment(\.scenePhase) private var phase
@@ -4970,6 +5142,10 @@ private struct IdentityCountBrowser: View {
                         }
                     }
                 } else {
+                    if model.mailboxEditsEnabled {
+                        Button("Check attachment receipt") { managing = .init(id:model.draftFiles.id,row:nil) }
+                            .accessibilityIdentifier("df-recover")
+                    }
                     Button("Check draft change receipt") { composing = .init(id:model.composition.windowID,row:nil) }
                         .accessibilityIdentifier("dc-recover")
                     options("Domains", state.options.filter { $0.kind == .domain })
@@ -5088,6 +5264,9 @@ private struct IdentityCountBrowser: View {
                     }
                 }
             }
+        }
+        .sheet(item:$managing) { opening in
+            DraftFilesPanel(model:model,opening:opening)
         }
         .sheet(item:$composing) { opening in
             CompositionPanel(model:model,opening:opening)
@@ -5230,6 +5409,13 @@ private struct IdentityCountBrowser: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("dc-open")
                     .disabled(page.loading || page.failed)
+                }
+                if row.canCompose && row.isDraft && model.mailboxEditsEnabled {
+                    Button("Draft attachments") {
+                        guard phase == .active else { return }
+                        managing = .init(id:model.draftFiles.id,row:row)
+                    }.buttonStyle(.borderless).frame(minHeight:44).accessibilityIdentifier("df-open")
+                        .disabled(page.loading || page.failed)
                 }
                 if page.canVerify(row) {
                     Button("Verify and read text") {

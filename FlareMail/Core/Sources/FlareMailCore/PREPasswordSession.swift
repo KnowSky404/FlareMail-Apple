@@ -996,7 +996,8 @@ extension PREPasswordSession {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
-                if url.path == "/api/workspace/composition/v1/create" ||
+                if url.path == "/api/workspace/composition/v1/attachments" ||
+                    url.path == "/api/workspace/composition/v1/create" ||
                     url.path == "/api/workspace/composition/v1/create/senders" ||
                     url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
                     url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
@@ -1007,6 +1008,7 @@ extension PREPasswordSession {
                     url.path == "/api/workspace/collections/v1" || url.path == "/api/workspace/collections/v1/detail" {
                     let maximum: Int
                     switch url.path {
+                    case "/api/workspace/composition/v1/attachments": maximum = 16 * 1024
                     case "/api/workspace/composition/v1/selection", "/api/workspace/composition/v1/preview":
                         maximum = 8 * 1024 * 1024
                     case "/api/workspace/collections/v1/detail": maximum = 7 * 1024 * 1024
@@ -1259,6 +1261,7 @@ extension PREPasswordSession {
 
     enum CompositionRoute: Sendable {
         case selection(Data), preview(Data), save(Composition.Review), lookup(CompositionProof)
+        case fileChange(DraftAttachments.Review), fileLookup(FileProof)
         case createSenders, create(DraftCreation.Review), createLookup(CreateProof), createSource(Composition.SourceReview)
     }
 
@@ -1268,6 +1271,21 @@ extension PREPasswordSession {
         let base = serviceOrigin.url.appending(path: "/api/workspace/composition/v1")
         var request = URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData)
         switch route {
+        case .fileChange(let review):
+            guard review.proof.current, (5...8_404_996).contains(review.frame.count),
+                  CreateProof.sum(review.frame) == review.proof.hash else { throw Failure.invalidResponse }
+            request.url = base.appending(path:"attachments")
+            request.httpMethod = "POST"
+            request.httpBody = review.frame
+        case .fileLookup(let proof):
+            guard proof.current, var parts = URLComponents(url:base.appending(path:"attachments"),
+                                                           resolvingAgainstBaseURL:false)
+            else { throw Failure.invalidResponse }
+            let id = proof.draftID.replacingOccurrences(of:":",with:"%3A")
+            parts.percentEncodedQuery = "entityKind=draft&folder=drafts&id=\(id)"
+            request.url = parts.url
+            request.setValue(proof.operation,forHTTPHeaderField:"X-Composition-Operation-Id")
+            request.setValue(proof.hash,forHTTPHeaderField:"X-Composition-Request-SHA256")
         case .createSenders:
             request.url = base.appending(path:"create/senders")
         case .create(let review):
@@ -1307,7 +1325,9 @@ extension PREPasswordSession {
         }
         if request.httpBody != nil {
             request.setValue(serviceOrigin.url.absoluteString, forHTTPHeaderField:"Origin")
-            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            if case .fileChange = route {
+                request.setValue("application/octet-stream",forHTTPHeaderField:"Content-Type")
+            } else { request.setValue("application/json",forHTTPHeaderField:"Content-Type") }
         }
         guard let url = request.url, serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
         request.setValue("no-store",forHTTPHeaderField:"Cache-Control")

@@ -1212,7 +1212,79 @@ extension SelfHostedInbox {
 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
 import CryptoKit
 
+#if targetEnvironment(simulator)
+extension SelfHostedInbox {
+    public func stageSyntheticAttachment(window: UUID) {
+        guard ProcessInfo.processInfo.arguments.contains("--fixture-draft-files"),
+              origin.url.absoluteString == "https://draft-expiry.synthetic.example" else { return }
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:root) }
+            let url = root.appending(path:"sample.bin")
+            try Data([0,255,1,0,17]).write(to:url,options:.withoutOverwriting)
+            let data = try DraftFileImport.snapshot(url)
+            prepareFileReview(.add("sample.bin","application/octet-stream",data),window:window)
+        } catch { return }
+    }
+}
+#endif
+
 private actor CompositionFixture {
+    private let fileID = "fd912079-fa8c-4877-ba65-342ad97a7c28"
+    private var fileReceipt: (op:String,hash:String,data:Data)?
+    private var fileTime = "2026-08-19T00:00:00Z"
+    private var fileCounter = 0
+    private var fileName: String?
+    private var fileRevision: String { String(repeating:String(fileCounter),count:64) }
+    private var filePins: [[String:Any]] {
+        guard let fileName else { return [] }
+        return [["id":fileID,"filename":fileName,"size":5,"contentType":"application/octet-stream",
+                 "sha256":CreateProof.sum(Data([0,255,1,0,17]))]]
+    }
+
+    private func files(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        let invalid = PREPasswordSession.Reply(status:409,body:Data())
+        if request.httpMethod == "GET", let r = fileReceipt,
+           request.url?.query == "entityKind=draft&folder=drafts&id=draft-1",
+           request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == r.op,
+           request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == r.hash {
+            return .init(status:200,body:r.data)
+        }
+        guard request.httpMethod == "POST", request.url?.query == nil,
+              request.value(forHTTPHeaderField:"Content-Type") == "application/octet-stream",
+              let frame = request.httpBody, frame.count >= 4 else { return invalid }
+        let n = frame.prefix(4).reduce(0) { $0*256+Int($1) }
+        guard n <= 16384, frame.count >= n+4 else { return invalid }
+        let fields = try checkedWireObject(frame.subdata(in:4..<(4+n)))
+        let tail = frame.dropFirst(4+n)
+        guard let op = fields["operationId"] as? String, let issued = Int(op.prefix(10)),
+              fields["expectedUpdatedAt"] as? String == fileTime, fields["revision"] as? String == fileRevision,
+              fields["attachmentRevision"] as? Int == fileCounter, fields["attachments"] as? NSArray == filePins as NSArray,
+              let change = fields["change"] as? [String:Any], let action = change["action"] as? String else { return invalid }
+        switch (fileCounter,action) {
+        case (0,"add") where tail.elementsEqual([0,255,1,0,17]) && change["filename"] as? String == "sample.bin":
+            fileName = "sample.bin"
+        case (1,"rename") where tail.isEmpty && change["attachmentId"] as? String == fileID && change["filename"] as? String == "revised.bin":
+            fileName = "revised.bin"
+        case (2,"remove") where tail.isEmpty && change["attachmentId"] as? String == fileID:
+            fileName = nil
+        default: return invalid
+        }
+        fileCounter += 1
+        let format = ISO8601DateFormatter()
+        format.formatOptions.insert(.withFractionalSeconds)
+        fileTime = format.string(from:Date())
+        let sum = CreateProof.sum(frame)
+        let receipt: [String:Any] = ["version":1,"action":action,"ownerUserId":"owner","folder":"drafts",
+            "id":"draft-1","entityKind":"draft","outcome":"committed","operationId":op,"requestSha256":sum,
+            "updatedAt":fileTime,"attachmentId":fileID,"attachmentRevision":fileCounter,
+            "bodyRevision":NSNull(),"expiresAt":issued+86400]
+        let data = try JSONSerialization.data(withJSONObject:["ok":true,"requestId":"ui","data":["operation":receipt]])
+        fileReceipt = (op,sum,data)
+        return fileCounter == 1 ? .init(status:503,body:Data()) : .init(status:200,body:data)
+    }
+
     private var creationReceipts: [String:(hash:String,json:String)] = [:]
     private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
     private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
@@ -1231,12 +1303,27 @@ private actor CompositionFixture {
         if url.query?.contains("identity=address") == true {
             if url.path == "/api/workspace/mailbox/metrics" { return ok(dcMetrics) }
             if url.path == "/api/workspace/mailbox" {
-                return ok(url.query?.contains("folder=drafts") == true ? draftsDC : inboxDC)
+                let drafts = draftsDC.replacingOccurrences(of:"2026-08-19T00:00:00Z",with:fileTime)
+                return ok(url.query?.contains("folder=drafts") == true ? drafts : inboxDC)
             }
         }
         let path = "/api/workspace/composition/v1"
         guard url.path.hasPrefix(path) else { return nil }
         let invalid = PREPasswordSession.Reply(status:400,body:Data())
+        if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
+            if url.path == path + "/attachments" { return (try? files(request)) ?? invalid }
+            if url.path == path + "/selection",
+               let map = try? checkedWireObject(Data(draftSelectionDC.utf8)),
+               var draft = map["data"] as? [String:Any] {
+                draft["updatedAt"] = fileTime
+                draft["attachmentRevision"] = fileCounter
+                draft["attachments"] = filePins
+                draft["revision"] = fileRevision
+                let response: [String:Any] = ["ok":true,"requestId":"ui","data":draft]
+                guard let data = try? JSONSerialization.data(withJSONObject:response) else { return invalid }
+                return .init(status:200,body:data)
+            }
+        }
         if url.path == path + "/create/senders", request.httpMethod == "GET" { return ok(newSenders) }
         let source = url.path == path + "/create/from-source"
         if source || url.path == path + "/create" {

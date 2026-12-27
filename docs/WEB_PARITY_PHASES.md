@@ -1503,3 +1503,12 @@ Reply all or Forward preview, text-only creation and shared A/B receipt
 recovery. Only the original typed, unarchived Inbox or Sent selection
 qualifies. Local edits and selected file references cannot be submitted.
 Attachment management, export and delivery remain separate scopes.
+
+## C · Existing draft attachments · C3 / R3
+
+[C1–C4](DRAFT_ATTACHMENTS.md) cover add, rename and removal for a selected
+plain-text draft on schema 50. Confirm one frozen change against the current
+ordered set. A pending record blocks further attachment changes and edits to
+that draft. Check only the original receipt until it confirms the operation.
+Files provider behavior and Data Protection require physical-device acceptance.
+Binary export and sending are separate scopes.
