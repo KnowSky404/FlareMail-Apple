@@ -121,6 +121,13 @@ protocol LedgerProof: Codable, Sendable, Equatable {
     static var namespace: String { get }
     static var fixture: String { get }
     var valid: Bool { get }
+    static func decodeStored(_ data: Data) throws -> Self
+}
+
+extension LedgerProof {
+    static func decodeStored(_ data: Data) throws -> Self {
+        try JSONDecoder().decode(Self.self,from:data)
+    }
 }
 
 struct RestoreProof: LedgerProof {
@@ -192,7 +199,7 @@ typealias RestoreLedger = OperationLedger<RestoreProof>
     func load() throws -> Proof? {
         do {
             let data = try Data(contentsOf: file)
-            let proof = try JSONDecoder().decode(Proof.self, from: data)
+            let proof = try Proof.decodeStored(data)
             guard proof.valid else { throw invalidRestore }
             return proof
         } catch CocoaError.fileReadNoSuchFile { return nil }

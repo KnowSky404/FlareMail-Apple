@@ -261,6 +261,7 @@ public final class SelfHostedInbox {
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             closeVerifiedCollection()
             clearOrganization()
+            closeDraftFiles(draftFiles.id)
             closeComposition()
             #endif
         }
@@ -582,6 +583,7 @@ public final class SelfHostedInbox {
     public private(set) var identityCounts = IdentityCounts() {
         didSet {
             if let source = composition.source, !compositionCurrent(source) { closeComposition() }
+            if let source = draftFiles.source, !compositionCurrent(source) { closeDraftFiles(draftFiles.id) }
         }
     }
 
@@ -1772,6 +1774,254 @@ public final class SelfHostedInbox {
         }
     }
 
+    public private(set) var draftFiles = DraftAttachments()
+    // Serialize reservations across windows for this origin and Owner, even
+    // after a different window has consumed the receipt.
+    private static var fileEpochs: [String:UUID] = [:]
+    // Old text operations are session-local. Observe live sessions without
+    // retaining proof or content beyond the original session's lifetime.
+    private struct TextWindow { weak var model: SelfHostedInbox? }
+    private static var textWindows: [ObjectIdentifier:TextWindow] = [:]
+
+    private static func pruneTextWindows() {
+        textWindows = textWindows.filter { _, window in
+            guard let model = window.model, !model.retired else { return false }
+            return model.textOperations.values.contains { [.pending,.unknown,.expired].contains($0.status) }
+        }
+    }
+
+    private func liveTextOperation(_ key: String, id: String) -> Bool {
+        Self.pruneTextWindows()
+        return Self.textWindows.values.contains { window in
+            guard let model = window.model, let record = model.textOperations[id],
+                  [.pending,.unknown,.expired].contains(record.status) else { return false }
+            return model.creationKey(record.proof.version.ownerUserId) == key
+        }
+    }
+
+    public func closeDraftFiles(_ window: UUID) {
+        guard draftFiles.id == window else { return }
+        draftFiles = DraftAttachments()
+    }
+
+    private func fileLedger(_ owner: String) throws -> OperationLedger<FileProof> {
+        try OperationLedger(origin:origin.url,owner:owner,root:compositionRoot)
+    }
+
+    private func filesAllowEdit(_ owner: String, _ draftID: String) -> Bool {
+        do {
+            guard let proof = try fileLedger(owner).load() else { return true }
+            return proof.scope == creationKey(owner) && proof.draftID != draftID
+        } catch { return false }
+    }
+
+    private func canManageFiles(_ source: Composition.Source) -> Bool {
+        guard source.target.entityKind == "draft", source.archive == nil, compositionCurrent(source),
+              !liveTextOperation(creationKey(source.owner),id:source.target.id)
+        else { return false }
+        do {
+            let edits = try OperationLedger<CompositionProof>(origin:origin.url,owner:source.owner,root:compositionRoot)
+            let organization = try OperationLedger<OrganizationProof>(origin:origin.url,owner:source.owner,root:organizationRoot)
+            // Earlier organization markers do not store item IDs. A pending
+            // non-catalog operation could include this draft.
+            if let batch = try organization.load(), !batch.action.catalogOnly { return false }
+            return try edits.load()?.draftID != source.target.id
+        } catch { return false }
+    }
+
+    public func openDraftFiles(_ row: IdentityMail.Row, window: UUID) async {
+        guard window == draftFiles.id, draftFiles.phase == .idle, mailboxEditsEnabled else { return }
+        guard let source = row.compositionSource, canManageFiles(source) else { draftFiles.phase = .blocked; return }
+        draftFiles.source = source
+        await draftFileStep(.open)
+    }
+
+    public func lookupDraftFileReceipt(window: UUID) async {
+        guard window == draftFiles.id, draftFiles.phase == .idle || draftFiles.phase == .unknown else { return }
+        await draftFileStep(.lookup)
+    }
+
+    public func importDraftFile(_ url: URL, window: UUID) async {
+        guard window == draftFiles.id, draftFiles.phase == .ready, draftFiles.canAdd,
+              let source = draftFiles.source, canManageFiles(source) else { return }
+        draftFiles.phase = .importing
+        let stamp = UUID()
+        draftFiles.stamp = stamp
+        let change = try? await DraftFileImport.selected(url)
+        guard window == draftFiles.id, stamp == draftFiles.stamp else { return }
+        draftFiles.phase = .ready
+        guard let change, !Task.isCancelled else { draftFiles.invalid = true; return }
+        prepareFileReview(change,window:window)
+    }
+
+    public func renameDraftFile(_ id: String, to name: String, window: UUID) {
+        prepareFileReview(.rename(id,name),window:window)
+    }
+
+    public func removeDraftFile(_ id: String, window: UUID) {
+        prepareFileReview(.remove(id),window:window)
+    }
+
+    func prepareFileReview(_ change: DraftAttachments.Change, window: UUID) {
+        guard draftFiles.id == window, draftFiles.phase == .ready,
+              let source = draftFiles.source, let draft = draftFiles.draft else { return }
+        let key = creationKey(source.owner)
+        guard canManageFiles(source), draftFiles.epoch == Self.fileEpochs[key],
+              (try? fileLedger(source.owner).load() == nil) == true
+        else { draftFiles.phase = .blocked; return }
+        let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+        do {
+            draftFiles.review = try .init(draft,change:change,key:key,operation:operation)
+            draftFiles.invalid = false
+            draftFiles.phase = .review
+        } catch { draftFiles.invalid = true }
+    }
+
+    public func cancelDraftFileReview(window: UUID) {
+        guard draftFiles.id == window, draftFiles.phase == .review else { return }
+        draftFiles.review = nil
+        draftFiles.phase = .ready
+    }
+
+    public func confirmDraftFile(_ id: UUID, window: UUID) async {
+        guard draftFiles.id == window, draftFiles.phase == .review, let review = draftFiles.review,
+              review.id == id, !Task.isCancelled else { return }
+        draftFiles.review = nil
+        await draftFileStep(.change(review))
+    }
+
+    public func checkDraftFileVersion(window: UUID) async {
+        guard draftFiles.id == window, draftFiles.phase == .confirmed, draftFiles.mayReselect else { return }
+        await draftFileStep(.reselect)
+    }
+
+    private enum DraftFileStep { case open, lookup, change(DraftAttachments.Review), reselect }
+    private func draftFileStep(_ step: DraftFileStep) async {
+        guard mailboxEditsEnabled, status == .ready, !retired, !Task.isCancelled else { return }
+        let stamp = UUID(), sessionID = generation, source = draftFiles.source
+        draftFiles.stamp = stamp
+        draftFiles.phase = .loading
+        var uncertain = draftFiles.proof != nil
+        func check() throws {
+            guard stamp == draftFiles.stamp, sessionID == generation, status == .ready, mailboxEditsEnabled,
+                  !retired, !Task.isCancelled, source.map(compositionCurrent) ?? true else { throw CancellationError() }
+        }
+        func directory() async throws -> VerifiedCollection.Directory {
+            try check()
+            let raw = try await session.organizationDirectory()
+            try check()
+            var validator = Organization()
+            try validator.checkDirectory(raw)
+            let dir = try VerifiedCollection.Directory(raw)
+            guard draftOwner == nil || draftOwner == dir.owner, draftFiles.owner == nil || draftFiles.owner == dir.owner,
+                  source.map({ $0.owner == dir.owner && dir.permits($0.option,receiving:false) }) ?? true
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            return dir
+        }
+        func select(_ selected: Composition.Source) async throws -> Composition.Selection {
+            try check()
+            let response = try await session.compose(.selection(selected.request()))
+            try check()
+            guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            let dir = try await directory()
+            try check()
+            let draft = try Composition.Selection.parse(response.body,source:selected,directory:dir)
+            guard DraftAttachments.supported(draft) else { throw PREPasswordSession.Failure.invalidResponse }
+            return draft
+        }
+        do {
+            let dir = try await directory()
+            try check()
+            draftFiles.owner = dir.owner
+            let ledger = try fileLedger(dir.owner)
+            let key = creationKey(dir.owner)
+            let epoch = Self.fileEpochs[key,default:UUID()]
+            Self.fileEpochs[key] = epoch
+            let proof: FileProof
+            let route: PREPasswordSession.CompositionRoute
+            let pending = try ledger.load()
+            switch step {
+            case .lookup:
+                guard let found = pending else {
+                    draftFiles.phase = uncertain ? .blocked : .empty
+                    return
+                }
+                guard found.scope == key, draftFiles.proof == nil || draftFiles.proof == found,
+                      source == nil || source?.target.id == found.draftID else { draftFiles.phase = .blocked; return }
+                draftFiles.proof = found
+                uncertain = true
+                guard found.current else { draftFiles.phase = .unknown; return }
+                proof = found
+                route = .fileLookup(found)
+            case .open:
+                guard let source, pending == nil, canManageFiles(source) else { draftFiles.phase = .blocked; return }
+                let draft = try await select(source)
+                try check()
+                guard canManageFiles(source), try ledger.load() == nil, Self.fileEpochs[key] == epoch
+                else { draftFiles.phase = .blocked; return }
+                draftFiles.draft = draft
+                draftFiles.epoch = epoch
+                draftFiles.phase = .ready
+                return
+            case .change(let review):
+                guard pending == nil, review.proof.scope == key, epoch == draftFiles.epoch,
+                      let source, canManageFiles(source), let previous = draftFiles.draft
+                else { draftFiles.phase = .blocked; return }
+                let fresh = try await select(source)
+                try check()
+                guard canManageFiles(source), fresh == previous,
+                      fresh.from.name.utf8.elementsEqual(previous.from.name.utf8),
+                      fresh.subject.utf8.elementsEqual(previous.subject.utf8),
+                      fresh.body?.utf8.elementsEqual((previous.body ?? "").utf8) == true,
+                      epoch == Self.fileEpochs[key], try ledger.load() == nil, review.proof.current,
+                      (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued)
+                else { draftFiles.phase = .blocked; return }
+                proof = review.proof
+                try ledger.reserve(proof)
+                Self.fileEpochs[key] = UUID()
+                draftFiles.proof = proof
+                draftFiles.phase = .saving
+                uncertain = true
+                route = .fileChange(review)
+            case .reselect:
+                guard pending == nil, let source, let receipt = draftFiles.receipt, canManageFiles(source) else {
+                    draftFiles.phase = .blocked
+                    return
+                }
+                let updated = Composition.Source(target:source.target,owner:dir.owner,option:source.option,
+                    subject:source.subject,date:receipt.updatedAt,archive:nil,messageID:nil,token:source.token,page:source.page)
+                let fresh = try await select(updated)
+                try check()
+                draftFiles.current = fresh.attachmentRevision == receipt.attachmentRevision &&
+                    fresh.bodyRevision == receipt.bodyRevision && epoch == Self.fileEpochs[key] &&
+                    (try? ledger.load() == nil) == true && canManageFiles(source)
+                draftFiles.phase = .confirmed
+                return
+            }
+            try check()
+            let result = try await session.compose(route)
+            try check()
+            guard result.status == 200 else { draftFiles.phase = .unknown; return }
+            let receipt = try proof.confirm(result.body,owner:dir.owner)
+            _ = try await directory()
+            try check()
+            guard proof.current else { draftFiles.phase = .unknown; return }
+            try ledger.finish(proof)
+            draftFiles.receipt = receipt
+            draftFiles.draft = nil
+            draftFiles.phase = .confirmed
+        } catch {
+            if !(await session.authenticated) { await signOut(); return }
+            guard stamp == draftFiles.stamp else { return }
+            if case .reselect = step {
+                draftFiles.current = false
+                draftFiles.phase = .confirmed
+            } else {
+                draftFiles.phase = uncertain ? .unknown : .blocked
+            }
+        }
+    }
+
     public private(set) var composition = Composition()
     var compositionRoot: URL?
 
@@ -1855,7 +2105,7 @@ public final class SelfHostedInbox {
     public func reviewComposition(_ edit: Composition.Edit, stamp: UUID) -> Bool {
         guard composition.stamp == stamp, composition.state == .editing,
               let source = composition.source, compositionCurrent(source),
-              let draft = composition.selection, draft.isDraft else { return false }
+              let draft = composition.selection, draft.isDraft, filesAllowEdit(source.owner,source.target.id) else { return false }
         let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
         guard let review = try? Composition.Review(draft,edit:edit,operation:operation) else { return false }
         composition.review = review
@@ -1998,7 +2248,7 @@ public final class SelfHostedInbox {
                     finish(.candidate)
                     return
                 case .save(let review):
-                    guard current.isDraft, mailboxEditsEnabled,
+                    guard current.isDraft, mailboxEditsEnabled, filesAllowEdit(dir.owner,current.reference),
                           (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued),
                           try Composition.Review(current,edit:review.edit,operation:review.proof.operation).bytes == review.bytes
                     else { throw PREPasswordSession.Failure.invalidResponse }
@@ -2033,7 +2283,7 @@ public final class SelfHostedInbox {
     private func priorCompositionAllowsText(_ version: DraftVersion) -> Bool {
         do {
             let ledger = try OperationLedger<CompositionProof>(origin:origin.url,owner:version.ownerUserId,root:compositionRoot)
-            return try ledger.load()?.draftID != version.id
+            return try ledger.load()?.draftID != version.id && filesAllowEdit(version.ownerUserId,version.id)
         } catch { return false }
     }
 
@@ -2192,6 +2442,8 @@ public final class SelfHostedInbox {
                 let command = try review.command(operation: operation)
                 proof = command.1
                 try check()
+                guard review.items.allSatisfy({ $0.folder != "drafts" || filesAllowEdit(owner,$0.reference) })
+                else { finish(.unavailable); return }
                 try ledger.reserve(proof)
                 pending = true
                 organization.state = .submitting
@@ -2570,6 +2822,13 @@ public final class SelfHostedInbox {
         let id = proof.version.id
         let scope = fixtureTriageScope
         let read = draftReadStamp
+        if submission != nil {
+            guard filesAllowEdit(proof.version.ownerUserId,id) else { return }
+            // Observe every open editor without imposing a new exclusion
+            // between otherwise independent legacy text sessions.
+            Self.pruneTextWindows()
+            Self.textWindows[ObjectIdentifier(self)] = TextWindow(model:self)
+        }
         // Record before the first suspension. Dismissal cannot unlock another PATCH.
         textOperations[id] = TextRecord(proof: proof, opening: localDraftStage?.id, status: .pending)
         let result = try? await session.draftTextOperation(proof, submission: submission)
@@ -2577,6 +2836,7 @@ public final class SelfHostedInbox {
         guard !retired, textOperations[id]?.proof.operation == proof.operation else { return }
         let current = !Task.isCancelled && scope == fixtureTriageScope && read == draftReadStamp
         textOperations[id]?.status = current ? (result ?? .unknown) : .unknown
+        Self.pruneTextWindows()
     }
 
     /// Explicit read only. Do not reuse a preview result as consent to write.
@@ -2909,6 +3169,7 @@ public final class SelfHostedInbox {
         labelCreation = .idle
         clearTrash()
         clearOrganization()
+        closeDraftFiles(draftFiles.id)
         closeComposition()
         closeCreation()
         clearServerDrafts()

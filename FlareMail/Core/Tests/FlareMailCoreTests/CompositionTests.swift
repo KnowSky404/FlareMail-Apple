@@ -794,4 +794,270 @@ private actor SourceServer {
         #expect(model.creation.originalSubject.isEmpty)
     }
 }
+
+private let filePayload = Data([0,255,0,10])
+private func fileReview(_ change: DraftAttachments.Change, sizes: [Int] = []) throws -> DraftAttachments.Review {
+    let pins = sizes.enumerated().map { index,size -> [String:Any] in
+        ["id":"file-\(index)","filename":"same.txt","size":size,"contentType":"text/plain","sha256":String(repeating:"a",count:64)]
+    }
+    let list = String(decoding:try JSONSerialization.data(withJSONObject:pins),as:UTF8.self)
+    let wire = draftSelectionDC.replacingOccurrences(of:"\"attachments\":[]",with:"\"attachments\":\(list)")
+    return try .init(selection(draftsDC,wire),change:change,key:String(repeating:"a",count:64),
+                     operation:"\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())")
+}
+
+private func fileFrame(_ frame: Data) throws -> ([String:Any],Data) {
+    let n = frame.prefix(4).reduce(0) { $0*256 + Int($1) }
+    try #require((1...16384).contains(n) && frame.count >= n+4)
+    return (try checkedWireObject(Data(frame[4..<(4+n)]),limit:16384),Data(frame.dropFirst(4+n)))
+}
+
+@Test func draftFileBoundedFrozenBytesAndPins() throws {
+    let mb = 1024*1024
+    for count in [0,8*mb] {
+        let raw = Data(repeating:0xff,count:count)
+        let review = try fileReview(.add("报告🙂.txt","application/octet-stream",raw),sizes:[4*mb])
+        let (metadata,tail) = try fileFrame(review.frame)
+        #expect(tail == raw)
+        #expect(review.proof.hash == CreateProof.sum(review.frame))
+        #expect(review.sha256 == CreateProof.sum(raw))
+        #expect(metadata["bodyRevision"] is NSNull)
+        #expect(metadata.count == 9)
+        #expect(review.frame.count <= 8_404_996)
+        let marker = String(decoding:try JSONEncoder().encode(review.proof),as:UTF8.self)
+        #expect(!marker.contains("报告") && !marker.contains("same.txt") && !marker.contains("Sample"))
+    }
+    let blank = DraftAttachments.Change.add("a","x/y",Data())
+    _ = try fileReview(blank,sizes:Array(repeating:1,count:9))
+    #expect(throws:(any Error).self) { try fileReview(blank,sizes:Array(repeating:1,count:10)) }
+    #expect(throws:(any Error).self) { try fileReview(.add("a","x/y",filePayload),sizes:[8*mb,4*mb]) }
+    #expect(throws:(any Error).self) { try fileReview(.add("a","x/y",Data(count:8*mb+1))) }
+    for name in [".a","_x","_́a","x/1","a\\b","e\u{301}","a\u{2028}","a\u{feff}","a:","a\u{00ad}b","x "," a",
+                 String(repeating:"中",count:86),"","🙂\u{0000}","Ａ"] {
+        #expect(!DraftAttachments.safeName(name))
+    }
+    #expect(DraftAttachments.safeName(String(repeating:"中",count:85)))
+    #expect(DraftAttachments.mime("application/vnd.example+zip"))
+    for type in ["X/y","x/y; charset=utf8","a/","/a","x/y/z","é/y","x/"+String(repeating:"x",count:126)] {
+        #expect(!DraftAttachments.mime(type))
+    }
+    for change in [DraftAttachments.Change.rename("file-1","new.txt"),.remove("file-1")] {
+        let review = try fileReview(change,sizes:[2,1])
+        let (metadata,tail) = try fileFrame(review.frame)
+        let pins = try #require(metadata["attachments"] as? [[String:Any]])
+        #expect(pins.compactMap { $0["id"] as? String } == ["file-0","file-1"])
+        #expect((metadata["change"] as? [String:String])?["attachmentId"] == "file-1")
+        #expect(tail.isEmpty)
+    }
+    #expect(throws:(any Error).self) { try fileReview(.rename("file-0","same.txt"),sizes:[1]) }
+    #expect(throws:(any Error).self) { try fileReview(.remove("missing"),sizes:[1]) }
+}
+
+@Test func draftFileSnapshotRejectsProviderChanges() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path:UUID().uuidString)
+    let scratch = root.appending(path:"scratch")
+    try fm.createDirectory(at:scratch,withIntermediateDirectories:true)
+    defer { try? fm.removeItem(at:root) }
+    let source = root.appending(path:"fixture.bin"), link = root.appending(path:"link")
+    try filePayload.write(to:source)
+    try fm.createSymbolicLink(at:link,withDestinationURL:source)
+    #expect(try DraftFileImport.snapshot(source,temporary:scratch) == filePayload)
+    for url in [root,link] {
+        #expect(throws:(any Error).self) { try DraftFileImport.snapshot(url,temporary:scratch) }
+    }
+    #expect(throws:(any Error).self) {
+        try DraftFileImport.snapshot(source,temporary:scratch) { try Data(count:4).write(to:source,options:.atomic) }
+    }
+    try Data().write(to:source)
+    #expect(try DraftFileImport.snapshot(source,temporary:scratch).isEmpty)
+    try Data(count:8*1024*1024+1).write(to:source)
+    #expect(throws:(any Error).self) { try DraftFileImport.snapshot(source,temporary:scratch) }
+    #expect(try fm.contentsOfDirectory(atPath:scratch.path).isEmpty)
+    #expect(fm.fileExists(atPath:source.path))
+}
+
+@Test func draftFileStrictHistoricalReceipt() throws {
+    let proof = try fileReview(.remove("file-0"),sizes:[1]).proof
+    let date = ISO8601DateFormatter()
+    date.formatOptions.insert(.withFractionalSeconds)
+    let row: [String:Any] = ["version":1,"ownerUserId":"owner","outcome":"committed","entityKind":"draft",
+        "folder":"drafts","id":"draft-1","operationId":proof.operation,"requestSha256":proof.hash,
+        "action":"remove","attachmentId":"file-0","updatedAt":date.string(from:Date()),
+        "bodyRevision":NSNull(),"attachmentRevision":1,"expiresAt":proof.issued+86400]
+    func wire(_ fields: [String:Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject:["ok":true,"data":["operation":fields],"requestId":"file"])
+    }
+    _ = try proof.confirm(wire(row),owner:"owner")
+    let invalid: [String:Any] = ["version":2,"ownerUserId":"other","outcome":"pending","entityKind":"message",
+        "folder":"sent","id":"draft-2","operationId":"new","requestSha256":String(repeating:"0",count:64),
+        "action":"rename","attachmentId":"file-1","updatedAt":proof.previous,"bodyRevision":"hidden",
+        "attachmentRevision":2,"expiresAt":proof.issued+86401,"secret":"unexpected"]
+    for (key,value) in invalid {
+        var copy = row
+        copy[key] = value
+        let data = try wire(copy)
+        #expect(throws:(any Error).self) { try proof.confirm(data,owner:"owner") }
+    }
+    let stored = try JSONEncoder().encode(proof)
+    #expect(try FileProof.decodeStored(stored) == proof)
+    let corrupt = bytes("{\"counter\":0,") + stored.dropFirst()
+    #expect(throws:(any Error).self) { try FileProof.decodeStored(corrupt) }
+    let expiry = FileProof(scope:proof.scope,operation:"\(proof.issued-86401).\(UUID().uuidString.lowercased())",
+        hash:proof.hash,draftID:proof.draftID,action:proof.action,attachmentID:proof.attachmentID,
+        previous:proof.previous,body:proof.body,counter:proof.counter)
+    #expect(expiry.valid && !expiry.current)
+    #expect(throws:(any Error).self) { try expiry.confirm(wire(row),owner:"owner") }
+}
+
+private actor FileServer {
+    let base = DCServer(host:"files.synthetic.example")
+    var posts = 0
+    var mode = ""
+    var receipt: Data?
+    var paused: CheckedContinuation<Void,Never>?
+    func set(_ name: String) { mode = name }
+    func resume() { paused?.resume(); paused = nil }
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        guard url.path == "/api/workspace/composition/v1/attachments" else { return try await base.reply(request) }
+        #expect(url.host == base.host)
+        #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
+        let op = request.value(forHTTPHeaderField:"X-Composition-Operation-Id")
+        let hash = request.value(forHTTPHeaderField:"X-Composition-Request-SHA256")
+        if request.httpMethod == "GET" {
+            #expect(url.query == "entityKind=draft&folder=drafts&id=draft-1")
+            #expect(request.httpBody == nil)
+            let data = try #require(receipt)
+            let wire = String(decoding:data,as:UTF8.self)
+            let operation = try #require(op), digest = try #require(hash)
+            #expect(wire.contains(operation) && wire.contains(digest))
+            if let status = Int(mode) { return .init(status:status,body:data) }
+            if mode == "duplicate" { return .init(status:200,body:bytes("{\"ok\":true,"+wire.dropFirst())) }
+            return .init(status:200,body:data)
+        }
+        posts += 1
+        #expect(request.httpMethod == "POST" && url.query == nil)
+        #expect(op == nil && hash == nil)
+        #expect(request.value(forHTTPHeaderField:"Origin") == "https://files.synthetic.example")
+        #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/octet-stream")
+        #expect(request.value(forHTTPHeaderField:"Content-Encoding") == nil)
+        let raw = try #require(request.httpBody)
+        let (meta,tail) = try fileFrame(raw)
+        #expect(tail == filePayload)
+        let change = try #require(meta["change"] as? [String:Any])
+        #expect(change["sha256"] as? String == CreateProof.sum(tail))
+        let operation = try #require(meta["operationId"] as? String)
+        let date = ISO8601DateFormatter()
+        date.formatOptions.insert(.withFractionalSeconds)
+        let response: [String:Any] = ["version":1,"ownerUserId":"owner","outcome":"committed","entityKind":"draft",
+            "folder":"drafts","id":"draft-1","operationId":operation,"requestSha256":CreateProof.sum(raw),
+            "action":"add","attachmentId":"c9f134cd-1329-4166-8819-1ca5a0b90560","updatedAt":date.string(from:Date()),
+            "bodyRevision":NSNull(),"attachmentRevision":1,"expiresAt":try #require(Int(operation.prefix(10)))+86400]
+        let data = try JSONSerialization.data(withJSONObject:["ok":true,"data":["operation":response],"requestId":"test"])
+        receipt = data
+        if mode == "late" || mode == "revoke" { await withCheckedContinuation { paused = $0 } }
+        if mode == "lost" { throw URLError(.networkConnectionLost) }
+        return .init(status:Int(mode) ?? 200,body:data)
+    }
+}
+
+@Test @MainActor func draftFileOneShotReceiptRecoveryAndWindowScope() async throws {
+    for mode in ["success","stale","lost","late","revoke","409","401"] {
+        let server = FileServer()
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let origin = try SelfHostedOrigin("https://files.synthetic.example")
+        let ledger = try OperationLedger<FileProof>(origin:origin.url,owner:"owner",root:root)
+        func start() async throws -> SelfHostedInbox {
+            await server.base.newClient()
+            let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+            let model = SelfHostedInbox(origin:origin,session:session)
+            model.compositionRoot = root
+            model.organizationRoot = root
+            await model.signIn(username:"fixture",password:"synthetic-only")
+            await model.showCountIdentities()
+            let address = try #require(model.identityCounts.options.first { $0.kind == .address })
+            await model.showCounts(for:address)
+            await model.showIdentityMail(.drafts)
+            let row = try #require(model.identityCounts.mail?.rows.first)
+            await model.openDraftFiles(row,window:model.draftFiles.id)
+            #expect(model.draftFiles.phase == .idle)
+            model.setMailboxEditsEnabled(true)
+            return model
+        }
+        func stage(_ model: SelfHostedInbox) async throws -> DraftAttachments.Review {
+            let id = model.draftFiles.id
+            await model.openDraftFiles(try #require(model.identityCounts.mail?.rows.first),window:id)
+            let change = DraftAttachments.Change.add("private.bin","application/octet-stream",filePayload)
+            model.prepareFileReview(change,window:id)
+            let old = try #require(model.draftFiles.review?.id)
+            model.cancelDraftFileReview(window:id)
+            #expect(model.draftFiles.review == nil)
+            model.prepareFileReview(change,window:id)
+            let review = try #require(model.draftFiles.review)
+            await model.confirmDraftFile(old,window:id)
+            await model.confirmDraftFile(review.id,window:UUID())
+            #expect(await server.posts == 0)
+            return review
+        }
+        let model = try await start()
+        let review = try await stage(model)
+        let second = try await start()
+        let other = try await stage(second)
+        if mode == "stale" { await server.base.set("stale") }
+        await server.set(mode)
+        let id = model.draftFiles.id
+        let task = Task { await model.confirmDraftFile(review.id,window:id) }
+        if mode == "late" || mode == "revoke" {
+            for _ in 0..<500 {
+                if await server.paused != nil { break }
+                try await Task.sleep(for:.milliseconds(4))
+            }
+            try #require(await server.paused != nil)
+            if mode == "late" { model.closeDraftFiles(id) }
+            else { model.setMailboxEditsEnabled(false) }
+            await server.resume()
+        }
+        await task.value
+        await model.confirmDraftFile(review.id,window:id)
+        await second.confirmDraftFile(other.id,window:second.draftFiles.id)
+        if mode == "stale" {
+            #expect(await server.posts == 0)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(await server.posts == 1)
+        #expect(second.draftFiles.phase == .blocked)
+        if mode == "success" {
+            #expect(model.draftFiles.phase == .confirmed)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        if ["late","401","revoke"].contains(mode) {
+            #expect(model.draftFiles.phase == .idle && model.draftFiles.source == nil)
+        } else { #expect(model.draftFiles.phase == .unknown) }
+        let pending = try #require(try ledger.load())
+        #expect(pending == review.proof)
+        let next = try await start()
+        let row = try #require(next.identityCounts.mail?.rows.first)
+        await next.openComposition(row)
+        if let selection = next.composition.selection {
+            var edit = Composition.Edit(selection)
+            edit.to = [.init(email:"other@example.test")]
+            #expect(!next.reviewComposition(edit,stamp:next.composition.stamp))
+        }
+        for answer in ["404","409","410","503","duplicate","ok"] {
+            await server.set(answer)
+            await next.lookupDraftFileReceipt(window:next.draftFiles.id)
+            if answer != "ok" {
+                #expect(next.draftFiles.phase == .unknown)
+                #expect(try ledger.load() == pending)
+            }
+        }
+        #expect(next.draftFiles.phase == .confirmed && !next.draftFiles.mayReselect)
+        #expect(try ledger.load() == nil)
+        #expect(await server.posts == 1)
+    }
+}
 #endif
