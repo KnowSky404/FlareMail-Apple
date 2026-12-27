@@ -6,6 +6,8 @@
 
 ## 项目状态
 
+[隐私清单说明](docs/FILE_PRIVACY.md) 列出各构建配置的文件访问范围。InternalFeature 和 InternalOutbound 共用文件检查，只有 InternalOutbound 包含发信功能。
+
 首个原生里程碑是面向 iOS 18 及以上 iPhone 的离线只读演示，使用 Swift 6、SwiftUI 和本地 Swift 软件包，无外部依赖。
 
 长按示例邮件可添加或取消星标。星标只在本次使用期间保留，不改变账号或邮件服务。

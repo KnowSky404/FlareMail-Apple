@@ -154,12 +154,9 @@ backup exclusion, exclusive reserve and file/directory flush, then verifies
 the pending record still blocks a second reservation after a fresh app
 process launch. The simulation is not evidence of hardware Data Protection.
 
-The outbound app uses `fstat` and `lstat` solely to identify the device/inode
-of its own interlock file before deletion. Its bundled privacy manifest
-declares file metadata reason `C617.1` per
-[Apple’s required-reason API reference](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype).
-The metadata stays on device; this required-reason entry is not a
-platform data-collection or export-compliance declaration. The outbound
-manifest also contains the same app-private appearance preference reason
-`CA92.1` as the standard profile. Preflight requires the exact reason list
-rather than permitting additional reasons.
+InternalFeature and InternalOutbound share [the Files manifest](FILE_PRIVACY.md).
+It covers app-private preferences, app-container file checks and files the
+user explicitly selects. Only InternalOutbound includes the additional send
+interlock. Both profiles read managed identities, so that route alone
+cannot distinguish permission to send. Check the exact manifest, native
+imports and outbound markers together.

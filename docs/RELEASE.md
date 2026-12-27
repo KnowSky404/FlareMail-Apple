@@ -46,8 +46,9 @@ That ordinary-bundle command is read-only and checks the proposed tag against
 the locally fetched native release line plus its version and exact required-reason
 manifest. `--info-plist` remains a version-only check; internal profiles use
 their dedicated artifact gates. The app-private appearance preference requires
-`CA92.1` (UserDefaults) in every profile. Only the outbound profile additionally
-declares `C617.1` (file metadata). This is not App Store privacy approval. Run it again against current release history
+`CA92.1` (UserDefaults) in every profile. InternalFeature and InternalOutbound also declare
+`C617.1` for container files and `3B52.1` for files selected by the user.
+See [file privacy and artifact checks](FILE_PRIVACY.md). This is not App Store privacy approval. Run it again against current release history
 before publication; it cannot reserve a version or query App Store Connect.
 The read-only `Version checks` workflow may also validate a proposed tag on
 `main` against complete Git history. CI has no distribution credentials and

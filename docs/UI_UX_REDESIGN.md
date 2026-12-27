@@ -221,8 +221,8 @@ the server. The selection remains available after sign-out and relaunch.
 
 Use of UserDefaults is restricted to the app-owned theme value. The bundled
 standard privacy manifest declares only the app-local reason `CA92.1`;
-the outbound profile additionally retains its existing file metadata reason
-`C617.1`. Xcode selects exactly one manifest per compile profile. Artifact
+the [internal Files profiles](FILE_PRIVACY.md) additionally declare
+`C617.1` for container files and `3B52.1` for user-selected files. Xcode selects exactly one manifest per compile profile. Artifact
 preflight verifies one regular top-level manifest and the exact
 profile-specific entries, not a broad allowlist. An SDK that introduces
 another manifest requires explicit review.

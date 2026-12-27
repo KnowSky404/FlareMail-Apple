@@ -6,6 +6,8 @@ An open-source native email client for Apple platforms, built with Swift and Swi
 
 ## Status
 
+The [privacy manifest guide](docs/FILE_PRIVACY.md) maps each build to its file access. InternalFeature and InternalOutbound share file checks. Only InternalOutbound includes sending.
+
 The first native milestone is an offline, read-only demo for iPhone on iOS 18 or later. It uses Swift 6, SwiftUI and a local Swift package with no external dependencies.
 
 Long-press a sample row to star or unstar it for the current session. No account or mail service is altered.
