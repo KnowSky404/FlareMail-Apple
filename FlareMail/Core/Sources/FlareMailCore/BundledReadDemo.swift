@@ -25,6 +25,12 @@ enum BundledReadDemo {
         var read = true
         var starred = false
         var needsAttention = false
+        var ownerUserId: String?
+        var entityKind: String?
+        var recipientAddressId: String?
+        var envelopeRecipient: String?
+        var messageId: String?
+        var body: String?
     }
 
     private struct Page: Encodable {
@@ -53,7 +59,9 @@ enum BundledReadDemo {
         id: "email:demo-inbound", source: "inbound", folder: "inbox",
         fromName: "Juniper Library", fromEmail: "desk@juniper.example",
         toEmail: recipient, subject: "Your library hold is ready",
-        preview: "The book is at the front desk through Sunday.", starred: true
+        preview: "The book is at the front desk through Sunday.", sentAt: "2026-04-02T09:30:00Z", starred: true,
+        ownerUserId: "owner", entityKind: "inbound", recipientAddressId: "library-reader",
+        envelopeRecipient: recipient, messageId: "<hold.42@demo.example>", body: ""
     )
     private static let secondInbound = Row(
         id: "email:demo-inbound-second", source: "inbound", folder: "inbox",
@@ -158,7 +166,19 @@ enum BundledReadDemo {
             case "inbox" where paginated:
                 let cursor = params.first(where: { $0.name == "cursor" })?.value
                 if cursor == "synthetic+second" { return try page("inbox", rows: [secondInbound]) }
-                if cursor == nil { return try page("inbox", rows: [inbound], next: "synthetic+second") }
+                if cursor == nil {
+                    #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                    let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode([inbound]))
+                    let scope: [String: Any] = [
+                        "folder": "inbox", "section": "inbox", "messages": rows, "limit": 40, "filter": "all",
+                        "query": "", "category": "all", "identityFilter": NSNull(), "labelId": NSNull(),
+                        "deliveryStatus": NSNull(), "hasMore": true, "nextCursor": "synthetic+second"
+                    ]
+                    return .init(status: 200, data: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": scope]]))
+                    #else
+                    return try page("inbox", rows: [inbound], next: "synthetic+second")
+                    #endif
+                }
                 return .init(status: 400, data: Data())
             case "inbox": return try page("inbox", rows: [inbound])
             case "sent": return try page("sent", rows: paginated ? [sent, deliveryIssue] : [sent])
@@ -166,7 +186,7 @@ enum BundledReadDemo {
             default: return .init(status: 400, data: Data())
             }
         case "/api/workspace/messages/email:demo-inbound/detail" where paginated:
-            return .init(status: 200, data: Data(#"{"ok":true,"data":{"detail":{"hasHtml":true,"date":"2026-04-02T09:30:00Z","rawSize":8321,"messageId":"<hold.42@demo.example>","inReplyTo":"<request@demo.example>","replyTo":[{"email":"desk@demo.example"}],"authenticationResults":[{"method":"spf","result":"pass"},{"method":"dkim","result":"fail"},{"method":"dmarc","result":"none"}],"headers":[{"name":"Bcc","value":"never@hidden.invalid"}],"body":"The book is at the front desk through Sunday.","envelopeRecipient":"reader@demo.example","toAddresses":[{"name":"Primary Reader","email":"primary@demo.example"},{"name":"Observer","email":"observer@demo.example"}],"ccAddresses":[{"name":"Library Team","email":"team@demo.example"}],"attachments":[{"filename":"library-note.txt","size":815,"contentType":"text/plain","inline":true,"downloadUrl":"https://blocked.invalid/never-fetch"}]}}}"#.utf8))
+            return .init(status: 200, data: Data(#"{"ok":true,"data":{"detail":{"hasHtml":true,"recipientAddressId":"library-reader","date":"2026-04-02T09:30:00Z","rawSize":8321,"messageId":"<hold.42@demo.example>","inReplyTo":"<request@demo.example>","replyTo":[{"email":"desk@demo.example"}],"authenticationResults":[{"method":"spf","result":"pass"},{"method":"dkim","result":"fail"},{"method":"dmarc","result":"none"}],"headers":[{"name":"Bcc","value":"never@hidden.invalid"}],"body":"The book is at the front desk through Sunday.","envelopeRecipient":"reader@demo.example","toAddresses":[{"name":"Primary Reader","email":"primary@demo.example"},{"name":"Observer","email":"observer@demo.example"}],"ccAddresses":[{"name":"Library Team","email":"team@demo.example"}],"attachments":[{"filename":"library-note.txt","size":815,"contentType":"text/plain","inline":true,"downloadUrl":"https://blocked.invalid/never-fetch"}]}}}"#.utf8))
         case "/api/workspace/messages/email:demo-inbound/detail":
             return try encode(["detail": [
                 "body": "The book is at the front desk through Sunday.",

@@ -1000,6 +1000,20 @@ extension SelfHostedInbox {
                     """.utf8))
                 }
                 if url.path == "/api/workspace/messages/email:demo-inbound/html", url.query == "mode=safe" {
+                    if ProcessInfo.processInfo.arguments.contains("--fixture-structured-reading") {
+                        return .init(status: 200, body: Data("""
+                        <!doctype html>
+                        <html lang="zh-CN">
+                        <head><style>body {background:url(https://blocked.invalid/pixel)}</style></head>
+                        <body><div class="fm-email-content"><fm-email-html><fm-email-body>\
+                        <h2>Weekly plan</h2><ol><li>Draft<ul><li>Notes</li></ul></li><li>Review</li></ol>\
+                        <blockquote><p><a href="https://blocked.invalid/">Check</a></p></blockquote><pre><code>let x = 1</code></pre>\
+                        <table><tbody><tr><th>Day</th><th>Task</th></tr><tr><td>Mon</td><td>Read</td></tr></tbody></table>\
+                        <img src="/api/example?cid_signature=private" alt="Agenda"><img src="https://blocked.invalid/pixel" alt="https://blocked.invalid">\
+                        </fm-email-body></fm-email-html></div></body>
+                        </html>
+                        """.utf8), htmlUTF8: true)
+                    }
                     return .init(status: 200, body: Data("""
                     <!doctype html>
                     <html lang="zh-CN">

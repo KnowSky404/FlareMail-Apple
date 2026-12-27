@@ -23,7 +23,10 @@ struct NativeMailReader: View {
     let replyUnavailable: Bool
     let close: (() -> Void)?
     struct Formatting {
-        let token: UUID
+        struct Token: Hashable {
+            let route, page, scope: UUID
+        }
+        let token: Token
         let load: @MainActor () async -> AttributedString?
     }
     struct Files {
@@ -440,6 +443,8 @@ private struct PlainMessageBody: View {
 private struct FormattedMessageBody: View {
     let plain: String
     let request: NativeMailReader.Formatting
+    @Environment(\.scenePhase) private var scene
+    @State private var attempt = UUID()
     @State private var pending: Task<Void, Never>?
     @State private var formatted: AttributedString?
     @State private var failed = false
@@ -451,19 +456,21 @@ private struct FormattedMessageBody: View {
                     .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
             } else {
                 Button("Show formatted text") {
-                    guard pending == nil else { return }
+                    guard pending == nil, scene == .active else { return }
                     failed = false
+                    let id = UUID()
+                    attempt = id
                     pending = Task {
                         let result = await request.load()
-                        guard !Task.isCancelled else { return }
-                        formatted = result
+                        guard !Task.isCancelled, scene == .active, attempt == id else { return }
+                        formatted = result.map(styled)
                         failed = result == nil
                         pending = nil
                     }
                 }
                 .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
             }
-            if let formatted {
+            if scene == .active, let formatted {
                 Text("Images and links are disabled.").font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
                 Text(formatted)
                     .font(FlareMailDesign.Typography.body)
@@ -480,10 +487,30 @@ private struct FormattedMessageBody: View {
                 PlainMessageBody(plain: plain)
             }
         }
+        .onChange(of: scene) { if scene != .active { reset() } }
         .onDisappear(perform: reset)
     }
 
+    private func styled(_ text: AttributedString) -> AttributedString {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        var output = AttributedString()
+        for run in text.runs {
+            var part = AttributedString(text[run.range])
+            if let level = run[ReadingHeading.self] {
+                part.font = level == 1 ? Font.title2.bold() : level == 2 ? Font.title3.bold() : Font.headline
+            } else if run.inlinePresentationIntent?.contains(.code) == true {
+                part.font = Font.body.monospaced()
+            }
+            output.append(part)
+        }
+        return output
+        #else
+        return text
+        #endif
+    }
+
     private func reset() {
+        attempt = UUID()
         pending?.cancel()
         pending = nil
         formatted = nil

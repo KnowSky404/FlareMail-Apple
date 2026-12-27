@@ -80,7 +80,54 @@ private actor FormattedServer {
             let result = BundledReadDemo.navigationMetrics(inbox: 2, unread: 1)
             return .init(status: result.status, body: result.data)
         }
+        if url.path == "/api/workspace/mailbox", url.query == "folder=archive", mode.hasPrefix("archive") {
+            let owner = mode == "archive-swapped" ? "other" : "owner"
+            return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"page":{"folder":"archive","section":"archive","limit":40,"query":"",
+            "filter":"all","category":"all","identityFilter":null,"deliveryStatus":null,"labelId":null,
+            "nextCursor":null,"hasMore":false,"messages":[{"id":"email:demo-inbound","folder":"inbox",
+            "source":"inbound","entityKind":"inbound","ownerUserId":"\(owner)","body":"","read":false,
+            "fromName":"Juniper Library","fromEmail":"desk@juniper.example","toEmail":"reader@demo.example",
+            "envelopeRecipient":"reader@demo.example","recipientAddressId":"library-reader","subject":"Library",
+            "messageId":"<hold.42@demo.example>","preview":"Loan","sentAt":"2026-04-02T09:30:00Z",
+            "archivedAt":"2026-04-03T10:00:00Z","quarantinedAt":null}]}}}
+            """.utf8))
+        }
         let result = try BundledReadDemo.response(for: url, paginated: true)
+        if mode.hasPrefix("wrong-") {
+            var wire = String(decoding: result.data, as: UTF8.self)
+            if url.path == "/api/workspace/mailbox" {
+                switch mode {
+                case "wrong-query": wire = wire.replacingOccurrences(of: #""query":"""#, with: #""query":"is:trash""#)
+                case "wrong-section": wire = wire.replacingOccurrences(of: #""section":"inbox""#, with: #""section":"archive""#)
+                case "wrong-filter": wire = wire.replacingOccurrences(of: #""filter":"all""#, with: #""filter":"starred""#)
+                case "wrong-address-bytes": wire = wire.replacingOccurrences(of: "library-reader", with: "library-K")
+                case "wrong-category": wire = wire.replacingOccurrences(of: #""category":"all""#, with: #""category":"primary""#)
+                case "wrong-identity": wire = wire.replacingOccurrences(of: #""identityFilter":null"#, with: #""identityFilter":"other""#)
+                case "wrong-label": wire = wire.replacingOccurrences(of: #""labelId":null"#, with: #""labelId":"label""#)
+                case "wrong-delivery": wire = wire.replacingOccurrences(of: #""deliveryStatus":null"#, with: #""deliveryStatus":"sent""#)
+                case "wrong-legacy": wire = wire.replacingOccurrences(of: #""section":"#, with: #""absent":"#)
+                case "wrong-archive": wire = wire.replacingOccurrences(of: #""source":"inbound""#, with: #""source":"inbound","archivedAt":"2026-04-02T10:00:00Z""#)
+                case "wrong-type": wire = wire.replacingOccurrences(of: #""entityKind":"inbound""#, with: #""entityKind":"message""#)
+                case "wrong-deleted": wire = wire.replacingOccurrences(of: #""source":"inbound""#, with: #""source":"inbound","deletedAt":"2026-04-02T10:00:00Z""#)
+                case "wrong-owner": wire = wire.replacingOccurrences(of: #""ownerUserId":"owner""#, with: #""ownerUserId":"owner","ownerUserId":"other""#)
+                default: break
+                }
+            } else if url.path.hasSuffix("/detail") {
+                switch mode {
+                case "wrong-address-bytes": wire = wire.replacingOccurrences(of: "library-reader", with: "library-\u{212A}")
+                case "wrong-date": wire = wire.replacingOccurrences(of: "2026-04-02T09:30:00Z", with: "2026-04-02T09:31:00Z")
+                case "wrong-missing-date": wire = wire.replacingOccurrences(of: #""date":"#, with: #""absent":"#)
+                case "wrong-message": wire = wire.replacingOccurrences(of: "hold.42", with: "hold.43")
+                case "wrong-missing-message": wire = wire.replacingOccurrences(of: #""messageId":"#, with: #""absent":"#)
+                case "wrong-address": wire = wire.replacingOccurrences(of: "library-reader", with: "swapped")
+                case "wrong-envelope": wire = wire.replacingOccurrences(of: "reader@demo.example", with: "Reader@demo.example")
+                case "wrong-duplicate": wire = wire.replacingOccurrences(of: #""hasHtml":true"#, with: #""hasHtml":true,"hasHtml":true"#)
+                default: break
+                }
+            }
+            return .init(status: result.status, body: Data(wire.utf8))
+        }
         return .init(status: result.status, body: result.data)
     }
 }
@@ -95,8 +142,69 @@ private actor FormattedServer {
     let address = try #require(URL(string: "https://html.synthetic.example/api/workspace/messages/email%3Ademo-inbound/html?mode=safe"))
     await #expect(throws: ReadOnlyClient.Failure.authorizationDenied) { try await session.authorizedRead(address) }
     await model.open(messageID: "email:demo-inbound", in: .inbox)
-    try #require(reader.offersFormatting)
+    if !mode.hasPrefix("wrong-") { try #require(reader.offersFormatting) }
     return (model, server, reader)
+}
+
+@Test @MainActor func formattedInboxRejectsAmbiguousOrMismatchedDetail() async throws {
+    for mode in ["wrong-archive", "wrong-type", "wrong-deleted", "wrong-owner", "wrong-address", "wrong-address-bytes",
+                 "wrong-envelope", "wrong-duplicate", "wrong-date", "wrong-missing-date",
+                 "wrong-message", "wrong-missing-message", "wrong-query", "wrong-section", "wrong-filter",
+                 "wrong-category", "wrong-identity", "wrong-label", "wrong-delivery", "wrong-legacy"] {
+        let (model, server, reader) = try await openedHTML(mode)
+        #expect(!reader.offersFormatting, "\(mode)")
+        #expect(reader.body == "The book is at the front desk through Sunday.")
+        let text = await model.formattedText(rowID: "email:demo-inbound", pageToken: reader.fixtureTriagePageToken)
+        #expect(text == nil)
+        #expect(await server.reads == 0)
+    }
+}
+
+@Test @MainActor func formattedInboxRechecksTheArchiveAndOwner() async throws {
+    for mode in ["archive", "archive-swapped"] {
+        let (model, server, reader) = try await openedHTML(mode)
+        let inbox = reader.fixtureTriagePageToken
+        await model.show(.archive)
+        await model.open(messageID: "email:demo-inbound", in: .archive)
+        #expect(reader.body == "The book is at the front desk through Sunday.")
+        #expect(reader.offersFormatting == (mode == "archive"))
+        let stale = await model.formattedText(rowID: "email:demo-inbound", pageToken: inbox)
+        #expect(stale == nil)
+        let current = await model.formattedText(rowID: "email:demo-inbound", pageToken: reader.fixtureTriagePageToken)
+        #expect(current.map { String($0.characters) } == (mode == "archive" ? "Approved" : nil))
+        #expect(await server.reads == (mode == "archive" ? 1 : 0))
+    }
+}
+
+@Test @MainActor func formattedInboxBindsWindowGrantAndCancellation() async throws {
+    for mode in ["grant", "cancel", "window", "message"] {
+        let (model, server, reader) = try await openedHTML("late")
+        let other = try await openedHTML("ok")
+        let token = reader.fixtureTriagePageToken
+        let crossed = await other.0.formattedText(rowID: "email:demo-inbound", pageToken: token)
+        #expect(crossed == nil)
+        #expect(await other.1.reads == 0)
+        model.setMailboxEditsEnabled(true)
+        let task = Task { await model.formattedText(rowID: "email:demo-inbound", pageToken: token) }
+        for _ in 0..<2000 {
+            if await server.waiting { break }
+            await Task.yield()
+        }
+        try #require(await server.waiting)
+        switch mode {
+        case "grant":
+            model.setMailboxEditsEnabled(false)
+            model.setMailboxEditsEnabled(true)
+        case "cancel": task.cancel()
+        case "window": await model.signOut()
+        default: await model.open(messageID: "email:demo-inbound", in: .inbox)
+        }
+        await server.resume()
+        #expect(await task.value == nil)
+        #expect(await server.reads == 1)
+        #expect(other.2.offersFormatting)
+        #expect(await other.1.reads == 0)
+    }
 }
 
 @Test @MainActor func formattedInboxExplicitSelectionAndSafeFallback() async throws {

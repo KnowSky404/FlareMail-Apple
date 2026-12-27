@@ -105,6 +105,27 @@ public actor ReadOnlyClient {
         fileprivate(set) var isSentSearchResult = false
         fileprivate(set) var inboxSearchScope: ActiveSearchScope?
         fileprivate(set) var inboundFileScope: InboundFileScope?
+        fileprivate var reading: ReadingScope?
+
+        func allowsFormatting(_ detail: InboundDetail) -> Bool {
+            guard let reading, exportProjection, detail.exportProjection, detail.hasHTML,
+                  !requiresSearchProof, reading.entityKind == "inbound", source == .inbound, folder == .inbox,
+                  pageFolder == .inbox ? archivedAt == nil : pageFolder == .archive && archivedAt.flatMap(MailSummaryTimestamp.parse) != nil,
+                  id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  reading.deletedAt == nil, reading.quarantinedAt == nil,
+                  let headers = detail.readingHeaders, MailSummaryTimestamp.parse(sentAt) != nil,
+                  headers.date.utf8.elementsEqual(sentAt.utf8),
+                  headers.messageId.map({ Array($0.utf8) }) == reading.messageId.map({ Array($0.utf8) }),
+                  let address = reading.recipientAddressId,
+                  address.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil,
+                  detail.recipientAddressId?.utf8.elementsEqual(address.utf8) == true,
+                  let recipient = reading.envelopeRecipient,
+                  InboundRecipientMetadata.reviewedAddress(recipient) == recipient,
+                  recipient.utf8.elementsEqual(toEmail.utf8),
+                  recipient.utf8.elementsEqual(detail.envelopeRecipient.utf8) else { return false }
+            return true
+        }
+
         fileprivate(set) var exportProjection = false
         fileprivate var requiresSearchProof = false
 
@@ -184,6 +205,8 @@ public actor ReadOnlyClient {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         fileprivate(set) var typedSent: TypedSentPage?
         fileprivate var inboxProjection: InboxSearchPage?
+        fileprivate var readingFilter: String?
+        fileprivate var readingCategory: String?
 
         func acceptsContinuation(_ next: Self) -> Bool {
             guard folder == .sent else { return true }
@@ -255,6 +278,11 @@ public actor ReadOnlyClient {
         private enum CodingKeys: String, CodingKey { case body, envelopeRecipient, recipientAddressId, attachments, hasHtml }
         let hasHTML: Bool
         #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        fileprivate struct ReadingHeaders: Decodable {
+            let date: String
+            let messageId: String?
+        }
+        fileprivate let readingHeaders: ReadingHeaders?
         let fileSet: InboundFileScope.Detail?
         let exportProjection: Bool
         #endif
@@ -263,6 +291,7 @@ public actor ReadOnlyClient {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
             exportProjection = decoder.userInfo[exportEvidenceKey] as? Bool == true
+            readingHeaders = try? ReadingHeaders(from: decoder)
             #endif
             body = try fields.decode(String.self, forKey: .body)
             envelopeRecipient = try fields.decode(String.self, forKey: .envelopeRecipient)
@@ -308,6 +337,13 @@ public actor ReadOnlyClient {
     public typealias AuthorizedGET = @Sendable (URL) async throws -> Response
     private let clientID = UUID()
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    // Never infer HTML eligibility from an untyped row or a displayed To header.
+    fileprivate struct ReadingScope: Decodable, Sendable {
+        let ownerUserId, entityKind, body: String
+        let recipientAddressId, envelopeRecipient, deletedAt, quarantinedAt, messageId, inboxCategory, deliveryStatus: String?
+    }
+
+    private var readingOwner: String?
     private var typedOwner: String?
     private var receivedTypedSent = false
     #endif
@@ -348,6 +384,7 @@ public actor ReadOnlyClient {
     public func invalidate() {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         typedOwner = nil
+        readingOwner = nil
         receivedTypedSent = false
         #endif
         session = .signedOut
@@ -444,6 +481,14 @@ public actor ReadOnlyClient {
             if let owner = proof.owner { typedOwner = owner }
         } else if folder == .sent && receivedTypedSent {
             throw Failure.invalidResponse
+        }
+        if query?.isEmpty != false, page.readingFilter == filter.rawValue,
+           page.readingCategory == filter.category.rawValue,
+           let owner = page.messages.first?.reading?.ownerUserId,
+           (typedOwner == nil || typedOwner == owner), (readingOwner == nil || readingOwner == owner) {
+            readingOwner = owner
+        } else {
+            for index in page.messages.indices { page.messages[index].reading = nil }
         }
         #endif
         for index in page.messages.indices {
@@ -573,10 +618,13 @@ public actor ReadOnlyClient {
     func formattedInbound(_ row: Summary) async throws -> AttributedString {
         try require(.inboundDetail)
         guard !row.requiresSearchProof, row.clientID == clientID, row.source == .inbound, row.folder == .inbox,
-              row.pageFolder == .inbox || row.pageFolder == .archive, let session = triageSession
+              row.pageFolder == .inbox || row.pageFolder == .archive, let session = triageSession,
+              let owner = row.reading?.ownerUserId, owner == readingOwner, typedOwner == nil || typedOwner == owner
         else { throw Failure.authorizationDenied }
         let text = try await session.safeInboundText(id: row.id)
         try require(.inboundDetail)
+        guard session === triageSession, owner == readingOwner, typedOwner == nil || typedOwner == owner
+        else { throw Failure.authorizationDenied }
         return text
     }
     #endif
@@ -727,7 +775,7 @@ public actor ReadOnlyClient {
         }
         let decoder = JSONDecoder()
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        // Ambiguous source wires never grant export eligibility. Reading is unchanged.
+        // Ambiguous input cannot enable formatting or file export. Plain reading is unchanged.
         decoder.userInfo[exportEvidenceKey] = (try? checkedWireObject(response.data,limit:2*1024*1024)) != nil
         #endif
         guard let envelope = try? decoder.decode(Envelope<T>.self, from: response.data),
@@ -740,6 +788,33 @@ public actor ReadOnlyClient {
 private let exportEvidenceKey = CodingUserInfoKey(rawValue:"FlareMail.exportEvidence")!
 
 extension ReadOnlyClient.Page {
+    private mutating func bindReadingScope(_ decoder: Decoder) throws {
+        enum Key: CodingKey {
+            case section, query, filter, category, identityFilter, labelId, deliveryStatus, limit, nextCursor, messages
+        }
+        let fields = try decoder.container(keyedBy: Key.self)
+        guard (1...40).contains(messages.count), try fields.decode(String.self, forKey: .section) == folder.rawValue,
+              try fields.decode(String.self, forKey: .query).isEmpty,
+              try fields.decodeNil(forKey: .identityFilter), try fields.decodeNil(forKey: .labelId),
+              try fields.decodeNil(forKey: .deliveryStatus), try fields.decode(Int.self, forKey: .limit) == 40,
+              fields.contains(.nextCursor), hasMore == (nextCursor != nil) else { return }
+        let filter = try fields.decode(String.self, forKey: .filter)
+        let category = try fields.decode(String.self, forKey: .category)
+        let rows = try fields.decode([ReadOnlyClient.ReadingScope].self, forKey: .messages)
+        guard let owner = rows.first?.ownerUserId, owner.wholeMatch(of: #/[A-Za-z0-9:._-]{1,128}/#) != nil,
+              rows.count == messages.count else { return }
+        for (source, row) in zip(rows, messages) {
+            guard source.ownerUserId.utf8.elementsEqual(owner.utf8), source.body.isEmpty, source.deliveryStatus == nil,
+                  source.entityKind == (row.source == .inbound ? "inbound" : "message"),
+                  source.deletedAt == nil, source.quarantinedAt == nil,
+                  filter != "starred" || row.starred == true, filter != "unread" || !row.read,
+                  category == "all" || source.inboxCategory == category else { return }
+        }
+        readingFilter = filter
+        readingCategory = category
+        for i in messages.indices { messages[i].reading = rows[i] }
+    }
+
     public init(from decoder: Decoder) throws {
         struct Fields: Decodable {
             let folder: ReadOnlyClient.Mailbox
@@ -766,6 +841,9 @@ extension ReadOnlyClient.Page {
             return
         }
         if folder == .inbox { inboxProjection = try? InboxSearchPage(decoder: decoder, page: self) }
+        // Require the whole unsearched mailbox echo for formatted reading,
+        // without changing the plain reader when an older server omits it.
+        try? bindReadingScope(decoder)
         // Legacy or malformed optional threading fields must never block the flat reader.
         guard messages.count <= 40, let hints = try? ConversationPage(from: decoder),
               hints.messages.count == messages.count else { return }

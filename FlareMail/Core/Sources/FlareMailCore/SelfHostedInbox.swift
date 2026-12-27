@@ -478,13 +478,17 @@ public final class SelfHostedInbox {
         fixtureTriageStatus = .idle
     }
 
+    public var formattingScope: UUID { fixtureTriageScope }
+
     public func formattedText(rowID: String, pageToken: UUID) async -> AttributedString? {
-        guard !retired, status == .ready, let reader, canOpenCurrentFolder,
+        guard !retired, status == .ready, let reader, canOpenCurrentFolder, activeSearch.isEmpty,
               reader.page?.folder == folder, !Task.isCancelled else { return nil }
+        let scope = formattingScope, connection = generation
         do {
             let result = try await reader.formattedText(rowID: rowID, pageToken: pageToken)
             guard !retired, self.reader === reader, reader.fixtureTriagePageToken == pageToken,
-                  !Task.isCancelled else { return nil }
+                  status == .ready, generation == connection, formattingScope == scope,
+                  reader.page?.folder == folder, activeSearch.isEmpty, !Task.isCancelled else { return nil }
             return result
         } catch {
             if !(await session.authenticated), !retired { await signOut() }

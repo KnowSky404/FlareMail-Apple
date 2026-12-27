@@ -99,7 +99,7 @@ In the internal Inbox and Archive reader, expand Technical details for the messa
 
 In the internal build, open Settings → Mail layout to hide message previews from the main Mail list and its accessibility summaries. On iPad you can also change the list width or open messages full width. Narrow windows and accessibility text sizes use a single pane. These choices reset when you sign out.
 
-The internal feature reader starts with plain text. In Inbox and Archive, choose Show formatted text when available to request the server’s safe HTML and display basic native formatting. Images, links, styles and scripts are disabled. Unsupported or oversized messages keep the original text. Opening a message shows attachment metadata only.
+The internal feature reader starts with plain text. For eligible Inbox and Archive messages, choose Show formatted text to request the server’s safe HTML. The app lays out headings, lists, quotations, code and table rows locally. Short image descriptions may appear in brackets. No images, links, web styles or scripts run. Returning from the background starts in plain text again. Unsupported or oversized messages keep the original text. Opening a message shows attachment metadata only.
 
 In the internal feature build, open an unsearched Inbox message and choose Check text attachment for an eligible .txt file (up to 256 KiB). A compatible v3 server must confirm the current message, recipient and file. Review the reported size and SHA-256, then choose Download and read text. Only verified UTF-8 is shown in memory. Hide the text or leave the reader to clear it. Older servers retain the summary. This requires a separate server rollout.
 

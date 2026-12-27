@@ -86,8 +86,9 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
                                                  unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false,
-                                                 binary: Bool = false) -> XCUIApplication {
+                                                 binary: Bool = false, structured: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if structured { app.launchArguments.append("--fixture-structured-reading") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
         if layoutAudit { app.launchArguments.append("--fixture-layout-audit") }
         if inboundFile { app.launchArguments += ["--fixture-inbound-file"] }
@@ -687,6 +688,58 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 8))
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         XCTAssertFalse(result.exists || app.staticTexts["mail-technical-id"].exists)
+    }
+
+    @MainActor func testStructuredReadingIsInertAndClearsOnBackground() throws {
+        let app = launchReadOnlyFixture(structured: true)
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let plain = app.staticTexts["mail-reader-body"]
+        let formatted = app.staticTexts["mail-formatted-body"]
+        let show = app.buttons["Show formatted text"]
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        XCTAssertFalse(formatted.exists)
+        XCTAssertTrue(show.isHittable)
+        show.tap()
+        XCTAssertTrue(formatted.waitForExistence(timeout: 10))
+        XCTAssertEqual(formatted.label, "Weekly plan\n1. Draft\n  • Notes\n2. Review\n› Check\nlet x = 1\nDay │ Task\nMon │ Read\n[▧ Agenda]")
+        XCTAssertFalse(plain.exists || app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Images and links are disabled."].exists)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        XCTAssertEqual(plain.label, "The book is at the front desk through Sunday.")
+        XCTAssertTrue(show.isHittable)
+        XCTAssertFalse(formatted.exists)
+    }
+
+    @MainActor func testStructuredReadingDoesNotFollowSelection() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires an iPad split view")
+        let app = launchReadOnlyFixture(structured: true)
+        let more = app.buttons["Load more messages"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        let second = app.buttons["Second test message"]
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        let first = app.buttons["Your library hold is ready"]
+        first.tap()
+        let show = app.buttons["Show formatted text"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        show.tap()
+        let formatted = app.staticTexts["mail-formatted-body"]
+        XCTAssertTrue(formatted.waitForExistence(timeout: 8))
+        XCTAssertTrue(second.isHittable)
+        second.tap()
+        let plain = app.staticTexts["mail-reader-body"]
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        XCTAssertEqual(plain.label, "Your second test message is ready.")
+        XCTAssertFalse(formatted.exists || show.exists)
+        first.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        XCTAssertEqual(plain.label, "The book is at the front desk through Sunday.")
+        XCTAssertFalse(formatted.exists)
     }
 
     @MainActor func testExplicitFormattedInboundAndAttachmentMetadata() {
