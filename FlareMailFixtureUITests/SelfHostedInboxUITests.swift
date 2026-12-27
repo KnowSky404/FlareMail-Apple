@@ -2912,13 +2912,16 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor func testDraftSave401InIPadLandscape() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Requires a native iPad")
-        let previous = XCUIDevice.shared.orientation
-        XCUIDevice.shared.orientation = .landscapeLeft
-        defer { XCUIDevice.shared.orientation = previous }
         exerciseDraftSave401RetainsTextUntilExplicitDiscard(expectLandscape: true)
     }
 
     @MainActor private func exerciseDraftSave401RetainsTextUntilExplicitDiscard(expectLandscape: Bool = false) {
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        // Restoring .unknown can leave the next test behind the landscape keyboard.
+        defer { device.orientation = previous.isValidInterfaceOrientation ? previous : .portrait }
+        device.orientation = expectLandscape ? .landscapeLeft : .portrait
+
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
@@ -2927,6 +2930,11 @@ final class SelfHostedInboxUITests: XCTestCase {
                 predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: nil)
             wait(for: [landscape], timeout: 8)
             XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        } else {
+            let portrait = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.frame.height > app.frame.width }, object: nil)
+            wait(for: [portrait], timeout: 8)
+            XCTAssertGreaterThan(app.frame.height, app.frame.width)
         }
         let address = app.textFields["HTTPS service address"]
         XCTAssertTrue(address.waitForExistence(timeout: 8))
