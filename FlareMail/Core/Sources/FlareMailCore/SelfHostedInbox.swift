@@ -185,7 +185,7 @@ public final class SelfHostedInbox {
         guard !retired, let reader, selection != folder else { return }
         folder = selection
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-        fixtureTriageScope = UUID()
+        invalidateTriageScope()
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
         filter = filter.subset.isSupported(in: selection) ? filter.subset : .all
@@ -198,7 +198,7 @@ public final class SelfHostedInbox {
         guard !retired, let reader, folder == expectedFolder, selected.isSupported(in: expectedFolder), selected != filter else { return }
         filter = selected
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-        fixtureTriageScope = UUID()
+        invalidateTriageScope()
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
         let metricsStamp = invalidateNavigationMetrics()
@@ -211,7 +211,7 @@ public final class SelfHostedInbox {
               let reviewed = Self.reviewSearch(draft) else { return }
         activeSearch = reviewed
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
-        fixtureTriageScope = UUID()
+        invalidateTriageScope()
         if fixtureTriageStatus != .pending { fixtureTriageStatus = .idle }
         #endif
         let metricsStamp = invalidateNavigationMetrics()
@@ -256,16 +256,18 @@ public final class SelfHostedInbox {
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
     public enum FixtureTriageStatus: Equatable { case idle, pending, confirmed, unconfirmed }
-    private var fixtureTriageScope = UUID() {
-        didSet {
-            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            closeVerifiedCollection()
-            clearOrganization()
-            closeDraftFiles(draftFiles.id)
-            closeComposition()
-            #endif
-        }
+    private var fixtureTriageScope = UUID()
+
+    private func invalidateTriageScope() {
+        fixtureTriageScope = UUID()
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        closeDraftFiles(draftFiles.id)
+        closeVerifiedCollection()
+        clearOrganization()
+        closeComposition()
+        #endif
     }
+
     public private(set) var fixtureTriageStatus: FixtureTriageStatus = .idle
     public var showsFixtureTriage: Bool {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -448,8 +450,10 @@ public final class SelfHostedInbox {
         cancelTextReview()
         clearRestore()
         closeCreation()
+        // Invalidate the previous window synchronously before exposing the
+        // new permission. An off/on cycle must never revive a frozen frame.
+        invalidateTriageScope()
         mailboxEditsEnabled = enabled
-        fixtureTriageScope = UUID()
         fixtureTriageStatus = .idle
     }
 
@@ -1833,22 +1837,26 @@ public final class SelfHostedInbox {
         guard window == draftFiles.id, draftFiles.phase == .idle, mailboxEditsEnabled else { return }
         guard let source = row.compositionSource, canManageFiles(source) else { draftFiles.phase = .blocked; return }
         draftFiles.source = source
+        draftFiles.editScope = fixtureTriageScope
         await draftFileStep(.open)
     }
 
     public func lookupDraftFileReceipt(window: UUID) async {
         guard window == draftFiles.id, draftFiles.phase == .idle || draftFiles.phase == .unknown else { return }
+        if draftFiles.phase == .idle { draftFiles.editScope = fixtureTriageScope }
         await draftFileStep(.lookup)
     }
 
     public func importDraftFile(_ url: URL, window: UUID) async {
-        guard window == draftFiles.id, draftFiles.phase == .ready, draftFiles.canAdd,
+        let scope = fixtureTriageScope
+        guard window == draftFiles.id, draftFiles.editScope == scope, draftFiles.phase == .ready, draftFiles.canAdd,
               let source = draftFiles.source, canManageFiles(source) else { return }
         draftFiles.phase = .importing
         let stamp = UUID()
         draftFiles.stamp = stamp
         let change = try? await DraftFileImport.selected(url)
-        guard window == draftFiles.id, stamp == draftFiles.stamp else { return }
+        guard window == draftFiles.id, stamp == draftFiles.stamp, scope == fixtureTriageScope,
+              mailboxEditsEnabled, !retired, status == .ready else { return }
         draftFiles.phase = .ready
         guard let change, !Task.isCancelled else { draftFiles.invalid = true; return }
         prepareFileReview(change,window:window)
@@ -1863,7 +1871,7 @@ public final class SelfHostedInbox {
     }
 
     func prepareFileReview(_ change: DraftAttachments.Change, window: UUID) {
-        guard draftFiles.id == window, draftFiles.phase == .ready,
+        guard draftFiles.id == window, draftFiles.phase == .ready, draftFiles.editScope == fixtureTriageScope,
               let source = draftFiles.source, let draft = draftFiles.draft else { return }
         let key = creationKey(source.owner)
         guard canManageFiles(source), draftFiles.epoch == Self.fileEpochs[key],
@@ -1885,6 +1893,7 @@ public final class SelfHostedInbox {
 
     public func confirmDraftFile(_ id: UUID, window: UUID) async {
         guard draftFiles.id == window, draftFiles.phase == .review, let review = draftFiles.review,
+              draftFiles.editScope == fixtureTriageScope, mailboxEditsEnabled, status == .ready, !retired,
               review.id == id, !Task.isCancelled else { return }
         draftFiles.review = nil
         await draftFileStep(.change(review))
@@ -1898,12 +1907,14 @@ public final class SelfHostedInbox {
     private enum DraftFileStep { case open, lookup, change(DraftAttachments.Review), reselect }
     private func draftFileStep(_ step: DraftFileStep) async {
         guard mailboxEditsEnabled, status == .ready, !retired, !Task.isCancelled else { return }
+        guard let scope = draftFiles.editScope, scope == fixtureTriageScope else { return }
         let stamp = UUID(), sessionID = generation, source = draftFiles.source
         draftFiles.stamp = stamp
         draftFiles.phase = .loading
         var uncertain = draftFiles.proof != nil
         func check() throws {
-            guard stamp == draftFiles.stamp, sessionID == generation, status == .ready, mailboxEditsEnabled,
+            guard stamp == draftFiles.stamp, scope == fixtureTriageScope, sessionID == generation,
+                  status == .ready, mailboxEditsEnabled,
                   !retired, !Task.isCancelled, source.map(compositionCurrent) ?? true else { throw CancellationError() }
         }
         func directory() async throws -> VerifiedCollection.Directory {
@@ -2012,7 +2023,8 @@ public final class SelfHostedInbox {
             draftFiles.phase = .confirmed
         } catch {
             if !(await session.authenticated) { await signOut(); return }
-            guard stamp == draftFiles.stamp else { return }
+            guard stamp == draftFiles.stamp, scope == fixtureTriageScope, sessionID == generation,
+                  status == .ready, mailboxEditsEnabled, !retired else { return }
             if case .reselect = step {
                 draftFiles.current = false
                 draftFiles.phase = .confirmed

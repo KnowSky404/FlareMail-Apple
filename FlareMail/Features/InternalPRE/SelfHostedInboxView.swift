@@ -4864,7 +4864,10 @@ private struct DraftFilesPanel: View {
     @State private var name = ""
     @State private var renaming: String?
     private var state: DraftAttachments { model.draftFiles }
-    private var active: Bool { !closing && state.id == opening.id && scene == .active }
+    private var active: Bool {
+        !closing && model.mailboxEditsEnabled && model.status == .ready &&
+        state.id == opening.id && scene == .active
+    }
 
     var body: some View {
         NavigationStack {

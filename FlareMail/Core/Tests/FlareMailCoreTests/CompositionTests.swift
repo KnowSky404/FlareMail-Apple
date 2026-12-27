@@ -913,6 +913,7 @@ private func fileFrame(_ frame: Data) throws -> ([String:Any],Data) {
 private actor FileServer {
     let base = DCServer(host:"files.synthetic.example")
     var posts = 0
+    var lookups = 0
     var mode = ""
     var receipt: Data?
     var paused: CheckedContinuation<Void,Never>?
@@ -920,12 +921,18 @@ private actor FileServer {
     func resume() { paused?.resume(); paused = nil }
     func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
         let url = try #require(request.url)
+        if (mode == "selection" && url.path == "/api/workspace/composition/v1/selection") ||
+            (mode == "directory" && url.path == "/api/workspace/mail-identities") {
+            mode = ""
+            await withCheckedContinuation { paused = $0 }
+        }
         guard url.path == "/api/workspace/composition/v1/attachments" else { return try await base.reply(request) }
         #expect(url.host == base.host)
         #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
         let op = request.value(forHTTPHeaderField:"X-Composition-Operation-Id")
         let hash = request.value(forHTTPHeaderField:"X-Composition-Request-SHA256")
         if request.httpMethod == "GET" {
+            lookups += 1
             #expect(url.query == "entityKind=draft&folder=drafts&id=draft-1")
             #expect(request.httpBody == nil)
             let data = try #require(receipt)
@@ -1058,6 +1065,78 @@ private actor FileServer {
         #expect(next.draftFiles.phase == .confirmed && !next.draftFiles.mayReselect)
         #expect(try ledger.load() == nil)
         #expect(await server.posts == 1)
+    }
+}
+
+@Test @MainActor func draftFileAuthorizationCycleInvalidatesPriorWindow() async throws {
+    for point in ["review","selection","directory","late"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        let scratch = root.appending(path:"scratch")
+        let fm = FileManager.default
+        try fm.createDirectory(at:scratch,withIntermediateDirectories:true)
+        defer { try? fm.removeItem(at:root) }
+        let provider = root.appending(path:"synthetic.bin")
+        try filePayload.write(to:provider)
+        let origin = try SelfHostedOrigin("https://files.synthetic.example")
+        let server = FileServer()
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session)
+        model.compositionRoot = root
+        model.organizationRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        await model.showCountIdentities()
+        let address = try #require(model.identityCounts.options.first { $0.kind == .address })
+        await model.showCounts(for:address)
+        await model.showIdentityMail(.drafts)
+        let row = try #require(model.identityCounts.mail?.rows.first)
+        let ledger = try OperationLedger<FileProof>(origin:origin.url,owner:"owner",root:root)
+        let opening = model.draftFiles.id
+        await model.openDraftFiles(row,window:opening)
+        model.prepareFileReview(.add("synthetic.bin","application/octet-stream",
+                                     try DraftFileImport.snapshot(provider,temporary:scratch)),window:opening)
+        let id = try #require(model.draftFiles.review?.id)
+        let proof = try #require(model.draftFiles.review?.proof)
+        #expect(try fm.contentsOfDirectory(atPath:scratch.path).isEmpty)
+        await server.set(point)
+        var task: Task<Void,Never>?
+        if point != "review" {
+            task = Task { await model.confirmDraftFile(id,window:opening) }
+            for _ in 0..<500 {
+                if await server.paused != nil { break }
+                try await Task.sleep(for:.milliseconds(4))
+            }
+            try #require(await server.paused != nil)
+        }
+        let sent = point == "late"
+        #expect(try ledger.load() == (sent ? proof : nil))
+        model.setMailboxEditsEnabled(false)
+        #expect(!model.mailboxEditsEnabled && model.draftFiles.id != opening)
+        #expect(model.draftFiles.phase == .idle && model.draftFiles.review == nil)
+        #expect(model.draftFiles.source == nil && model.draftFiles.draft == nil)
+        #expect(model.draftFiles.subject == nil && model.draftFiles.files.isEmpty)
+        model.setMailboxEditsEnabled(true)
+        let fresh = model.draftFiles.id
+        #expect(model.mailboxEditsEnabled && fresh != opening)
+        await server.resume()
+        await task?.value
+        await model.confirmDraftFile(id,window:opening)
+        await model.confirmDraftFile(id,window:fresh)
+        model.closeDraftFiles(opening)
+        #expect(model.draftFiles.id == fresh && model.draftFiles.phase == .idle)
+        #expect(model.draftFiles.review == nil && model.draftFiles.receipt == nil)
+        #expect(try ledger.load() == (sent ? proof : nil))
+        #expect(await server.posts == (sent ? 1 : 0))
+        #expect(await server.lookups == 0)
+        if sent {
+            await model.lookupDraftFileReceipt(window:fresh)
+            #expect(model.draftFiles.phase == .confirmed && !model.draftFiles.mayReselect)
+            #expect(await server.lookups == 1)
+            #expect(await server.posts == 1)
+            #expect(try ledger.load() == nil)
+        }
+        #expect(try fm.contentsOfDirectory(atPath:scratch.path).isEmpty)
+        #expect(try Data(contentsOf:provider) == filePayload)
     }
 }
 #endif

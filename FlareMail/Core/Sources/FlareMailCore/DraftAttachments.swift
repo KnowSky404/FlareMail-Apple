@@ -27,6 +27,7 @@ public struct DraftAttachments: Sendable {
     var receipt: FileProof.Receipt?
     var epoch = UUID()
     var stamp = UUID()
+    var editScope: UUID?
     var owner: String?
 
     static func safeName(_ s: String) -> Bool {
