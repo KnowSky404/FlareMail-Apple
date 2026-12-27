@@ -31,6 +31,10 @@ public final class SelfHostedInbox {
     }
     private var generation = UUID()
     private var retired = false
+    #if FLAREMAIL_DRAFT_SIMULATION
+    public private(set) var simulation = DraftSimulation()
+    private var simulationStore: SimulationStore?
+    #endif
     public private(set) var inboxUnreadCount: Int?
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
     public private(set) var deliveryStatistics: DeliveryStatistics?
@@ -269,6 +273,9 @@ public final class SelfHostedInbox {
 
     private func invalidateTriageScope() {
         fixtureTriageScope = UUID()
+        #if FLAREMAIL_DRAFT_SIMULATION
+        simulation = DraftSimulation()
+        #endif
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         closeBinaryExport()
         closeDraftFiles(draftFiles.id)
@@ -1751,6 +1758,9 @@ public final class SelfHostedInbox {
     }
 
     private func creationStep(_ step: CreationStep) async {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        let simulationEpoch = simulationStore?.gate.epoch
+        #endif
         guard mailboxEditsEnabled, status == .ready, !retired else { return }
         let token = creation.stamp, sessionStamp = generation
         let sourceWindow = composition.sourceCreationWindow == creation.windowID ? composition.windowID : nil
@@ -1847,6 +1857,9 @@ public final class SelfHostedInbox {
                     subject = candidate.subject
                     route = .createSource(review)
                 }
+                #if FLAREMAIL_DRAFT_SIMULATION
+                try authorizeSimulationEdit(dir.owner,draft:nil,epoch:simulationEpoch)
+                #endif
                 try ledger.reserve(proof)
                 creation.pendingProof = proof
                 creation.reservedHere = true
@@ -2043,6 +2056,9 @@ public final class SelfHostedInbox {
 
     private enum DraftFileStep { case open, lookup, change(DraftAttachments.Review), reselect }
     private func draftFileStep(_ step: DraftFileStep) async {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        let simulationEpoch = simulationStore?.gate.epoch
+        #endif
         guard mailboxEditsEnabled, status == .ready, !retired, !Task.isCancelled else { return }
         guard let scope = draftFiles.editScope, scope == fixtureTriageScope else { return }
         let stamp = UUID(), sessionID = generation, source = draftFiles.source
@@ -2125,6 +2141,9 @@ public final class SelfHostedInbox {
                       (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued)
                 else { draftFiles.phase = .blocked; return }
                 proof = review.proof
+                #if FLAREMAIL_DRAFT_SIMULATION
+                try authorizeSimulationEdit(dir.owner,draft:proof.draftID,epoch:simulationEpoch)
+                #endif
                 try ledger.reserve(proof)
                 Self.fileEpochs[key] = UUID()
                 draftFiles.proof = proof
@@ -2179,6 +2198,9 @@ public final class SelfHostedInbox {
     }
 
     private func closeComposition() {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        if simulation.source != nil { simulation = DraftSimulation() }
+        #endif
         if let id = composition.sourceCreationWindow { closeCreation(windowID:id) }
         composition = Composition()
     }
@@ -2295,6 +2317,9 @@ public final class SelfHostedInbox {
     }
 
     private func compositionStep(_ step: CompositionStep) async {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        let simulationEpoch = simulationStore?.gate.epoch
+        #endif
         guard !retired, status == .ready, !Task.isCancelled else { return }
         let grant = fixtureTriageScope, stamp = UUID(), source = composition.source
         let previous = composition.selection
@@ -2402,6 +2427,9 @@ public final class SelfHostedInbox {
                           try Composition.Review(current,edit:review.edit,operation:review.proof.operation).bytes == review.bytes
                     else { throw PREPasswordSession.Failure.invalidResponse }
                     try check()
+                    #if FLAREMAIL_DRAFT_SIMULATION
+                    try authorizeSimulationEdit(dir.owner,draft:review.proof.draftID,epoch:simulationEpoch)
+                    #endif
                     try ledger.reserve(review.proof)
                     pending = true
                     composition.state = .saving
@@ -3293,6 +3321,10 @@ public final class SelfHostedInbox {
     public func signOut() async {
         guard !retired else { return }
         retired = true
+        #if FLAREMAIL_DRAFT_SIMULATION
+        simulation = DraftSimulation()
+        simulationStore = nil
+        #endif
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         closeBinaryExport()
         #endif
@@ -3438,6 +3470,182 @@ extension SelfHostedInbox {
             labelRefreshRequired[rowID] = reader.latestMailboxLoadID
             if currentLabelScope(review) { fixtureTriageStatus = .unconfirmed }
         }
+    }
+}
+#endif
+
+#if FLAREMAIL_DRAFT_SIMULATION
+extension SelfHostedInbox {
+    public static func localSimulation(origin: String, certificate: Data) throws -> SelfHostedInbox {
+        let local = try SelfHostedOrigin(origin)
+        guard local.url.absoluteString == origin, SimulationTrust.permits(local.url) else {
+            throw PREPasswordSession.Failure.invalidOrigin
+        }
+        return SelfHostedInbox(origin:local,session:try .simulation(origin:local.url,leaf:certificate))
+    }
+
+    public func bindSimulation() async throws {
+        guard status == .ready, !retired, simulationStore == nil, SimulationTrust.permits(origin.url)
+        else { throw PREPasswordSession.Failure.denied }
+        let stamp = generation
+        let directory = try VerifiedCollection.Directory(await session.organizationDirectory())
+        guard !Task.isCancelled, generation == stamp, !retired, simulationStore == nil else { throw CancellationError() }
+        simulationStore = SimulationStore(origin:origin.url,owner:directory.owner,root:compositionRoot)
+    }
+
+    public var simulationLocked: Bool {
+        guard let store = simulationStore else { return true }
+        _ = store.gate.epoch
+        do { return try store.pending() != nil }
+        catch { return true }
+    }
+
+    private func authorizeSimulationEdit(_ owner: String, draft: String?, epoch: UUID?) throws {
+        guard let store = simulationStore, store.owner == owner, store.gate.epoch == epoch,
+              simulation.source == nil else { throw PREPasswordSession.Failure.denied }
+        try store.requireFree(draft)
+        store.gate.epoch = UUID()
+    }
+
+    public func addSimulationFixture(window: UUID) {
+        guard !simulationLocked else { return }
+        prepareFileReview(.add("example.txt","text/plain",Data("Local fixture".utf8)),window:window)
+    }
+
+    public func closeSimulation(_ id: UUID) {
+        guard simulation.id == id else { return }
+        if simulation.source != nil { closeComposition() }
+        simulation = DraftSimulation()
+    }
+
+    public func openSimulation(_ row: IdentityMail.Row, window: UUID) async {
+        guard window == simulation.id, simulation.phase == .idle, let store = simulationStore,
+              row.isDraft, let source = row.compositionSource, source.owner == store.owner,
+              composition.state == .idle, compositionCurrent(source), mailboxEditsEnabled,
+              !simulationLocked else { return }
+        simulation.phase = .loading
+        simulation.source = source
+        simulation.epoch = store.gate.epoch
+        await openComposition(row)
+        guard window == simulation.id else { return }
+        do {
+            try checkSimulation(window,source,store)
+            simulation.phase = .input
+        } catch { simulation.phase = .blocked }
+    }
+
+    public var currentSimulationReview: SimulationReview? {
+        guard simulation.phase == .review, let source = simulation.source,
+              let store = simulationStore, store.gate.epoch == simulation.epoch,
+              compositionCurrent(source), mailboxEditsEnabled else { return nil }
+        return simulation.frozen
+    }
+
+    private func checkSimulation(_ id: UUID, _ source: Composition.Source, _ store: SimulationStore) throws {
+        guard !Task.isCancelled, simulation.id == id, simulation.epoch == store.gate.epoch,
+              simulationStore?.key == store.key, store.owner == source.owner, compositionCurrent(source),
+              composition.source?.token == source.token, composition.state == .editing,
+              composition.selection?.target == source.target, mailboxEditsEnabled,
+              creation.phase == .idle, draftFiles.phase == .idle,
+              !liveTextOperation(store.key,id:source.target.id),
+              try OperationLedger<CreateProof>(origin:origin.url,owner:store.owner,root:compositionRoot).load() == nil,
+              try OperationLedger<CompositionProof>(origin:origin.url,owner:store.owner,root:compositionRoot).load() == nil,
+              try fileLedger(store.owner).load() == nil,
+              try OperationLedger<OrganizationProof>(origin:origin.url,owner:store.owner,root:organizationRoot).load() == nil
+        else { throw PREPasswordSession.Failure.denied }
+        try store.requireFree(source.target.id)
+        if let deadline = simulation.deadline, .now >= deadline { throw CancellationError() }
+    }
+
+    public func previewSimulation(_ id: UUID, confirmedBcc: [Composition.Person]) async {
+        guard id == simulation.id, simulation.phase == .input, let source = simulation.source,
+              let saved = composition.selection, let store = simulationStore else { return }
+        simulation.phase = .loading
+        do {
+            try checkSimulation(id,source,store)
+            let command = try SimulationCommand(selection:saved,bcc:confirmedBcc)
+            let frozen = try await verifySimulation(id,source,store,command)
+            try checkSimulation(id,source,store)
+            simulation.command = command
+            simulation.frozen = frozen
+            simulation.deadline = .now.advanced(by:.seconds(300))
+            simulation.phase = .review
+        } catch { await simulationFailure(id) }
+    }
+
+    private func verifySimulation(_ id: UUID, _ source: Composition.Source, _ store: SimulationStore,
+                                  _ command: SimulationCommand) async throws -> SimulationReview {
+        let result = try await session.compose(.selection(source.request()))
+        try checkSimulation(id,source,store)
+        let directory = try VerifiedCollection.Directory(await session.organizationDirectory())
+        try checkSimulation(id,source,store)
+        guard result.status == 200, directory.owner == store.owner,
+              try Composition.Selection.parse(result.body,source:source,directory:directory) == composition.selection
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        let response = try await session.compose(.simulationPreview(command))
+        try checkSimulation(id,source,store)
+        guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        return try command.review(response.body)
+    }
+
+    public func confirmSimulation(_ reviewID: UUID) async {
+        guard let frozen = currentSimulationReview, frozen.id == reviewID,
+              let store = simulationStore, let source = simulation.source,
+              let command = simulation.command else { return }
+        let id = simulation.id
+        simulation.phase = .claiming
+        simulation.command = nil
+        simulation.frozen = nil
+        do {
+            try checkSimulation(id,source,store)
+            let fresh = try await verifySimulation(id,source,store,command)
+            try checkSimulation(id,source,store)
+            guard frozen.proof == fresh.proof, frozen.bytes == fresh.bytes
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            try store.reserve(frozen.proof)
+            try simulation.bind(frozen.proof)
+            let response = try await session.compose(.simulationConfirm(frozen))
+            guard simulation.id == id, !Task.isCancelled, compositionCurrent(source),
+                  mailboxEditsEnabled, simulationStore?.key == store.key else { return }
+            let result = try store.reconcile(frozen.proof,reply:response)
+            simulation.outcome = result
+            simulation.phase = result == .unknown ? .unknown : .finished
+        } catch { await simulationFailure(id) }
+    }
+
+    /// Freeze the recovery target at the gesture, before presenting a sheet.
+    public func selectSimulationReceipt() {
+        guard simulation.phase == .idle, status == .ready, !retired, let store = simulationStore else { return }
+        do {
+            guard let proof = try store.pending() else { throw PREPasswordSession.Failure.denied }
+            try simulation.bind(proof)
+            simulation.phase = .unknown
+        } catch { simulation.phase = .blocked }
+    }
+
+    /// May run with editing disabled. Only the saved binding can be queried.
+    public func lookupSimulation(_ id: UUID) async {
+        guard id == simulation.id, simulation.phase == .unknown,
+              status == .ready, !retired, let store = simulationStore else { return }
+        simulation.phase = .loading
+        do {
+            guard let proof = simulation.reservation, simulation.ownsPending(store)
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            let response = try await session.compose(.simulationLookup(proof))
+            guard id == simulation.id, !Task.isCancelled, !retired, simulationStore?.key == store.key else { return }
+            let result = try store.reconcile(proof,reply:response)
+            simulation.outcome = result
+            simulation.phase = result == .unknown ? .unknown : .finished
+        } catch { await simulationFailure(id) }
+    }
+
+    private func simulationFailure(_ id: UUID) async {
+        if !(await session.authenticated) { await signOut(); return }
+        guard simulation.id == id else { return }
+        simulation.command = nil
+        simulation.frozen = nil
+        if let store = simulationStore, simulation.ownsPending(store) { simulation.phase = .unknown }
+        else { simulation.phase = .blocked }
     }
 }
 #endif

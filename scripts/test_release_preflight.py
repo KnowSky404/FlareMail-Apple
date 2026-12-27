@@ -246,6 +246,9 @@ class ReleasePreflightTests(unittest.TestCase):
                    "New plain-text draft\nAllow mailbox changes for this session\n"
                    "Send confirmed message\nFlareMailOutboundWriteAhead-v1\nInternalSendReceipt\n/api/workspace/mail-identities\nInternalSendPayload")
         self.verify_profile(strings, "URLSession", outbound=True)
+        for marker in ("--draft-simulation", "DraftSimulationReceipt-v1", "/api/workspace/composition/v1/send"):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                self.verify_profile(strings + "\n" + marker, "URLSession", outbound=True)
         for marker in ("InternalSendPayload", "InternalSendReceipt", "Send confirmed message",
                        "FlareMailOutboundWriteAhead-v1", "/api/workspace/mail-identities"):
             with self.subTest(marker=marker), self.assertRaises(ValueError):

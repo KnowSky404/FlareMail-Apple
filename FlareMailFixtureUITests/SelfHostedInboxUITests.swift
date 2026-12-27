@@ -4455,3 +4455,65 @@ final class SelfHostedInboxUITests: XCTestCase {
         #endif
     }
 }
+
+#if FLAREMAIL_DRAFT_SIMULATION && DEBUG && targetEnvironment(simulator)
+extension SelfHostedInboxUITests {
+    /// The isolated launcher supplies one ephemeral HTTPS fixture to the
+    /// app process. Never serialize its login into xctestrun or UI logs.
+    @MainActor func testLocalDraftSimulationRecovery() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier:"com.knowsky404.flaremail")
+        func attach(_ phase: String) {
+            print("E3_RUNNER_\(phase)")
+            XCTAssertTrue(app.wait(for:.runningForeground,timeout:40))
+            XCTAssertTrue(app.buttons["sim-start"].waitForExistence(timeout:12))
+            app.buttons["sim-start"].tap()
+        }
+        func tap(_ id: String) {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.waitForExistence(timeout:15))
+            for _ in 0..<8 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+        }
+        attach("START")
+        let permission = app.switches["sim-grant"].firstMatch
+        XCTAssertTrue(permission.waitForExistence(timeout:12))
+        XCTAssertFalse(app.buttons["sim-new"].exists)
+        XCTAssertEqual(permission.value as? String, "0")
+        permission.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["sim-new"].waitForExistence(timeout:6))
+        tap("sim-address:addr")
+        tap("sim-drafts")
+        XCTAssertTrue(app.staticTexts["Simulation ready"].waitForExistence(timeout:8))
+        tap("sim-open")
+        tap("sim-review")
+        let text = app.staticTexts["sim-final-text"]
+        for _ in 0..<7 {
+            if text.waitForExistence(timeout:2) { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(text.exists)
+        XCTAssertEqual(text.label,"Synthetic body\n\n-- Owner")
+        let confirm = app.buttons["sim-confirm"]
+        for _ in 0..<9 where !confirm.isHittable { app.swipeUp() }
+        XCTAssertTrue(confirm.isHittable)
+        XCTAssertTrue(app.staticTexts["sample.txt"].exists)
+        confirm.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout:5))
+        confirm.tap()
+        app.alerts.buttons["Confirm simulation"].tap()
+        XCTAssertTrue(app.staticTexts["sim-unknown"].waitForExistence(timeout:20))
+        XCTAssertFalse(confirm.exists)
+        app.terminate()
+        attach("RESTART")
+        XCTAssertTrue(app.buttons["sim-lookup"].waitForExistence(timeout:12))
+        XCTAssertFalse(app.buttons["sim-new"].exists)
+        tap("sim-lookup")
+        XCTAssertTrue(app.staticTexts["sim-accepted"].waitForExistence(timeout:12))
+        XCTAssertFalse(confirm.exists)
+        app.terminate()
+    }
+}
+#endif

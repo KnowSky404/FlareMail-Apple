@@ -2,6 +2,12 @@ import Foundation
 
 /// A scoped ordinary-password PRE session. The transport owns session cookies.
 /// This is not integrated into the standard app or workspace data client.
+#if FLAREMAIL_DRAFT_SIMULATION
+#if !DEBUG || (!targetEnvironment(simulator) && !os(macOS)) || !FLAREMAIL_SELF_HOSTED || !FLAREMAIL_INTERNAL_FEATURE || FLAREMAIL_INTERNAL_OUTBOUND || FLAREMAIL_INTERNAL_FEATURE_UI_TEST || FLAREMAIL_LOOPBACK_TLS_TEST
+#error("Use the dedicated Debug draft simulation profile only.")
+#endif
+#endif
+
 actor PREPasswordSession {
     enum Failure: Error, Equatable {
         case invalidOrigin, unsupported, denied, rateLimited, invalidResponse, superseded
@@ -981,7 +987,13 @@ extension PREPasswordSession {
     ) throws -> PREPasswordSession {
         guard origin == allowedOrigin else { throw Failure.invalidOrigin }
         let accepted = try SelfHostedOrigin(origin.absoluteString)
+        #if FLAREMAIL_DRAFT_SIMULATION
+        guard delegate is SimulationTrust, SimulationTrust.permits(origin) else { throw Failure.invalidOrigin }
+        #endif
         let config = URLSessionConfiguration.ephemeral
+        #if FLAREMAIL_DRAFT_SIMULATION
+        config.connectionProxyDictionary = [:]
+        #endif
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -994,9 +1006,16 @@ extension PREPasswordSession {
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                #if FLAREMAIL_DRAFT_SIMULATION
+                guard SimulationTrust.allows(request) else { throw Failure.denied }
+                let simulation = url.path == "/api/workspace/composition/v1/send" ||
+                    url.path == "/api/workspace/composition/v1/send/preflight"
+                #else
+                let simulation = false
+                #endif
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
-                if url.path == "/api/workspace/composition/v1/attachments" ||
+                if simulation || url.path == "/api/workspace/composition/v1/attachments" ||
                     url.path == "/api/workspace/composition/v1/create" ||
                     url.path == "/api/workspace/composition/v1/create/senders" ||
                     url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
@@ -1008,6 +1027,10 @@ extension PREPasswordSession {
                     url.path == "/api/workspace/collections/v1" || url.path == "/api/workspace/collections/v1/detail" {
                     let maximum: Int
                     switch url.path {
+                    #if FLAREMAIL_DRAFT_SIMULATION
+                    case "/api/workspace/composition/v1/send/preflight": maximum = 3 * 1024 * 1024
+                    case "/api/workspace/composition/v1/send": maximum = 16 * 1024
+                    #endif
                     case "/api/workspace/composition/v1/attachments": maximum = 16 * 1024
                     case "/api/workspace/composition/v1/selection", "/api/workspace/composition/v1/preview":
                         maximum = 8 * 1024 * 1024
@@ -1287,6 +1310,9 @@ extension PREPasswordSession {
     func organizationDirectory() async throws -> Data { try await savedIdentityData() }
 
     enum CompositionRoute: Sendable {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        case simulationPreview(SimulationCommand), simulationConfirm(SimulationReview), simulationLookup(SimulationProof)
+        #endif
         case selection(Data), preview(Data), save(Composition.Review), lookup(CompositionProof)
         case fileChange(DraftAttachments.Review), fileLookup(FileProof)
         case createSenders, create(DraftCreation.Review), createLookup(CreateProof), createSource(Composition.SourceReview)
@@ -1298,6 +1324,26 @@ extension PREPasswordSession {
         let base = serviceOrigin.url.appending(path: "/api/workspace/composition/v1")
         var request = URLRequest(url: base, cachePolicy: .reloadIgnoringLocalCacheData)
         switch route {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        case .simulationPreview(let command):
+            request.url = base.appending(path:"send/preflight")
+            request.httpMethod = "POST"
+            request.httpBody = command.preflight
+        case .simulationConfirm(let review):
+            guard review.proof.valid, review.bytes.count <= 32768,
+                  CreateProof.sum(review.bytes) == review.proof.hash else { throw Failure.invalidResponse }
+            request.url = base.appending(path:"send")
+            request.httpMethod = "POST"
+            request.httpBody = review.bytes
+        case .simulationLookup(let proof):
+            guard proof.valid, var parts = URLComponents(url:base.appending(path:"send"),resolvingAgainstBaseURL:false)
+            else { throw Failure.invalidResponse }
+            let id = proof.draftID.replacingOccurrences(of:":",with:"%3A")
+            parts.percentEncodedQuery = "entityKind=draft&folder=drafts&id=\(id)"
+            request.url = parts.url
+            request.setValue(proof.operation,forHTTPHeaderField:"X-Composition-Operation-Id")
+            request.setValue(proof.hash,forHTTPHeaderField:"X-Composition-Request-SHA256")
+        #endif
         case .fileChange(let review):
             guard review.proof.current, (5...8_404_996).contains(review.frame.count),
                   CreateProof.sum(review.frame) == review.proof.hash else { throw Failure.invalidResponse }
@@ -2095,6 +2141,17 @@ extension PREPasswordSession {
               let receipt = try? JSONDecoder().decode(Receipt.self, from: reply.body), receipt.ok,
               MailCollection.Label.matches(receipt.data.labels, expected: choice.expected)
         else { throw Failure.invalidResponse }
+    }
+}
+#endif
+
+#if FLAREMAIL_DRAFT_SIMULATION
+extension PREPasswordSession {
+    static func simulation(origin: URL, leaf: Data) throws -> PREPasswordSession {
+        guard SimulationTrust.permits(origin), leaf.count <= 8192,
+              let certificate = SecCertificateCreateWithData(nil,leaf as CFData)
+        else { throw Failure.invalidOrigin }
+        return try makeSession(origin:origin,allowedOrigin:origin,delegate:SimulationTrust(certificate))
     }
 }
 #endif

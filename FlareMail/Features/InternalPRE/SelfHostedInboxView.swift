@@ -4755,6 +4755,9 @@ private struct CompositionPanel: View {
         .onChange(of:mode) { files = [] }
         Toggle("Include verified plain text",isOn:$quote).accessibilityIdentifier("dc-quote")
         if mode == .forward {
+            #if FLAREMAIL_DRAFT_SIMULATION
+            Text("A simulated forward starts without recipients. Include plain text only. Add sample files after saving.")
+            #else
             Text("Forward starts without recipients. Choose text or up to three file references.")
             if source.supportsFiles {
                 ForEach(source.attachments.filter(\.canReference)) { file in
@@ -4771,6 +4774,7 @@ private struct CompositionPanel: View {
                     .accessibilityAddTraits(files.contains(file.id) ? .isSelected : [])
                 }
             }
+            #endif
         }
         Button("Confirm source and preview") {
             let stamp = page.stamp, chosen = files, include = quote, choice = mode
@@ -4958,6 +4962,9 @@ private struct DraftFilesPanel: View {
     }
 
     private func chooseFile() {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        model.addSimulationFixture(window:opening.id)
+        #else
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
             model.stageSyntheticAttachment(window:opening.id)
@@ -4965,6 +4972,7 @@ private struct DraftFilesPanel: View {
         }
         #endif
         picking = true
+        #endif
     }
 
     @ViewBuilder private var files: some View {
@@ -4984,8 +4992,14 @@ private struct DraftFilesPanel: View {
             }
         } else {
             Section {
+                #if FLAREMAIL_DRAFT_SIMULATION
+                Text("Only a built-in sample text file is available in this simulation.")
+                Button("Add sample file") { chooseFile() }
+                    .disabled(!state.canAdd).accessibilityIdentifier("df-add")
+                #else
                 Button("Choose one file") { chooseFile() }
                     .disabled(!state.canAdd || picking).accessibilityIdentifier("df-add")
+                #endif
                 Text("Up to 8 MiB per file, 10 files and 12 MiB total. Review before uploading.").font(.footnote)
             }
             ForEach(state.files) { file in
@@ -6986,5 +7000,344 @@ private struct FilesCopyPicker: UIViewControllerRepresentable {
         return picker
     }
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+#endif
+
+#if DEBUG && FLAREMAIL_DRAFT_SIMULATION && targetEnvironment(simulator)
+private struct SimulationBanner: View {
+    var body: some View {
+        Label("Local simulation · No email leaves this test", systemImage:"testtube.2")
+            .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(10).frame(maxWidth:.infinity).background(.orange.opacity(0.18))
+    }
+}
+
+/// The disposable runner launches this process with a test-only leaf and
+/// generated fixture login in memory. There is no editable service field.
+struct DraftSimulationRoot: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var model: SelfHostedInbox?
+    @State private var attempt = UUID()
+    @State private var connecting = false
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if phase != .active { Color.clear }
+            else if let model, model.status == .ready {
+                SimulationWorkspace(model:model)
+            } else {
+                VStack(spacing:20) {
+                    Image(systemName:"envelope.badge.shield.half.filled").font(.largeTitle)
+                    Text("Draft simulation").font(.title2.bold())
+                    Text("Use the temporary sample mailbox on this computer. No real accounts or delivery.")
+                    if failed || model != nil { Text("Session unavailable. Check the local test fixture.") }
+                    Button("Start local simulation") {
+                        connecting = true
+                        let id = UUID()
+                        attempt = id
+                        Task { await connect(id) }
+                    }.buttonStyle(.borderedProminent).disabled(connecting).accessibilityIdentifier("sim-start")
+                }.multilineTextAlignment(.center).padding()
+            }
+        }
+        .safeAreaInset(edge:.top) { SimulationBanner() }
+        .privacySensitive()
+        .onChange(of:phase) { _, state in
+            if state != .active {
+                attempt = UUID()
+                connecting = false
+                retire()
+            }
+        }
+        .onDisappear { attempt = UUID(); retire() }
+    }
+
+    private func retire() {
+        guard let old = model else { return }
+        model = nil
+        old.setMailboxEditsEnabled(false)
+        old.closeSimulation(old.simulation.id)
+        Task { await old.signOut() }
+    }
+
+    @MainActor private func connect(_ id: UUID) async {
+        defer { if attempt == id { connecting = false } }
+        let process = ProcessInfo.processInfo
+        guard phase == .active, id == attempt, process.arguments.contains("--draft-simulation"),
+              let origin = process.environment["FM_SIM_ORIGIN"],
+              let encoded = process.environment["FM_SIM_LEAF"], let leaf = Data(base64Encoded:encoded),
+              let password = process.environment["FM_SIM_FIXTURE"], !password.isEmpty,
+              let active = try? SelfHostedInbox.localSimulation(origin:origin,certificate:leaf)
+        else { failed = true; return }
+        await active.signIn(username:"fixture",password:password)
+        do {
+            guard id == attempt, phase == .active else { throw CancellationError() }
+            try await active.bindSimulation()
+            guard id == attempt, phase == .active else { throw CancellationError() }
+            model = active
+            failed = false
+        } catch {
+            if attempt == id { failed = true }
+            await active.signOut()
+        }
+    }
+}
+
+private struct SimulationWorkspace: View {
+    let model: SelfHostedInbox
+    private struct Route: Identifiable {
+        enum Kind { case new, compose, files, simulate }
+        let kind: Kind
+        let id: UUID
+        var row: IdentityMail.Row?
+    }
+    @State private var route: Route?
+    @State private var request: Task<Void,Never>?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if model.simulationLocked {
+                    Section("Unconfirmed simulation") {
+                        Text("Do not repeat the operation. Only the original receipt can be checked.")
+                        Button("Check simulation receipt") { simulate(nil) }.accessibilityIdentifier("sim-lookup")
+                    }
+                } else {
+                    Toggle("Allow changes for this simulation",isOn:Binding(
+                        get:{ model.mailboxEditsEnabled },set:{ model.setMailboxEditsEnabled($0) }
+                    )).accessibilityIdentifier("sim-grant")
+                    if model.mailboxEditsEnabled {
+                        Button("New draft") { route = .init(kind:.new,id:model.creation.windowID) }
+                            .accessibilityIdentifier("sim-new")
+                        directory
+                        Section("Earlier draft operations") {
+                            Button("Check draft change") { route = .init(kind:.compose,id:model.composition.windowID) }
+                            Button("Check attachment change") { route = .init(kind:.files,id:model.draftFiles.id) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Draft simulation").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("End test") { Task { await model.signOut() } } }
+            .task { await model.showCountIdentities() }
+            .onDisappear { request?.cancel() }
+            .sheet(item:$route,onDismiss:{ model.backToCounts() }) { item in
+                Group {
+                    switch item.kind {
+                    case .new: NewDraftSheet(model:model,windowID:item.id)
+                    case .compose: CompositionPanel(model:model,opening:.init(id:item.id,row:item.row))
+                    case .files: DraftFilesPanel(model:model,opening:.init(id:item.id,row:item.row))
+                    case .simulate: SimulationPanel(model:model,window:item.id,row:item.row)
+                    }
+                }
+                .id(item.id).safeAreaInset(edge:.top) { SimulationBanner() }
+            }
+        }
+    }
+
+    private func simulate(_ row: IdentityMail.Row?) {
+        if row == nil { model.selectSimulationReceipt() }
+        route = .init(kind:.simulate,id:model.simulation.id,row:row)
+    }
+
+    @ViewBuilder private var directory: some View {
+        let counts = model.identityCounts
+        if counts.loading || counts.mail?.loading == true { ProgressView() }
+        else if let option = counts.selected, counts.totals != nil {
+            Section {
+                Button("Saved drafts") { request = Task { await model.showIdentityMail(.drafts) } }
+                    .accessibilityIdentifier("sim-drafts")
+                Button("Inbox · Reply all or forward") { request = Task { await model.showIdentityMail(.inbox) } }
+                Button("Change identity") { model.backToCountIdentities() }
+            } header: { Text(verbatim:option.name) }
+            if let page = counts.mail {
+                if page.failed { Text("Refresh this folder to check the current version.") }
+                else if page.rows.isEmpty { Text("No messages in this folder.") }
+                else {
+                    ForEach(page.rows.filter(\.canCompose)) { row in
+                        Section {
+                            Text(verbatim:row.subject).font(.headline)
+                            Button(row.isDraft ? "Edit draft" : "Reply all or forward") {
+                                route = .init(kind:.compose,id:model.composition.windowID,row:row)
+                            }
+                            if row.isDraft {
+                                Button("Manage attachments") {
+                                    route = .init(kind:.files,id:model.draftFiles.id,row:row)
+                                }.accessibilityIdentifier("sim-files")
+                                Button("Review simulation") { simulate(row) }
+                                    .accessibilityIdentifier("sim-open")
+                            }
+                        }
+                    }
+                    if page.hasMore { Button("More messages") { request = Task { await model.moreIdentityMail() } } }
+                }
+            }
+        } else {
+            Section("Select a sample identity") {
+                ForEach(counts.options.filter { $0.kind == .address && $0.supportsSearch }) { option in
+                    Button { request = Task { await model.showCounts(for:option) } }
+                        label: { Text(verbatim:option.name) }
+                        .accessibilityIdentifier("sim-" + option.id)
+                }
+                if counts.failed { Button("Reload identities") { request = Task { await model.showCountIdentities() } } }
+            }
+        }
+    }
+}
+#endif
+
+#if DEBUG && FLAREMAIL_DRAFT_SIMULATION && targetEnvironment(simulator)
+private struct SimulationPanel: View {
+    let model: SelfHostedInbox
+    let window: UUID
+    let row: IdentityMail.Row?
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
+    @State private var task: Task<Void,Never>?
+    @State private var hidden: [Composition.Person] = [.init()]
+    @State private var reveal = false
+    @State private var confirming = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if model.simulation.id == window && scene == .active {
+                    switch model.simulation.phase {
+                    case .idle,.loading,.claiming: ProgressView()
+                    case .input:
+                        if let saved = model.composition.selection {
+                            Section("Selected draft") {
+                                Text(verbatim:saved.reference).font(.caption)
+                                Text(verbatim:saved.subject).font(.headline)
+                                Text(verbatim:saved.from.email)
+                            }
+                            if saved.hasBcc == true {
+                                Section("Re-enter all Bcc recipients in order") {
+                                    Text("Hidden recipients are never retrieved. To replace or clear them, close and edit the saved draft first.")
+                                    ForEach(hidden.indices,id:\.self) { i in
+                                        TextField("Name",text:$hidden[i].name)
+                                        TextField("Bcc address",text:$hidden[i].email)
+                                            .textInputAutocapitalization(.never).keyboardType(.emailAddress)
+                                    }
+                                    if hidden.count < 50 { Button("Add Bcc") { hidden.append(.init()) } }
+                                    if hidden.count > 1 { Button("Remove last entry") { hidden.removeLast() } }
+                                    Button("Review with these Bcc recipients") { preview(hidden) }
+                                        .disabled(hidden.contains { $0.email.isEmpty })
+                                }.autocorrectionDisabled()
+                            } else if saved.hasBcc == false {
+                                Button("Review without Bcc") { preview([]) }.accessibilityIdentifier("sim-review")
+                            }
+                        }
+                    case .review:
+                        if let item = model.currentSimulationReview { review(item) }
+                        else { unavailable }
+                    case .blocked: unavailable
+                    case .unknown:
+                        Text("Simulation result unknown. Do not repeat this operation.").accessibilityIdentifier("sim-unknown")
+                        Button("Check simulation receipt") {
+                            task = Task { await model.lookupSimulation(window) }
+                        }.accessibilityIdentifier("sim-check")
+                    case .finished:
+                        if let outcome = model.simulation.outcome {
+                            switch outcome {
+                            case .accepted:
+                                Text("Accepted by the simulator only. No email delivered.").accessibilityIdentifier("sim-accepted")
+                            case .stopped: Text("Simulation stopped before handoff. Do not retry this draft.")
+                            case .rejected: Text("Simulator rejected the request. Do not retry this draft.")
+                            case .unknown: unavailable
+                            }
+                        }
+                    }
+                }
+            }
+            .privacySensitive()
+            .navigationTitle("Simulation review").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button("Close") { clear(); dismiss() }.accessibilityIdentifier("sim-close")
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+        .task {
+            guard window == model.simulation.id, scene == .active else { return }
+            if let row { await model.openSimulation(row,window:window) }
+            else { await model.lookupSimulation(window) }
+        }
+        .onChange(of:model.simulation.id) { _, id in if id != window { dismiss() } }
+        .onDisappear { clear() }
+    }
+
+    private var unavailable: some View {
+        Text("Simulation unavailable. Verify the saved fields, attachments and pending receipts before opening a new review.")
+            .accessibilityIdentifier("sim-unavailable")
+    }
+
+    private func clear() {
+        task?.cancel()
+        hidden.removeAll()
+        reveal = false
+        confirming = false
+        model.closeSimulation(window)
+    }
+
+    private func preview(_ people: [Composition.Person]) {
+        guard scene == .active, model.simulation.id == window else { return }
+        task = Task { await model.previewSimulation(window,confirmedBcc:people); hidden = [.init()] }
+    }
+
+    @ViewBuilder private func people(_ title: LocalizedStringKey, _ values: [Composition.Person]) -> some View {
+        Section(title) {
+            if values.isEmpty { Text("None") }
+            ForEach(values.indices,id:\.self) { i in
+                VStack(alignment:.leading) {
+                    if !values[i].name.isEmpty { Text(verbatim:values[i].name).bold() }
+                    Text(verbatim:values[i].email)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func review(_ item: SimulationReview) -> some View {
+        people("From",[item.from])
+        people("To",item.to)
+        people("Cc",item.cc)
+        if item.bcc.isEmpty || reveal { people("Bcc",item.bcc) }
+        if !item.bcc.isEmpty { Toggle("Show re-entered Bcc",isOn:$reveal) }
+        people("Reply-To",item.replyTo)
+        Section("Subject and final text including any signature") {
+            Text(verbatim:item.subject).font(.headline)
+            Text(verbatim:item.text).accessibilityIdentifier("sim-final-text")
+        }
+        Section("Thread") {
+            LabeledContent("Message-ID") { Text(verbatim:item.messageId) }
+            LabeledContent("In-Reply-To") { Text(verbatim:item.inReplyTo ?? "—") }
+            LabeledContent("References") { Text(verbatim:item.references ?? "—") }
+        }.font(.footnote)
+        Section("Attachments in order") {
+            if item.attachments.isEmpty { Text("None") }
+            ForEach(item.attachments) { file in
+                VStack(alignment:.leading,spacing:4) {
+                    Text(verbatim:file.filename).bold()
+                    Text(verbatim:file.id)
+                    Text(verbatim:"\(file.contentType) · \(file.size) B")
+                    Text(verbatim:file.sha256).font(.caption.monospaced())
+                }
+            }
+        }
+        Section {
+            Text("One simulation uses this saved draft. A sealed result cannot be retried. No real email will be sent.")
+            Button("Simulate once") { confirming = true }
+                .disabled(!item.bcc.isEmpty && !reveal).accessibilityIdentifier("sim-confirm")
+                .alert("Confirm local simulation?",isPresented:$confirming) {
+                    Button("Cancel",role:.cancel) {}
+                    Button("Confirm simulation") {
+                        guard scene == .active, window == model.simulation.id, item.bcc.isEmpty || reveal else { return }
+                        task = Task { await model.confirmSimulation(item.id) }
+                    }
+                } message: { Text("This moves the sample draft to Sent if claimed. No message will be delivered.") }
+        }
+    }
 }
 #endif

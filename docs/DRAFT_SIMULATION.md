@@ -1,0 +1,21 @@
+# E3 · Saved draft simulation v1
+
+C3 / R3. Apple 51292ecb31945b654c60288d065a3adb713a5498682adb1b154d7f5da0662733. Web f45d9f5be198b199fd8f373149483083174a9219, schema 51, composition v1. Only a dedicated Debug simulation build on Simulator or the macOS core test harness may exercise this workflow. No provider credentials, production traffic, real mail, deployment or Release behavior changes.
+
+- E3-S · Isolate one explicitly launched synthetic 127.0.0.1 HTTPS session with ephemeral test trust. No real login surface, outbound build, old send, retry or fallback. Label every handoff as simulated. No delivered inference.
+- E3-P · Select a saved plaintext draft through the existing typed identity directory, create, source review and file workflows. Require explicit Bcc treatment. Validate exact preflight pins, final text, header roles, thread and files, digest and the published UTF-8 vector. Invalidate on change.
+- E3-R · Freeze one confirmation. Reserve protected operation evidence first. Unknown, interruption, relaunch, revoked access or a lost result never authorize a new attempt. Only GET for the original binding. Validate all 15 receipt fields.
+- E3-V · Use synthetic data, a local schema 51 Worker and fake gateway, focused host and phone/tablet tests and unsigned negative profile checks. Report simulator and service evidence separately. Independent final review before integration.
+
+The lead owns session and model, UI, configuration, integration tests and documentation. The wire owner owns only SimulationWire.swift and SimulationWireTests.swift. The Worker verifier owns only a scratch harness outside this repository. Separate final review covers the integrated tree.
+
+## Entry and acceptance
+
+Use Config/DraftSimulation.xcconfig with the Debug FlareMailFixture scheme on a new Simulator. Only the test launcher may supply --draft-simulation and an ephemeral FM_SIM_ORIGIN (exact HTTPS IPv4 loopback, port 1024–65535), FM_SIM_LEAF (base64 DER) and FM_SIM_FIXTURE (one-run synthetic fixture password) through process memory. Keep them out of xctestrun files, shell history, logs and source. The disposable service must use a fresh schema 51 database, a pinned localhost certificate, synthetic rows, fake-only gateway and no external connectivity. No real login form is available. The normal app cannot activate this build with launch arguments.
+
+1. Start the simulation. Confirm that edits default to off. Enable sample changes and choose a managed address. Prepare a new draft or save a reviewed reply-all or forward. Reopen Saved drafts for that identity. Attachment changes use a built-in sample and require confirmation. Check outstanding receipts before a new operation.
+2. Select a current draft and review it. A hidden Bcc list needs exact re-entry, or a separately reviewed draft edit followed by a fresh selection. Check all roles, the final signed text, thread and ordered file details. Selection alone does not disclose the signature or thread. Compare the server preview and its framed digest again before confirmation. Five minutes bounds the local review only.
+3. Cancel first. Then explicitly confirm once. The fake gateway must receive exactly one claim. A simulated acknowledgement does not prove delivery. On a lost acknowledgement, restart against the same fixture without resetting app storage. Check only the original receipt with editing still disabled. Unknown results never expire locally. No resend, alternate route or draft copy is offered while the operation is unresolved.
+4. Compare fresh unsigned non-simulation builds with the profile gates. The simulator-only missing file-protection metadata exception is limited to the explicit test launch. No device protection or production compatibility claim follows.
+
+The host command uses swift test --package-path FlareMail/Core -j 1 -Xswiftc -DFLAREMAIL_SELF_HOSTED -Xswiftc -DFLAREMAIL_INTERNAL_FEATURE -Xswiftc -DFLAREMAIL_DRAFT_SIMULATION --filter simulation. The UI recovery test expects an external loopback fixture supervisor to launch the installed app on E3_RUNNER_START and E3_RUNNER_RESTART. The supervisor withholds the first confirmed result after the fake claim; the original authenticated routes and cookie checks remain enabled.

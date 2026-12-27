@@ -50,7 +50,12 @@ private struct FlareMailRoot: View {
     var body: some View {
         Group {
 #if FLAREMAIL_SELF_HOSTED || FLAREMAIL_SELF_HOSTED_UI_TEST
-            #if FLAREMAIL_OUTBOUND_EDITOR_UI_TEST
+            #if FLAREMAIL_DRAFT_SIMULATION
+            #if !DEBUG || !targetEnvironment(simulator) || FLAREMAIL_INTERNAL_OUTBOUND || FLAREMAIL_INTERNAL_FEATURE_UI_TEST || !FLAREMAIL_INTERNAL_FEATURE
+            #error("The local draft simulation requires its own Debug Simulator configuration.")
+            #endif
+            DraftSimulationRoot()
+            #elseif FLAREMAIL_OUTBOUND_EDITOR_UI_TEST
             SyntheticOutboundEditor()
             #elseif FLAREMAIL_OUTBOUND_STORAGE_UI_TEST
             let args = ProcessInfo.processInfo.arguments
