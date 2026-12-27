@@ -126,6 +126,14 @@ public actor ReadOnlyClient {
             return true
         }
 
+        var inlineSource: InlineSource? {
+            guard let reading, let address = reading.recipientAddressId,
+                  let recipient = reading.envelopeRecipient, let pageFolder,
+                  pageFolder == .inbox || pageFolder == .archive else { return nil }
+            return InlineSource(owner: reading.ownerUserId, id: id, folder: pageFolder.rawValue,
+                                address: address, recipient: recipient, sentAt: sentAt, archivedAt: archivedAt)
+        }
+
         fileprivate(set) var exportProjection = false
         fileprivate var requiresSearchProof = false
 

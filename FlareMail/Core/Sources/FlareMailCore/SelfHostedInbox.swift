@@ -480,6 +480,51 @@ public final class SelfHostedInbox {
 
     public var formattingScope: UUID { fixtureTriageScope }
 
+    private func inlineSource(rowID: String, page: UUID) -> InlineSource? {
+        guard !retired, !Task.isCancelled, status == .ready, activeSearch.isEmpty, canOpenCurrentFolder,
+              binaryExport == nil, fixtureTriageStatus != .pending,
+              let reader, case .ready = reader.state, reader.offersFormatting,
+              reader.fixtureTriagePageToken == page, let loaded = reader.page, loaded.folder == folder,
+              let index = reader.selection, loaded.messages.indices.contains(index),
+              loaded.messages[index].id.utf8.elementsEqual(rowID.utf8) else { return nil }
+        return loaded.messages[index].inlineSource
+    }
+
+    public func inlineDocument(rowID: String, page: UUID) async -> InlineReading? {
+        guard let source = inlineSource(rowID: rowID, page: page) else { return nil }
+        let connection = generation, scope = formattingScope
+        func current() -> Bool {
+            connection == generation && scope == formattingScope && inlineSource(rowID: rowID, page: page) == source
+        }
+        do {
+            let target = try source.resolve(await session.organizationDirectory())
+            guard current() else { return nil }
+            let document = try await session.inlineReading(source, target: target, page: page,
+                                                            connection: connection, scope: scope)
+            return current() && document.current ? document : nil
+        } catch {
+            if !(await session.authenticated), !retired { await signOut() }
+            return nil
+        }
+    }
+
+    public func inlineImage(_ document: InlineReading, index: Int) async -> InlineRaster? {
+        func current() -> Bool {
+            document.current && generation == document.connection && formattingScope == document.scope &&
+                inlineSource(rowID: document.source.id, page: document.page) == document.source
+        }
+        guard current(), document.manifest.slots.indices.contains(index) else { return nil }
+        do {
+            let target = try document.source.resolve(await session.organizationDirectory())
+            guard current(), target.domain.utf8.elementsEqual(document.manifest.target.domain.utf8) else { return nil }
+            let raster = try await session.inlineRaster(document, index: index)
+            return current() ? raster : nil
+        } catch {
+            if !(await session.authenticated), !retired { await signOut() }
+            return nil
+        }
+    }
+
     public func formattedText(rowID: String, pageToken: UUID) async -> AttributedString? {
         guard !retired, status == .ready, let reader, canOpenCurrentFolder, activeSearch.isEmpty,
               reader.page?.folder == folder, !Task.isCancelled else { return nil }

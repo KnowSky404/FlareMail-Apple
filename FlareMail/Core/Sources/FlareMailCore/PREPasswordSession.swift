@@ -1056,6 +1056,24 @@ extension PREPasswordSession {
                     }
                     return Reply(status: http.statusCode, body: data)
                 }
+                if url.path.hasSuffix("/inline/v1") {
+                    let image = request.value(forHTTPHeaderField: "X-Inline-Slot") != nil
+                    let (stream, response) = try await session.bytes(for: request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status: http.statusCode, body: Data()) }
+                    var headers = [String: String]()
+                    for key in ["cache-control", "content-type", "content-length", "content-digest", "etag",
+                                "content-security-policy", "cross-origin-resource-policy", "referrer-policy",
+                                "x-content-type-options", "content-encoding", "content-range", "x-inline-revision",
+                                "x-inline-index", "x-inline-width", "x-inline-height"] {
+                        headers[key] = http.value(forHTTPHeaderField: key)
+                    }
+                    let limit = try InlineReading.responseLimit(headers, image: image)
+                    guard http.expectedContentLength <= limit else { throw Failure.invalidResponse }
+                    return try await Reply(status: 200, body: ExportPin.read(stream, limit: limit,
+                        exact: headers["content-length"] != nil), fileHeaders: headers)
+                }
                 if url.path.hasSuffix("/export/v4") {
                     let pin = request.value(forHTTPHeaderField:"X-Attachment-Revision")
                     let inbound = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?
@@ -1695,6 +1713,29 @@ extension PREPasswordSession {
         let result = try await authenticatedGET(url, retireUnauthorizedEvenIfCancelled: true)
         guard result.status == 200 else { throw Failure.invalidResponse }
         return try SentDeliveryTimeline(result.data, target: target, status: status)
+    }
+
+    func inlineGET(_ target: InlineTarget, slot: InlineManifest.Slot?) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed, target.valid,
+              var parts = URLComponents(url: serviceOrigin.url, resolvingAgainstBaseURL: false)
+        else { throw Failure.denied }
+        parts.percentEncodedPath = "/api/workspace/messages/email%3A\(target.id.dropFirst(6))/inline/v1"
+        parts.queryItems = [.init(name: "ownerUserId", value: target.owner), .init(name: "entityKind", value: "inbound"),
+                            .init(name: "folder", value: target.folder), .init(name: "addressId", value: target.address),
+                            .init(name: "domainId", value: target.domain), .init(name: "mode", value: slot == nil ? "document" : "image")]
+        guard let url = parts.url, serviceOrigin.contains(url) else { throw Failure.invalidOrigin }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "GET"
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue(target.recipient, forHTTPHeaderField: "X-Inline-Recipient")
+        request.setValue(slot?.slotId, forHTTPHeaderField: "X-Inline-Slot")
+        let reply = try await checkedFileReply(request)
+        let limit = try InlineReading.responseLimit(reply.fileHeaders, image: slot != nil)
+        guard reply.body.count <= limit, reply.fileHeaders["content-length"] == nil || reply.body.count == limit
+        else { throw Failure.invalidResponse }
+        return reply
     }
 
     func binaryFile(_ source: ExportSource, domain: String, pin: ExportPin?) async throws -> Reply {

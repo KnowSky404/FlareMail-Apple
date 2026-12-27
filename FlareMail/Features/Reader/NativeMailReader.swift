@@ -28,6 +28,10 @@ struct NativeMailReader: View {
         }
         let token: Token
         let load: @MainActor () async -> AttributedString?
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        let document: @MainActor () async -> InlineReading?
+        let image: @MainActor (InlineReading, Int) async -> InlineRaster?
+        #endif
     }
     struct Files {
         let model: SelfHostedInbox
@@ -447,6 +451,12 @@ private struct FormattedMessageBody: View {
     @State private var attempt = UUID()
     @State private var pending: Task<Void, Never>?
     @State private var formatted: AttributedString?
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    @State private var document: InlineReading?
+    @State private var raster: InlineRaster?
+    @State private var selectedImage: Int?
+    @State private var inlineFailure = false
+    #endif
     @State private var failed = false
 
     var body: some View {
@@ -457,7 +467,7 @@ private struct FormattedMessageBody: View {
             } else {
                 Button("Show formatted text") {
                     guard pending == nil, scene == .active else { return }
-                    failed = false
+                    reset()
                     let id = UUID()
                     attempt = id
                     pending = Task {
@@ -469,27 +479,108 @@ private struct FormattedMessageBody: View {
                     }
                 }
                 .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                Button("Check embedded images", action: checkImages)
+                    .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                    .accessibilityHint("Checks for embedded images without downloading them.")
+                #endif
             }
             if scene == .active, let formatted {
-                Text("Images and links are disabled.").font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
-                Text(formatted)
-                    .font(FlareMailDesign.Typography.body)
-                    .foregroundStyle(FlareMailDesign.primaryText)
-                    .lineSpacing(4)
-                    .textSelection(.disabled)
-                    .accessibilityIdentifier("mail-formatted-body")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if let document {
+                    if document.current {
+                        imageControls(document)
+                        projected(formatted)
+                    } else { PlainMessageBody(plain: plain) }
+                } else {
+                    Text("Images and links are disabled.").font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+                    projected(formatted)
+                }
+                #endif
             } else {
                 if pending != nil { ProgressView("Loading message…") }
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if inlineFailure {
+                    Text("Embedded images unavailable. Showing plain text.").font(.footnote)
+                }
+                #endif
                 if failed {
                     Text("Formatting unavailable. Showing plain text.").font(.footnote)
                 }
                 PlainMessageBody(plain: plain)
             }
         }
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        .task(id: document?.id) {
+            let key = document?.id
+            while let key, document?.id == key, !Task.isCancelled {
+                guard document?.current == true else { reset(); return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+        }
+        #endif
         .onChange(of: scene) { if scene != .active { reset() } }
         .onDisappear(perform: reset)
     }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private func projected(_ text: AttributedString) -> some View {
+        Text(text)
+            .font(FlareMailDesign.Typography.body)
+            .foregroundStyle(FlareMailDesign.primaryText)
+            .lineSpacing(4)
+            .textSelection(.disabled)
+            .accessibilityIdentifier("mail-formatted-body")
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func checkImages() {
+        guard pending == nil, scene == .active else { return }
+        reset()
+        let id = attempt
+        pending = Task {
+            let value = await request.document()
+            guard !Task.isCancelled, scene == .active, attempt == id else { return }
+            pending = nil
+            guard let value, value.current else { inlineFailure = true; return }
+            document = value
+            formatted = styled(value.text)
+        }
+    }
+
+    @ViewBuilder private func imageControls(_ value: InlineReading) -> some View {
+        if let selectedImage, let raster {
+            Image(decorative: raster.image, scale: 1)
+                .resizable().scaledToFit().frame(maxHeight: 340)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Embedded image \(selectedImage + 1)")
+                .accessibilityIdentifier("mail-inline-image")
+                .privacySensitive()
+        } else if pending != nil {
+            ProgressView("Loading image…")
+        } else {
+            Text("Choose one image. Remote content stays blocked.")
+                .font(.footnote).foregroundStyle(FlareMailDesign.secondaryText)
+            ForEach(Array(value.formats.enumerated()), id: \.offset) { index, format in
+                Button("View image \(index + 1) · \(format)") {
+                    guard pending == nil, scene == .active, document?.id == value.id,
+                          value.current, selectedImage == nil else { return }
+                    selectedImage = index
+                    let id = attempt
+                    pending = Task {
+                        let result = await request.image(value, index)
+                        guard !Task.isCancelled, scene == .active, attempt == id else { return }
+                        pending = nil
+                        guard let result, value.current else { reset(); inlineFailure = true; return }
+                        raster = result
+                    }
+                }
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                .accessibilityIdentifier("mail-inline-slot-\(index)")
+            }
+        }
+    }
+    #endif
 
     private func styled(_ text: AttributedString) -> AttributedString {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -515,6 +606,12 @@ private struct FormattedMessageBody: View {
         pending = nil
         formatted = nil
         failed = false
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        document = nil
+        selectedImage = nil
+        raster = nil
+        inlineFailure = false
+        #endif
     }
 }
 

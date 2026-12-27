@@ -1730,12 +1730,20 @@ struct SelfHostedInboxView: View {
             scopedSummary(route)?.source == .inbound && route.query.isEmpty
         }
         guard current() else { return nil }
-        return .init(token: .init(route: route.id, page: token, scope: scope)) {
+        return .init(token: .init(route: route.id, page: token, scope: scope), load: {
             guard current(), !Task.isCancelled else { return nil }
             let text = await route.model.formattedText(rowID: route.rowID, pageToken: token)
             guard current(), !Task.isCancelled else { return nil }
             return text
-        }
+        }, document: {
+            guard current(), !Task.isCancelled else { return nil }
+            let document = await route.model.inlineDocument(rowID: route.rowID, page: token)
+            return current() && !Task.isCancelled ? document : nil
+        }, image: { document, index in
+            guard current(), !Task.isCancelled else { return nil }
+            let raster = await route.model.inlineImage(document, index: index)
+            return current() && !Task.isCancelled ? raster : nil
+        })
         #else
         return nil
         #endif

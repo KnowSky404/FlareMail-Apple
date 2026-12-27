@@ -30,6 +30,21 @@ enum InboundFormatting {
               marker.upperBound <= data.endIndex - end.count else { throw invalid }
         // Delimiters are ASCII octets, even next to combining scalars.
         let fragment = Array(data[marker.upperBound..<(data.endIndex - end.count)])
+        return try projectBytes(fragment)
+    }
+
+    static func projectInline(_ manifest: InlineManifest) throws -> AttributedString {
+        // Only the strictly checked document grammar can reach this path.
+        var text = manifest.fragment
+        for slot in manifest.slots {
+            text = text.replacingOccurrences(of: "<span data-fm-slot=\"\(slot.index)\"></span>",
+                                            with: " [▧ \(slot.index + 1)] ", options: .literal)
+        }
+        guard text.utf8.count <= byteLimit else { throw invalid }
+        return try projectBytes(Array(text.utf8))
+    }
+
+    private static func projectBytes(_ fragment: [UInt8]) throws -> AttributedString {
         let parts = fragment.split(separator: 60, maxSplits: 4097, omittingEmptySubsequences: false)
         guard parts.count <= 4097 else { throw invalid }
         var layout = Layout()
