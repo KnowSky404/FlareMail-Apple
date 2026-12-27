@@ -1,114 +1,229 @@
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 import Foundation
 
+public struct ReadingHeading: AttributedStringKey {
+    public typealias Value = Int
+    public static let name = "com.knowsky404.flaremail.readingHeading"
+}
+
 /// Terminal projection of the server's safe document into native text.
-/// Never feed the input or the output to a browser, HTML importer or Markdown.
-/// Element attributes, including temporary CID capabilities, never enter a run.
+/// Never pass either side to a browser, HTML importer or Markdown parser.
 enum InboundFormatting {
     static let byteLimit = 256 * 1024
+    private static let invalid = PREPasswordSession.Failure.invalidResponse
+    private static let headings = ["h1":1, "h2":2, "h3":3, "h4":4, "h5":5, "h6":6]
     private static let blocks: Set<String> = [
-        "p", "blockquote", "pre", "li", "tr", "div", "center", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6"
+        "p", "blockquote", "pre", "li", "tr", "div", "center", "ul", "ol", "table", "caption",
+        "h1", "h2", "h3", "h4", "h5", "h6"
     ]
     private static let supported = blocks.union([
         "fm-email-html", "fm-email-body", "a", "span", "font", "code", "strong", "em", "b", "i", "u",
-        "del", "s", "table", "thead", "tbody", "tfoot", "th", "td", "caption", "colgroup"
+        "del", "s", "thead", "tbody", "tfoot", "th", "td", "colgroup"
     ])
-    private static let strong: Set<String> = ["strong", "b", "th", "h1", "h2", "h3", "h4", "h5", "h6"]
 
     static func project(_ data: Data) throws -> AttributedString {
-        let invalid = PREPasswordSession.Failure.invalidResponse
-        let end = "</div></body>\n</html>"
-        guard data.count <= byteLimit, let doc = String(data: data, encoding: .utf8),
-              doc.hasPrefix("<!doctype html>"), doc.hasSuffix(end),
-              let marker = doc.range(of: #"<body><div class="fm-email-content">"#)
-        else { throw invalid }
-        let fragment = doc[marker.upperBound...]
-        guard fragment.hasSuffix(end) else { throw invalid }
-        // Web serializes normalized, balanced tags. Reject changes in that contract.
-        let parts = fragment.dropLast(end.count).utf8.split(separator: 60, maxSplits: 4097, omittingEmptySubsequences: false)
+        try Task.checkCancellation()
+        let end = Data("</div></body>\n</html>".utf8)
+        guard data.count <= byteLimit, String(data: data, encoding: .utf8) != nil,
+              data.starts(with: "<!doctype html>".utf8), data.suffix(end.count) == end,
+              let marker = data.range(of: Data(#"<body><div class="fm-email-content">"#.utf8)),
+              marker.upperBound <= data.endIndex - end.count else { throw invalid }
+        // Delimiters are ASCII octets, even next to combining scalars.
+        let fragment = Array(data[marker.upperBound..<(data.endIndex - end.count)])
+        let parts = fragment.split(separator: 60, maxSplits: 4097, omittingEmptySubsequences: false)
         guard parts.count <= 4097 else { throw invalid }
-        var stack: [String] = []
-        var text = AttributedString()
-        var separator = ""
-        var runs = 0
+        var layout = Layout()
         for (index, part) in parts.enumerated() {
             try Task.checkCancellation()
             var content = part
-            var prefix = ""
             if index > 0 {
-                // Scan ASCII delimiters as bytes. A combining mark next to an
-                // angle bracket cannot hide it inside a grapheme. The server
-                // quotes attributes with double quotes. Reject any other form.
                 var quoted = false
                 let tag = part.prefix { byte in
                     if byte == 34 { quoted.toggle() }
                     return quoted || byte != 62
                 }
                 guard !quoted, tag.endIndex != part.endIndex else { throw invalid }
-                content = part[part.index(after: tag.endIndex)...]
+                content = part[(tag.endIndex + 1)...]
                 let closing = tag.first == 47
                 let element = tag.dropFirst(closing ? 1 : 0)
                 let rawName = element.prefix { $0 != 32 }
+                guard (1...16).contains(rawName.count), rawName.allSatisfy({ $0 < 128 }) else { throw invalid }
                 let name = String(decoding: rawName, as: UTF8.self)
-                var attributes = element[rawName.endIndex...]
-                if closing && !attributes.isEmpty { throw invalid }
-                while !attributes.isEmpty {
-                    guard attributes.first == 32 else { throw invalid }
-                    let key = attributes.dropFirst().prefix { (97...122).contains($0) || $0 == 45 }
-                    guard !key.isEmpty, attributes[key.endIndex...].starts(with: [61, 34]) else { throw invalid }
-                    let value = attributes[key.endIndex...].dropFirst(2)
-                    guard let close = value.firstIndex(of: 34) else { throw invalid }
-                    attributes = value[value.index(after: close)...]
-                }
+                let attributes = element[rawName.endIndex...]
                 if closing {
-                    guard stack.popLast() == name else { throw invalid }
-                    if blocks.contains(name) { separator = "\n" }
-                    if name == "td" || name == "th" { separator = "  " }
-                } else if name == "br" || name == "hr" {
-                    separator = "\n"
-                } else if name != "img" {
-                    guard supported.contains(name), stack.count < 64 else { throw invalid }
-                    stack.append(name)
-                    if blocks.contains(name) { separator = "\n" }
-                    if name == "li" { prefix = "• " }
-                    if name == "blockquote" { prefix = "› " }
+                    guard attributes.isEmpty else { throw invalid }
+                    try layout.close(name)
+                } else {
+                    let alt = try description(attributes, image: name == "img")
+                    if name == "img" {
+                        if let alt { try layout.write("[▧ \(alt)]") }
+                    } else if name == "br" || name == "hr" {
+                        layout.separator = "\n"
+                    } else {
+                        try layout.open(name)
+                    }
                 }
             }
-            let decoded = entities(String(decoding: content, as: UTF8.self)[...])
-            var chunk = decoded
-            var spaceAfter = false
-            if !stack.contains("pre") {
-                chunk = decoded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                if decoded.first?.isWhitespace == true && separator.isEmpty { separator = " " }
-                spaceAfter = decoded.last?.isWhitespace == true
+            if !content.isEmpty { try layout.write(entities(content)) }
+        }
+        try Task.checkCancellation()
+        guard layout.stack.isEmpty, layout.hasText else { throw invalid }
+        return layout.text
+    }
+
+    private struct Frame {
+        let name: String
+        let openedAt: Int
+        var count = 0
+        var marker: String?
+    }
+
+    private struct Layout {
+        var stack: [Frame] = []
+        var text = AttributedString()
+        var separator = ""
+        var hasText = false
+        var runs = 0
+        var bytes = 0
+
+        mutating func open(_ name: String) throws {
+            guard supported.contains(name), stack.count < 64 else { throw invalid }
+            if blocks.contains(name) { separator = "\n" }
+            var frame = Frame(name: name, openedAt: runs)
+            if name == "li" {
+                let lists = stack.indices.filter { stack[$0].name == "ol" || stack[$0].name == "ul" }
+                guard let index = lists.last else { throw invalid }
+                stack[index].count += 1
+                let bullet = stack[index].name == "ol" ? "\(stack[index].count). " : "• "
+                frame.marker = String(repeating: "  ", count: lists.count - 1) + bullet
+            } else if name == "tr" {
+                guard let parent = stack.last, ["table", "thead", "tbody", "tfoot"].contains(parent.name),
+                      stack.contains(where: { $0.name == "table" }) else { throw invalid }
+            } else if name == "td" || name == "th" {
+                guard stack.last?.name == "tr" else { throw invalid }
+                let index = stack.count - 1
+                stack[index].count += 1
+                // Keep empty cells and ignore inner paragraph breaks at a cell boundary.
+                if stack[index].count > 1 { frame.marker = " │ " }
             }
-            if chunk.isEmpty && prefix.isEmpty { continue }
-            guard runs < 2048 else { throw invalid }
-            runs += 1
-            var run = AttributedString((runs == 1 ? "" : separator) + prefix + chunk)
+            stack.append(frame)
+        }
+
+        mutating func close(_ name: String) throws {
+            guard stack.last?.name == name else { throw invalid }
+            if (name == "td" || name == "th") && stack.last?.marker != nil { try emit("") }
+            stack.removeLast()
+            if blocks.contains(name) { separator = "\n" }
+        }
+
+        mutating func write(_ value: String) throws {
+            guard !value.unicodeScalars.contains(where: {
+                $0.properties.isBidiControl ||
+                ($0.properties.generalCategory == .control && $0 != "\t" && $0 != "\r" && $0 != "\n")
+            }) else { throw invalid }
+            if stack.contains(where: { $0.name == "pre" }) {
+                try emit(value)
+                return
+            }
+            if value.first?.isWhitespace == true && separator.isEmpty { separator = " " }
+            let chunk = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !chunk.isEmpty else { return }
+            try emit(chunk)
+            if value.last?.isWhitespace == true { separator = " " }
+        }
+
+        mutating func emit(_ chunk: String) throws {
+            var prefix = runs == 0 ? "" : separator
             var style: InlinePresentationIntent = []
-            if stack.contains(where: strong.contains) { style.insert(.stronglyEmphasized) }
-            if stack.contains("em") || stack.contains("i") { style.insert(.emphasized) }
-            if stack.contains("pre") || stack.contains("code") { style.insert(.code) }
-            if stack.contains("s") || stack.contains("del") { style.insert(.strikethrough) }
+            var heading: Int?
+            for i in stack.indices {
+                let name = stack[i].name
+                switch name {
+                case "strong", "b", "th": style.insert(.stronglyEmphasized)
+                case "em", "i": style.insert(.emphasized)
+                case "pre", "code": style.insert(.code)
+                case "s", "del": style.insert(.strikethrough)
+                case "blockquote" where separator == "\n": prefix += "› "
+                default:
+                    if let level = headings[name] {
+                        heading = level
+                        style.insert(.stronglyEmphasized)
+                    }
+                }
+                if let marker = stack[i].marker {
+                    // An empty first cell must not join this row to the previous one.
+                    if (name == "td" || name == "th") && stack[i - 1].openedAt != runs { prefix = "" }
+                    prefix += marker
+                    stack[i].marker = nil
+                }
+            }
+            bytes += prefix.utf8.count + chunk.utf8.count
+            guard bytes <= byteLimit, runs < 2048 else { throw invalid }
+            runs += 1
+            var run = AttributedString(prefix + chunk)
+            if let heading { run[ReadingHeading.self] = heading }
             if !style.isEmpty { run.inlinePresentationIntent = style }
             text.append(run)
-            separator = spaceAfter ? " " : ""
+            if !chunk.isEmpty { hasText = true }
+            separator = ""
         }
-        guard stack.isEmpty, runs > 0 else { throw invalid }
-        return text
+    }
+
+    // Consume all serialized attributes without keeping URLs, CSS, titles or
+    // capability parameters. Only a bounded literal description can escape.
+    private static func description(_ attributes: ArraySlice<UInt8>, image: Bool) throws -> String? {
+        var rest = attributes
+        var seen = Set<String>()
+        var alt: String?
+        while !rest.isEmpty {
+            guard rest.first == 32 else { throw invalid }
+            let key = rest.dropFirst().prefix { (97...122).contains($0) || $0 == 45 }
+            guard (1...32).contains(key.count), seen.count < 32,
+                  rest[key.endIndex...].starts(with: [61, 34]) else { throw invalid }
+            let name = String(decoding: key, as: UTF8.self)
+            guard seen.insert(name).inserted else { throw invalid }
+            let value = rest[(key.endIndex + 2)...]
+            guard let close = value.firstIndex(of: 34) else { throw invalid }
+            if image && name == "alt" && close - value.startIndex <= 512 {
+                alt = imageLabel(entities(value[..<close]))
+            }
+            rest = value[(close + 1)...]
+        }
+        return alt
+    }
+
+    private static func imageLabel(_ value: String) -> String? {
+        guard value.utf8.count <= 160, value.unicodeScalars.count <= 80 else { return nil }
+        var word = 0
+        var hasLetter = false
+        for scalar in value.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .otherLetter, .modifierLetter:
+                hasLetter = true
+            case .decimalNumber, .nonspacingMark, .spacingMark: break
+            default:
+                guard " ,、，&'–—".unicodeScalars.contains(scalar) else { return nil }
+            }
+            // Exclude opaque identifiers, including bare base64url signatures.
+            word = scalar.isASCII && scalar != " " ? word + 1 : 0
+            guard word <= 24 else { return nil }
+        }
+        let words = value.split(separator: " ")
+        guard hasLetter, !words.contains(where: { ["cid", "http", "https", "mailto"].contains($0.lowercased()) })
+        else { return nil }
+        return words.joined(separator: " ")
     }
 
     // Decode once, after tokenization. Escaped markup stays literal.
-    private static func entities(_ source: Substring) -> String {
+    private static func entities(_ source: ArraySlice<UInt8>) -> String {
         let named = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
         var result = ""
-        var rest = source[...]
-        while let amp = rest.firstIndex(of: "&") {
-            result += rest[..<amp]
-            rest = rest[rest.index(after: amp)...]
-            guard let end = rest.prefix(12).firstIndex(of: ";") else { result += "&"; continue }
-            let key = String(rest[..<end])
+        var rest = source
+        while let amp = rest.firstIndex(of: 38) {
+            result += String(decoding: rest[..<amp], as: UTF8.self)
+            rest = rest[(amp + 1)...]
+            guard let end = rest.prefix(12).firstIndex(of: 59) else { result += "&"; continue }
+            let key = String(decoding: rest[..<end], as: UTF8.self)
             if let value = named[key] { result += value }
             else if key.hasPrefix("#") {
                 let hex = key.hasPrefix("#x") || key.hasPrefix("#X")
@@ -116,9 +231,9 @@ enum InboundFormatting {
                       let scalar = Unicode.Scalar(value), value > 0 else { result += "&"; continue }
                 result.unicodeScalars.append(scalar)
             } else { result += "&"; continue }
-            rest = rest[rest.index(after: end)...]
+            rest = rest[(end + 1)...]
         }
-        return result + rest
+        return result + String(decoding: rest, as: UTF8.self)
     }
 }
 #endif

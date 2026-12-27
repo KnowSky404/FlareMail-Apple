@@ -129,7 +129,8 @@ public final class OfflineReadPresentation {
               let page, page.messages.indices.contains(selection), page.messages[selection].id == rowID
         else { return nil }
         let result = try await client.formattedInbound(page.messages[selection])
-        guard offersFormatting, request == pageToken, !Task.isCancelled else { return nil }
+        guard offersFormatting, request == pageToken, self.selection == selection,
+              self.page?.messages[selection].id == rowID, !Task.isCancelled else { return nil }
         return result
     }
 
@@ -181,7 +182,9 @@ public final class OfflineReadPresentation {
             case .inbound:
                 let detail = try await client.inboundDetail(for: row)
                 text = detail.body
-                advertisedHTML = detail.hasHTML
+                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+                advertisedHTML = query?.isEmpty != false && row.allowsFormatting(detail)
+                #endif
                 recipient = detail.envelopeRecipient
                 metadata = detail.attachments
                 omittedAttachments = detail.hasOmittedAttachments

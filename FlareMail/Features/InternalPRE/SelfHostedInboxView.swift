@@ -1721,13 +1721,19 @@ struct SelfHostedInboxView: View {
 
     private func formatting(for route: ReaderRoute) -> NativeMailReader.Formatting? {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        guard route.reader.offersFormatting, phase(for: route).isReady,
-              scopedSummary(route)?.source == .inbound else { return nil }
-        let token = route.reader.fixtureTriagePageToken
-        return .init(token: token) {
-            guard readerRoute?.id == route.id, phase(for: route).isReady else { return nil }
+        let token = route.reader.fixtureTriagePageToken, scope = route.model.formattingScope
+        func current() -> Bool {
+            scenePhase == .active && workspaceTab == .mail && !folderDrawerOpen && !editorPresentationBusy &&
+            !showFixtureChoices && route.model.binaryExport == nil && readerRoute?.id == route.id &&
+            route.model.formattingScope == scope && route.reader.fixtureTriagePageToken == token &&
+            route.reader.offersFormatting && phase(for: route).isReady &&
+            scopedSummary(route)?.source == .inbound && route.query.isEmpty
+        }
+        guard current() else { return nil }
+        return .init(token: .init(route: route.id, page: token, scope: scope)) {
+            guard current(), !Task.isCancelled else { return nil }
             let text = await route.model.formattedText(rowID: route.rowID, pageToken: token)
-            guard readerRoute?.id == route.id, phase(for: route).isReady else { return nil }
+            guard current(), !Task.isCancelled else { return nil }
             return text
         }
         #else
