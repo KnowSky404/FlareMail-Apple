@@ -86,9 +86,10 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
                                                  unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false,
-                                                 binary: Bool = false, structured: Bool = false) -> XCUIApplication {
+                                                 binary: Bool = false, structured: Bool = false, inlineReading: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if structured { app.launchArguments.append("--fixture-structured-reading") }
+        if inlineReading { app.launchArguments.append("--fixture-inline-reading") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
         if layoutAudit { app.launchArguments.append("--fixture-layout-audit") }
         if inboundFile { app.launchArguments += ["--fixture-inbound-file"] }
@@ -688,6 +689,58 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 8))
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         XCTAssertFalse(result.exists || app.staticTexts["mail-technical-id"].exists)
+    }
+
+    @MainActor func testInlineReadingRequiresSelectionAndClearsOnBackground() throws {
+        let app = launchReadOnlyFixture(inlineReading: true)
+        let row = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let plain = app.staticTexts["mail-reader-body"]
+        let slot = app.buttons["mail-inline-slot-0"]
+        let picture = app.descendants(matching: .any)["mail-inline-image"].firstMatch
+        let check = app.buttons["Check embedded images"]
+        XCTAssertTrue(plain.waitForExistence(timeout: 8))
+        XCTAssertFalse(slot.exists || picture.exists)
+        XCTAssertTrue(check.isHittable)
+        check.tap()
+        XCTAssertTrue(slot.waitForExistence(timeout: 8))
+        XCTAssertEqual(slot.label, "View image 1 · PNG")
+        XCTAssertEqual(app.staticTexts["mail-formatted-body"].label, "Library card\n[▧ 1]")
+        XCTAssertFalse(plain.exists || picture.exists || app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+        XCTAssertTrue(slot.isHittable)
+        slot.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 8))
+        XCTAssertEqual(picture.label, "Embedded image 1")
+        XCTAssertFalse(slot.exists || app.links.firstMatch.exists || app.webViews.firstMatch.exists)
+        app.buttons["Show plain text"].tap()
+        XCTAssertTrue(plain.waitForExistence(timeout: 5))
+        XCTAssertFalse(picture.exists || slot.exists)
+        check.tap()
+        XCTAssertTrue(slot.waitForExistence(timeout: 5))
+        slot.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(plain.waitForExistence(timeout: 8))
+        XCTAssertFalse(picture.exists || slot.exists || app.staticTexts["mail-formatted-body"].exists)
+    }
+
+    @MainActor func testInlineTamperKeepsPlainBody() {
+        let app = launchReadOnlyFixture(tamper: true, inlineReading: true)
+        let first = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.tap()
+        let check = app.buttons["Check embedded images"]
+        XCTAssertTrue(check.waitForExistence(timeout: 8))
+        check.tap()
+        let slot = app.buttons["mail-inline-slot-0"]
+        XCTAssertTrue(slot.waitForExistence(timeout: 8))
+        slot.tap()
+        XCTAssertTrue(app.staticTexts["Embedded images unavailable. Showing plain text."].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["mail-inline-image"].firstMatch.exists || slot.exists)
+        XCTAssertEqual(app.staticTexts["mail-reader-body"].label, "The book is at the front desk through Sunday.")
     }
 
     @MainActor func testStructuredReadingIsInertAndClearsOnBackground() throws {

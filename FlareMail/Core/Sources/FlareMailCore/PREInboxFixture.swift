@@ -711,6 +711,7 @@ extension SelfHostedInbox {
 
     public static func expiredDraftUIFixture(origin: SelfHostedOrigin) throws -> SelfHostedInbox {
         let organize = OrganizationFixture()
+        let inlineReading = InlineReadingFixture()
         let composition = CompositionFixture()
         let restore = RestoreUIFixture()
         let versions = DraftVersionFixture()
@@ -721,6 +722,10 @@ extension SelfHostedInbox {
         let session = try PREPasswordSession(origin: origin.url, searchNow: { 1_700_000_000 }) { request in
             guard let url = request.url, origin.contains(url) else { return .init(status: 403, body: Data()) }
             if url.path == "/api/workspace/session" { return try await fixture.exchange(request) }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-inline-reading"),
+               let reply = inlineReading.response(request, tamper: ProcessInfo.processInfo.arguments.contains("--fixture-file-tamper")) {
+                return reply
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-binary-export") {
                 return ExportFixture.reply(request)
             }
