@@ -2,6 +2,7 @@
 """Read-only SemVer and native Apple artifact preflight for FlareMail-Apple."""
 
 import argparse
+import json
 import os
 import plistlib
 import re
@@ -115,12 +116,95 @@ def load_private_host_denylist(path):
         raise ValueError(PRIVATE_DENYLIST_ERROR) from None
 
 
+# Library code can survive dead stripping even when the app root is gated.
+# Keep fixture indicators distinct from the ordinary app's intentional demo.
+TEST_ONLY = (
+    "PREInboxFixture", "FixtureService", "internal-test-fixture", "FixtureUI.strings",
+    "Sign in to the fixture", "Internal PRE Fixture", "synthetic-only", "Practice drafting",
+    "Mark test message unread", "Save test draft", "Synthetic test connection",
+    "--fixture-", "--draft-simulation", "DraftSimulationReceipt-v1",
+    "/api/workspace/composition/v1/send", "FM_SIM_ORIGIN", "--verify-storage-probe",
+)
+OFFLINE_ONLY = (
+    "OfflineDemoUI.strings", "OfflineDemoUI.xcstrings", "Offline demo", "Read-only demo",
+    "Read-only sample messages", "End demo session", "Demo session ended", "Try read-only demo",
+    "Star sample message", "Unstar sample message", "Starred sample message", "Sample identity",
+    "All sample identities", "Show all sample identities", "All sample folders", "No sample messages",
+    "No matching sample mail for this identity", "Related sample messages", "Search looked in all sample folders.",
+    "BundledReadDemo", "OfflineMailbox", "read-demo.example", "bundled-fixture",
+    "synthetic+second", "email:demo-inbound", "email:demo-archive", "demo-delivery-issue",
+    "library-reader", "hold.42@demo.example", "Your library hold is ready", "desk@juniper.example",
+)
+
+
+def catalog_keys(table):
+    path = ROOT / "FlareMail" / "Resources" / (table + ".xcstrings")
+    return set(json.loads(path.read_text(encoding="utf-8"))["strings"])
+
+
+def compiled_keys(path):
+    # This target compiles catalogs to plist .strings files. Compare complete
+    # keys: "Retry" or "Read status" may occur inside a legitimate sentence.
+    try:
+        with path.open("rb") as stream:
+            table = plistlib.load(stream)
+        if not isinstance(table, dict):
+            raise ValueError
+        return set(table)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        raise ValueError("cannot verify compiled localization table") from None
+
+
+def verify_release_contents(app, *, online, private_hosts=()):
+    """Scan the actual executable and resources, including binary .strings keys."""
+    excluded_keys = catalog_keys("FixtureUI")
+    markers = TEST_ONLY
+    if online:
+        excluded_keys.update(catalog_keys("OfflineDemoUI"))
+        markers += OFFLINE_ONLY + normalize_private_hosts(private_hosts)
+    needles = tuple(marker.lower().encode("ascii") for marker in markers)
+    overlap = max(map(len, needles)) - 1
+
+    def check(data):
+        # The markers are ASCII, also present in UTF-16 LE/BE resources.
+        normalized = data.replace(b"\0", b"").lower()
+        if any(needle in normalized for needle in needles):
+            raise ValueError("release bundle contains an excluded marker")
+        return normalized[-overlap:]
+
+    def visit(folder):
+        for entry in folder.iterdir():
+            check(os.fsencode(entry.name))
+            mode = entry.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                visit(entry)
+            elif stat.S_ISREG(mode):
+                with entry.open("rb") as stream:
+                    tail = b""
+                    while chunk := stream.read(256 * 1024):
+                        tail = check(tail + chunk)
+                if entry.suffix == ".strings" and compiled_keys(entry) & excluded_keys:
+                    raise ValueError("release bundle contains an excluded marker")
+            else:
+                raise ValueError("unexpected nonregular release bundle entry")
+
+    try:
+        if not stat.S_ISDIR(app.lstat().st_mode):
+            raise ValueError("expected a regular app directory")
+        visit(app)
+    except OSError:
+        raise ValueError("cannot inspect release bundle") from None
+
+
 def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=False, outbound=False):
     """Artifact sentinel check, supplemental to independent source review."""
     private_hosts = normalize_private_hosts(private_hosts)
     lower_strings, lower_imports = strings.lower(), imports.lower()
     if any(host in lower_strings or host in lower_imports for host in private_hosts):
         raise ValueError("artifact contains a private-host exclusion")
+    if any(marker.lower() in lower_strings or marker.lower() in lower_imports
+           for marker in TEST_ONLY + OFFLINE_ONLY):
+        raise ValueError("online executable contains a fixture or offline demo marker")
     required = {
         "address entry": "HTTPS service address",
         "inbound-only route": "/detail",
@@ -183,6 +267,7 @@ def verify_self_hosted_profile(strings, imports, *, private_hosts=(), feature=Fa
 
 
 def verify_self_hosted_app(app, market, build, *, private_hosts=(), feature=False, outbound=False):
+    verify_release_contents(app, online=True, private_hosts=private_hosts)
     with (app / "Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     verify_bundle(info, market, build)
@@ -246,9 +331,13 @@ def verify_privacy_manifest(app, *, feature=False, outbound=False):
 
 
 def verify_ordinary_bundle(app, market, build):
+    verify_release_contents(app, online=False)
     with (app / "Info.plist").open("rb") as stream:
         verify_bundle(plistlib.load(stream), market, build)
     verify_privacy_manifest(app)
+    table = app / "zh-Hans.lproj" / "OfflineDemoUI.strings"
+    if not catalog_keys("OfflineDemoUI").issubset(compiled_keys(table)):
+        raise ValueError("ordinary release is missing offline demo localizations")
 
 
 def main():

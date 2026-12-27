@@ -117,7 +117,7 @@ require a local file outside the repository with one literal ASCII DNS
 hostname per line (including every prior private test or PRE hostname).
 Keep this file private and untracked; never put its contents in a command
 line, PR, log, fixture or release artifact. Missing, empty or invalid files
-fail closed; the executable's strings and imported symbols are both checked
+fail closed; executable strings, imported symbols and raw bundle resources are checked
 without revealing excluded values. Generic fixture sentinels remain built in.
 Use synthetic `.invalid` hostnames only for synthetic test runs. The version-only
 preflight does not require this file. This check cannot infer whether the
@@ -142,7 +142,7 @@ Run the dedicated UI smoke without adding it to the normal application scheme:
 
 ```sh
 xcodebuild -project FlareMail.xcodeproj -scheme FlareMailFixture \
-  -xcconfig Config/FixtureInternal.xcconfig \
+  -configuration Debug -xcconfig Config/FixtureInternal.xcconfig \
   -destination 'platform=iOS Simulator,id=<disposable simulator ID>' \
   -only-testing:FlareMailFixtureUITests/PREInboxFixtureUITests \
   -parallel-testing-enabled NO test
@@ -151,3 +151,26 @@ xcodebuild -project FlareMail.xcodeproj -scheme FlareMailFixture \
 The native AppIcon adapts the owner-approved [Web favicon](https://github.com/KnowSky404/FlareMail/blob/9e0dbaac2a0724c13f33dc9f776c5d6d468a7d46/static/favicon.svg):
 the existing orange mark is drawn on an opaque graphite tile. To regenerate,
 run `swift scripts/render_app_icon.swift FlareMail/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
+
+## R4 · Release fixture isolation, revision 2
+
+The native release lead owns one change (C2/R3) on the reviewed #103 tree.
+Only compilation boundaries, localization resources and artifact
+validation change. Preserve the #103 reader, real HTTPS setup, mailbox
+permissions, outbound interlock, version and signing. No server changes.
+
+* **R4-1** Keep the ordinary offline mailbox, sample identities and read demo.
+  Only this product ships the separate OfflineDemoUI table. Online profiles
+  exclude that catalog from the resource build. Keep shared actions in
+  Localizable. Omit the synthetic login service and FixtureUI table from every
+  iOS Release. The SwiftPM host suite and dedicated Debug simulator fixtures
+  must still work, including Chinese UI on both the offline and test screens.
+* **R4-2** Exclude the offline mailbox and bundled transport from all three
+  online Release profiles. Inspect each actual app, including embedded
+  resources, for fixture code, demonstration payloads, test-only labels and
+  private hosts. Preserve normal translations, the address review screen,
+  profile-specific permissions and the exact privacy manifest.
+* **R4-3** Reject contaminated packages without printing excluded hosts or
+  file contents. Test both positive and negative controls. Repeat checks on
+  the signed archive and exported app before distribution. An unsigned local
+  pass does not establish signing, deployment or device acceptance.

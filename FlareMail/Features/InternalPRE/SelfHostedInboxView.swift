@@ -511,12 +511,12 @@ struct SelfHostedInboxView: View {
             Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
             }
             #else
-            Button(target.read ? LocalizedStringKey("Mark test message unread") : LocalizedStringKey("Mark test message read")) {
+            Button(target.read ? fixtureLabel("Mark test message unread") : fixtureLabel("Mark test message read")) {
                 runFixtureChoice(target.read ? .unread : .read, target: target)
             }
-            Button("Star test message") { runFixtureChoice(.star, target: target) }
-            Button("Unstar test message") { runFixtureChoice(.unstar, target: target) }
-            Button("Archive test message") { runFixtureChoice(.archive, target: target) }
+            Button(fixtureLabel("Star test message")) { runFixtureChoice(.star, target: target) }
+            Button(fixtureLabel("Unstar test message")) { runFixtureChoice(.unstar, target: target) }
+            Button(fixtureLabel("Archive test message")) { runFixtureChoice(.archive, target: target) }
             #endif
             }
             Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
@@ -529,7 +529,7 @@ struct SelfHostedInboxView: View {
                   : target.folder == .inbox && target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID)
                   ? "\n" + String(localized: "Read status was not confirmed. An earlier server request may still finish.") : ""))
             #else
-            Text("Only this synthetic message can be changed.")
+            Text(fixtureLabel("Only this synthetic message can be changed."))
             #endif
         }
         #endif
@@ -841,10 +841,10 @@ struct SelfHostedInboxView: View {
                 .listRowBackground(FlareMailDesign.surface)
                 #elseif FLAREMAIL_SELF_HOSTED_UI_TEST
                 Section {
-                    landingHeader("Draft practice", description: "Synthetic draft practice. No real mailbox is modified.",
+                    landingHeader(fixtureLabel("Draft practice"), description: fixtureLabel("Synthetic draft practice. No real mailbox is modified."),
                                   symbol: "doc.text")
                     Button(action: { showPracticeDraft = true }) {
-                        FlareMailPrimaryActionLabel("Practice drafting")
+                        FlareMailPrimaryActionLabel(fixtureLabel("Practice drafting"))
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -963,7 +963,7 @@ struct SelfHostedInboxView: View {
                 .listRowBackground(FlareMailDesign.surface)
                 #elseif FLAREMAIL_SELF_HOSTED_UI_TEST
                 Section("Mailbox access") {
-                    feedbackRow("Synthetic test connection", symbol: "testtube.2", tone: FlareMailDesign.secondaryText)
+                    feedbackRow(fixtureLabel("Synthetic test connection"), symbol: "testtube.2", tone: FlareMailDesign.secondaryText)
                 }
                 .listRowBackground(FlareMailDesign.surface)
                 #else
@@ -1335,8 +1335,8 @@ struct SelfHostedInboxView: View {
                 if model.fixtureTriageStatus == .pending { Text("Updating message…") }
                 if model.fixtureTriageStatus == .confirmed { Text("Message updated.") }
                 #else
-                if model.fixtureTriageStatus == .pending { Text("Updating test message…") }
-                if model.fixtureTriageStatus == .confirmed { Text("Test message updated.") }
+                if model.fixtureTriageStatus == .pending { Text(fixtureLabel("Updating test message…")) }
+                if model.fixtureTriageStatus == .confirmed { Text(fixtureLabel("Test message updated.")) }
                 #endif
                 if model.fixtureTriageStatus == .unconfirmed { Text("Update not confirmed. No automatic retry.") }
             }
@@ -1848,7 +1848,7 @@ struct SelfHostedInboxView: View {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         return "Change this Inbox message?"
         #else
-        return "Test message actions"
+        return fixtureLabel("Test message actions")
         #endif
     }
 
@@ -1856,7 +1856,7 @@ struct SelfHostedInboxView: View {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         "Message actions"
         #else
-        "Test actions"
+        fixtureLabel("Test actions")
         #endif
     }
 
@@ -2902,7 +2902,7 @@ private struct SaveDraftPracticeView: View {
     private var saveControls: some View {
         Group {
             Button(action: save) {
-                FlareMailPrimaryActionLabel("Save test draft")
+                FlareMailPrimaryActionLabel(fixtureLabel("Save test draft"))
             }
             .buttonStyle(.borderedProminent)
             .disabled(busy || state == .saved || state == .conflict || state == .uncertain || !size.fits)
@@ -2913,12 +2913,12 @@ private struct SaveDraftPracticeView: View {
     @ViewBuilder private var statusView: some View {
         switch state {
         case .editing: EmptyView()
-        case .saving: ProgressView("Saving test draft…")
-        case .saved: DraftFeedback("Test draft saved in memory.", symbol: "checkmark.circle", tone: FlareMailDesign.success)
+        case .saving: ProgressView(fixtureLabel("Saving test draft…"))
+        case .saved: DraftFeedback(fixtureLabel("Test draft saved in memory."), symbol: "checkmark.circle", tone: FlareMailDesign.success)
         case .conflict:
-            DraftFeedback("A newer test draft exists. Your text is still here.", symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
-            Button("Reload newer test draft") { showReload = true }
-        case .reloading: ProgressView("Reloading test draft…")
+            DraftFeedback(fixtureLabel("A newer test draft exists. Your text is still here."), symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+            Button(fixtureLabel("Reload newer test draft")) { showReload = true }
+        case .reloading: ProgressView(fixtureLabel("Reloading test draft…"))
         case .uncertain: DraftFeedback("Save could not be confirmed. No automatic retry.", symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
         }
     }
@@ -2953,7 +2953,7 @@ private struct SaveDraftPracticeView: View {
         NavigationStack {
             Form {
                 Section {
-                    DraftFeedback("Synthetic test only. Saves are in memory and never sent.",
+                    DraftFeedback(fixtureLabel("Synthetic test only. Saves are in memory and never sent."),
                                   symbol: "testtube.2", tone: FlareMailDesign.secondaryText)
                 }
                 .listRowBackground(FlareMailDesign.surface)
@@ -2983,7 +2983,7 @@ private struct SaveDraftPracticeView: View {
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Save Draft Practice")
+            .navigationTitle(fixtureLabel("Save Draft Practice"))
             .onChange(of: subject) { if state == .saved { state = .editing } }
             .onChange(of: bodyText) { if state == .saved { state = .editing } }
             .toolbar {
@@ -2996,12 +2996,12 @@ private struct SaveDraftPracticeView: View {
                         .accessibilityIdentifier("draft-keyboard-done")
                 }
             }
-            .alert("Replace your current text with the newer test draft?", isPresented: $showReload) {
+            .alert(fixtureLabel("Replace your current text with the newer test draft?"), isPresented: $showReload) {
                 Button("Replace with newer text", role: .destructive, action: reload)
                 Button("Keep my text", role: .cancel) {}
             }
-            .confirmationDialog("Discard this disposable test draft?", isPresented: $showClose, titleVisibility: .visible) {
-                Button("Discard test draft", role: .destructive) {
+            .confirmationDialog(fixtureLabel("Discard this disposable test draft?"), isPresented: $showClose, titleVisibility: .visible) {
+                Button(fixtureLabel("Discard test draft"), role: .destructive) {
                     if let practice { Task { await practice.retire() } }
                     dismiss()
                 }
@@ -3023,7 +3023,7 @@ private struct OfflineDraftPracticeView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Practice with synthetic data only. Nothing is saved or sent.")
+                    Text(fixtureLabel("Practice with synthetic data only. Nothing is saved or sent."))
                     LabeledContent("From", value: "reader@demo.example")
                     recipient("To", value: $draft.to)
                     recipient("Cc", value: $draft.cc)
@@ -3037,14 +3037,14 @@ private struct OfflineDraftPracticeView: View {
                     Button("Check draft fields") { issues = draft.issues() }
                     if let issues {
                         if issues.isEmpty {
-                            Text("No field errors. This practice draft has not been saved or sent.")
+                            Text(fixtureLabel("No field errors. This practice draft has not been saved or sent."))
                         } else {
                             ForEach(issues, id: \.self) { Text(message($0)) }
                         }
                     }
                 }
             }
-            .navigationTitle("Practice draft")
+            .navigationTitle(fixtureLabel("Practice draft"))
             .onChange(of: draft) { issues = nil }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -3057,7 +3057,7 @@ private struct OfflineDraftPracticeView: View {
                     }
                 }
             }
-            .confirmationDialog("Discard this practice draft?", isPresented: $discard, titleVisibility: .visible) {
+            .confirmationDialog(fixtureLabel("Discard this practice draft?"), isPresented: $discard, titleVisibility: .visible) {
                 Button("Discard draft", role: .destructive) {
                     draft = OfflineComposeDraft()
                     dismiss()

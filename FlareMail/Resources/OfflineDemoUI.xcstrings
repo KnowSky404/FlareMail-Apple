@@ -1,0 +1,129 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Star sample message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "为示例邮件加星标" } } } },
+    "Unstar sample message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "取消示例邮件星标" } } } },
+    "Starred sample message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已加星标的示例邮件" } } } },
+    "No matching unread messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "没有符合条件的未读邮件" } }
+      }
+    },
+    "Show all messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "显示全部邮件" } }
+      }
+    },
+    "Read status" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "阅读状态" } }
+      }
+    },
+    "Search looks in this mailbox only." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅在当前邮箱文件夹中搜索。" } }
+      }
+    },
+    "Try read-only demo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "体验只读演示" } }
+      }
+    },
+    "Read-only demo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "只读演示" } }
+      }
+    },
+    "Demo session ended" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "演示会话已结束" } }
+      }
+    },
+    "End demo session" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "结束演示会话" } }
+      }
+    },
+    "Could not load messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法加载邮件" } }
+      }
+    },
+    "Loading messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在加载邮件" } }
+      }
+    },
+    "No matching sample mail for this identity" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "这个示例身份没有符合条件的邮件" } }
+      }
+    },
+    "Show all sample identities" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "显示全部示例身份" } }
+      }
+    },
+    "Sample identity" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "示例身份" } }
+      }
+    },
+    "All sample identities" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部示例身份" } }
+      }
+    },
+    "Search scope" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "搜索范围" } }
+      }
+    },
+    "Current folder" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当前文件夹" } }
+      }
+    },
+    "All sample folders" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "全部示例文件夹" } }
+      }
+    },
+    "Search looked in all sample folders." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已搜索全部示例文件夹。" } }
+      }
+    },
+    "Related sample messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "关联示例邮件" } }
+      }
+    },
+    "Retry" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重试" } }
+      }
+    },
+    "No sample messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂无示例邮件" } }
+      }
+    },
+    "No matching messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "未找到匹配的邮件" } }
+      }
+    },
+    "Offline demo" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "离线演示" } }
+      }
+    },
+    "Read-only sample messages" : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "只读示例邮件" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

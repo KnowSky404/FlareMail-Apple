@@ -1,3 +1,4 @@
+#if !FLAREMAIL_SELF_HOSTED || (os(macOS) && SWIFT_PACKAGE) || (DEBUG && targetEnvironment(simulator) && (FLAREMAIL_INTERNAL_FEATURE_UI_TEST || FLAREMAIL_OUTBOUND_EDITOR_UI_TEST))
 import Foundation
 
 extension OfflineReadPresentation {
@@ -302,3 +303,4 @@ enum BundledReadDemo {
         try .init(status: 200, data: JSONEncoder().encode(Envelope(data: payload)))
     }
 }
+#endif

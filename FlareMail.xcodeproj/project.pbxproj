@@ -11,6 +11,8 @@
 		F10000000000000000000103 /* MessageDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000203 /* MessageDetailView.swift */; };
 		F10000000000000000000104 /* DemoNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000204 /* DemoNotice.swift */; };
 		F10000000000000000000105 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000205 /* Localizable.xcstrings */; };
+		F10000000000000000000119 /* FixtureUI.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000219 /* FixtureUI.xcstrings */; };
+		F10000000000000000000120 /* OfflineDemoUI.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000220 /* OfflineDemoUI.xcstrings */; };
 		F10000000000000000000106 /* FlareMailCore in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000702 /* FlareMailCore */; };
 		F10000000000000000000107 /* PREInboxFixtureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000207 /* PREInboxFixtureView.swift */; };
 		F10000000000000000000108 = {isa = PBXBuildFile; fileRef = F10000000000000000000208; };
@@ -29,6 +31,8 @@
 		F10000000000000000000203 /* MessageDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/Reader/MessageDetailView.swift; sourceTree = "<group>"; };
 		F10000000000000000000204 /* DemoNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/DemoNotice.swift; sourceTree = "<group>"; };
 		F10000000000000000000205 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Resources/Localizable.xcstrings; sourceTree = "<group>"; };
+		F10000000000000000000219 /* FixtureUI.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Resources/FixtureUI.xcstrings; sourceTree = "<group>"; };
+		F10000000000000000000220 /* OfflineDemoUI.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Resources/OfflineDemoUI.xcstrings; sourceTree = "<group>"; };
 		F10000000000000000000206 /* FlareMail.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FlareMail.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000000000000000000207 /* PREInboxFixtureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Features/InternalPRE/PREInboxFixtureView.swift; sourceTree = "<group>"; };
 		F10000000000000000000208 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlareMailFixtureUITests/PREInboxFixtureUITests.swift; sourceTree = "<group>"; };
@@ -72,6 +76,8 @@
 				F10000000000000000000203 /* MessageDetailView.swift */,
 				F10000000000000000000204 /* DemoNotice.swift */,
 				F10000000000000000000205 /* Localizable.xcstrings */,
+				F10000000000000000000219 /* FixtureUI.xcstrings */,
+				F10000000000000000000220 /* OfflineDemoUI.xcstrings */,
 				F10000000000000000000210 /* Assets.xcassets */,
 				F10000000000000000000207 /* PREInboxFixtureView.swift */,
 				F10000000000000000000211 /* SelfHostedInboxView.swift */,
@@ -129,7 +135,7 @@
 		F10000000000000000000403 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (F10000000000000000000105 /* Localizable.xcstrings in Resources */, F10000000000000000000109 /* Assets.xcassets in Resources */, F10000000000000000000112 /* PrivacyInfo.xcprivacy in Resources */,);
+			files = (F10000000000000000000120 /* OfflineDemoUI.xcstrings in Resources */, F10000000000000000000119 /* FixtureUI.xcstrings in Resources */, F10000000000000000000105 /* Localizable.xcstrings in Resources */, F10000000000000000000109 /* Assets.xcassets in Resources */, F10000000000000000000112 /* PrivacyInfo.xcprivacy in Resources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -192,6 +198,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CURRENT_PROJECT_VERSION = 2;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) $(FLAREMAIL_OFFLINE_EXCLUSIONS)";
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "$(inherited) FixtureUI.xcstrings $(FLAREMAIL_OFFLINE_EXCLUSIONS)";
 				FLAREMAIL_PRIVACY_PROFILE = Standard;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -215,6 +223,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CURRENT_PROJECT_VERSION = 2;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(inherited) FixtureUI.xcstrings $(FLAREMAIL_OFFLINE_EXCLUSIONS)";
 				FLAREMAIL_PRIVACY_PROFILE = Standard;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

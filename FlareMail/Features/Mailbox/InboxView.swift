@@ -1,3 +1,4 @@
+#if !FLAREMAIL_SELF_HOSTED && !FLAREMAIL_SELF_HOSTED_UI_TEST && !FLAREMAIL_INTERNAL_FIXTURE
 import FlareMailCore
 import SwiftUI
 
@@ -44,29 +45,29 @@ struct InboxView: View {
                     && mailbox.searchScope == load.searchScope
                     ? mailbox.state : .loading {
                 case .loading:
-                    ProgressView("Loading messages")
+                    ProgressView(offlineLabel("Loading messages"))
                 case .empty:
                     if load.identity != .all {
                         ContentUnavailableView {
-                            Label("No matching sample mail for this identity", systemImage: "at")
+                            Label(offlineLabel("No matching sample mail for this identity"), systemImage: "at")
                         } actions: {
-                            Button("Show all sample identities") { identity = .all }
+                            Button(offlineLabel("Show all sample identities")) { identity = .all }
                                 .buttonStyle(.borderless)
                             if !query.allSatisfy(\.isWhitespace) {
                                 Button("Clear search") { query = "" }
                                     .buttonStyle(.borderless)
                             }
                             if load.filter == .unread {
-                                Button("Show all messages") { filter = .all }
+                                Button(offlineLabel("Show all messages")) { filter = .all }
                                     .buttonStyle(.borderless)
                             }
                         }
                         .listRowSeparator(.hidden)
                     } else if load.filter == .unread {
                         ContentUnavailableView {
-                            Label("No matching unread messages", systemImage: "envelope.open")
+                            Label(offlineLabel("No matching unread messages"), systemImage: "envelope.open")
                         } actions: {
-                            Button("Show all messages") { filter = .all }
+                            Button(offlineLabel("Show all messages")) { filter = .all }
                                 .buttonStyle(.borderless)
                             if !query.allSatisfy(\.isWhitespace) {
                                 Button("Clear search") { query = "" }
@@ -75,16 +76,16 @@ struct InboxView: View {
                         }
                         .listRowSeparator(.hidden)
                     } else if query.allSatisfy(\.isWhitespace) {
-                        ContentUnavailableView("No sample messages", systemImage: "tray")
+                        ContentUnavailableView(offlineLabel("No sample messages"), systemImage: "tray")
                             .listRowSeparator(.hidden)
                     } else {
                         ContentUnavailableView {
-                            Label("No matching messages", systemImage: "magnifyingglass")
+                            Label(offlineLabel("No matching messages"), systemImage: "magnifyingglass")
                         } description: {
                             if load.searchScope == .allFolders {
-                                Text("Search looked in all sample folders.")
+                                Text("Search looked in all sample folders.", tableName: "OfflineDemoUI")
                             } else {
-                                Text("Search looks in this mailbox only.")
+                                Text("Search looks in this mailbox only.", tableName: "OfflineDemoUI")
                             }
                         } actions: {
                             Button("Clear search") { query = "" }
@@ -93,9 +94,9 @@ struct InboxView: View {
                     }
                 case .failed:
                     ContentUnavailableView {
-                        Label("Could not load messages", systemImage: "exclamationmark.circle")
+                        Label(offlineLabel("Could not load messages"), systemImage: "exclamationmark.circle")
                     } actions: {
-                        Button("Retry") { reload += 1 }
+                        Button(offlineLabel("Retry")) { reload += 1 }
                     }
                 case .messages(let messages):
                     ForEach(messages) { message in
@@ -123,7 +124,7 @@ struct InboxView: View {
                     }
                     .font(.subheadline)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Sample identity")
+                    .accessibilityLabel(Text("Sample identity", tableName: "OfflineDemoUI"))
                     .accessibilityValue(Text(verbatim: value))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
@@ -144,28 +145,28 @@ struct InboxView: View {
                                 Text(title(for: option)).tag(option)
                             }
                         }
-                        Picker("Sample identity", selection: $identity) {
+                        Picker(offlineLabel("Sample identity"), selection: $identity) {
                             ForEach(DemoIdentityScope.demoChoices, id: \.self) { scope in
                                 switch scope {
-                                case .all: Text("All sample identities").tag(scope)
+                                case .all: Text("All sample identities", tableName: "OfflineDemoUI").tag(scope)
                                 case .domain(let value), .address(let value):
                                     Text(verbatim: value).tag(scope)
                                 }
                             }
                         }
-                        Picker("Search scope", selection: $searchScope) {
-                            Text("Current folder").tag(DemoSearchScope.currentFolder)
-                            Text("All sample folders").tag(DemoSearchScope.allFolders)
+                        Picker(offlineLabel("Search scope"), selection: $searchScope) {
+                            Text("Current folder", tableName: "OfflineDemoUI").tag(DemoSearchScope.currentFolder)
+                            Text("All sample folders", tableName: "OfflineDemoUI").tag(DemoSearchScope.allFolders)
                         }
                         if folder != .sent || load.searchScope == .allFolders {
-                            Picker("Read status", selection: $filter) {
+                            Picker(offlineLabel("Read status"), selection: $filter) {
                                 Text("All messages").tag(DemoReadFilter.all)
                                 Text("Unread").tag(DemoReadFilter.unread)
                             }
                         }
                         Divider()
                         FlareMailAppearancePicker(storedValue: $appearancePreferenceRaw)
-                        Button("Try read-only demo") { showsReadDemo = true }
+                        Button(offlineLabel("Try read-only demo")) { showsReadDemo = true }
                     } label: {
                         Label("Mailbox", systemImage: "tray.2")
                     }
@@ -204,7 +205,7 @@ struct InboxView: View {
                 if starred {
                     Image(systemName: "star.fill")
                         .foregroundStyle(FlareMailDesign.star)
-                        .accessibilityLabel("Starred sample message")
+                        .accessibilityLabel(Text("Starred sample message", tableName: "OfflineDemoUI"))
                 }
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
@@ -225,8 +226,8 @@ struct InboxView: View {
                 mailbox.setStarred(!starred, id: message.id, in: source)
             } label: {
                 Label {
-                    if starred { Text("Unstar sample message") }
-                    else { Text("Star sample message") }
+                    if starred { Text("Unstar sample message", tableName: "OfflineDemoUI") }
+                    else { Text("Star sample message", tableName: "OfflineDemoUI") }
                 } icon: {
                     Image(systemName: starred ? "star.slash" : "star")
                 }
@@ -298,7 +299,7 @@ private struct BundledReadDemoView: View {
                 DemoNotice()
                 if let session {
                     if case .signedOut = session.state {
-                        Text("Demo session ended")
+                        Text("Demo session ended", tableName: "OfflineDemoUI")
                     } else {
                         Picker("Mailbox", selection: $folder) {
                             Text("Inbox").tag(ReadOnlyClient.Mailbox.inbox)
@@ -321,17 +322,17 @@ private struct BundledReadDemoView: View {
                             }
                         }
                         if case .loading = session.state {
-                            ProgressView("Loading messages")
+                            ProgressView(offlineLabel("Loading messages"))
                         } else if case .failed = session.state {
-                            Text("Could not load messages")
+                            Text("Could not load messages", tableName: "OfflineDemoUI")
                         }
-                        Button("End demo session") { Task { await session.signOut() } }
+                        Button(offlineLabel("End demo session")) { Task { await session.signOut() } }
                     }
                 } else {
-                    Text("Could not load messages")
+                    Text("Could not load messages", tableName: "OfflineDemoUI")
                 }
             }
-            .navigationTitle("Read-only demo")
+            .navigationTitle(offlineLabel("Read-only demo"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
@@ -348,3 +349,4 @@ private extension Array {
         indices.contains(index) ? self[index] : nil
     }
 }
+#endif

@@ -6,6 +6,8 @@
 
 ## 项目状态
 
+[发布检查](docs/RELEASE.md#r4--release-fixture-isolation-revision-2)保留普通离线版的示例邮箱。联网 Release 版本使用手动输入的 HTTPS 服务地址，合成登录界面仅用于专用 Debug 模拟器测试。
+
 独立的 [Debug 模拟器工作区](docs/DRAFT_SIMULATION.md) 使用本机 schema 51 合成服务，集中提供新建草稿、回复全部、转发、示例附件和最终核对。仅模拟网关可以受理确认，不投递邮件。
 
 [隐私清单说明](docs/FILE_PRIVACY.md) 列出各构建配置的文件访问范围。InternalFeature 和 InternalOutbound 共用文件检查，只有 InternalOutbound 包含发信功能。

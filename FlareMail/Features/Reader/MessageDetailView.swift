@@ -1,3 +1,4 @@
+#if !FLAREMAIL_SELF_HOSTED && !FLAREMAIL_SELF_HOSTED_UI_TEST && !FLAREMAIL_INTERNAL_FIXTURE
 import FlareMailCore
 import SwiftUI
 
@@ -46,7 +47,7 @@ struct MessageDetailView: View {
                     .font(.body)
                 if !related.isEmpty {
                     Divider()
-                    DisclosureGroup("Related sample messages") {
+                    DisclosureGroup(offlineLabel("Related sample messages")) {
                         ForEach(related) { hit in
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(verbatim: hit.message.subject)
@@ -75,3 +76,4 @@ struct MessageDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+#endif
