@@ -91,3 +91,37 @@ import Testing
         try InstanceProfile(origin: origin, username: "owner\n")
     }
 }
+
+@Test @MainActor func credentialRevocationWinsOverOtherSceneAndInFlightLogin() throws {
+    let name = "instance-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let vault = TestVault()
+    let store = InstanceDirectoryStore(defaults: defaults, vault: vault)
+    let origin = try SelfHostedOrigin("https://a.example")
+    let card = try store.remember(origin: origin, username: "owner", expectedID: nil, password: "old")
+    let sceneRevision = store.credentialRevision(for: card.id)
+    let pendingLoginRevision = store.credentialRevision(for: card.id)
+    #expect(try store.password(for: card) == "old")
+    try store.forget(card.id)
+    #expect(store.credentialRevision(for: card.id) != sceneRevision)
+    #expect(try store.password(for: card) == nil)
+    #expect(throws: InstanceDirectory.Failure.staleCredentialIntent) {
+        try store.remember(origin: origin, username: "owner", expectedID: card.id,
+            password: "old", expectedCredentialRevision: pendingLoginRevision)
+    }
+    #expect(throws: InstanceDirectory.Failure.staleCredentialIntent) {
+        try store.remember(origin: origin, username: "owner", expectedID: nil,
+            password: "parallel-add")
+    }
+    #expect(try store.password(for: card) == nil)
+    let currentRevision = store.credentialRevision(for: card.id)
+    _ = try store.remember(origin: origin, username: "owner", expectedID: card.id,
+        password: "explicit-new", expectedCredentialRevision: currentRevision)
+    #expect(try store.password(for: card) == "explicit-new")
+    #expect(throws: InstanceDirectory.Failure.staleCredentialIntent) {
+        try store.remember(origin: origin, username: "owner", expectedID: card.id,
+            password: nil, forgetPassword: true, expectedCredentialRevision: currentRevision)
+    }
+    #expect(try store.password(for: card) == "explicit-new")
+}
