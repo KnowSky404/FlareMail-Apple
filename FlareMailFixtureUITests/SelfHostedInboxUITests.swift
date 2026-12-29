@@ -3368,9 +3368,13 @@ final class SelfHostedInboxUITests: XCTestCase {
             password.tap(); password.typeText("synthetic-only")
             if remember {
                 let toggle = app.switches["remember-instance-password"]
-                if !toggle.isHittable { app.collectionViews.firstMatch.swipeUp() }
-                XCTAssertTrue(toggle.exists)
-                toggle.tap()
+                app.collectionViews.firstMatch.swipeUp()
+                XCTAssertTrue(toggle.isHittable)
+                // The AX switch may encompass the full labeled form row.
+                // Tap the actual trailing switch rather than its text label.
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+                let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
+                wait(for: [enabled], timeout: 4)
                 XCTAssertEqual(toggle.value as? String, "1")
             }
             let connect = app.buttons["Connect"]
@@ -3406,7 +3410,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Connect"].isEnabled, "Only the explicitly remembered password is loaded")
         XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
-        app.buttons["back-to-connections"].tap()
+        app.buttons["Connect"].tap()
+        XCTAssertTrue(app.staticTexts["mailbox-origin"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+        logout()
         let second = cards.matching(NSPredicate(format: "label CONTAINS %@", "second.synthetic.example")).firstMatch
         second.tap()
         XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://second.synthetic.example")
@@ -4016,6 +4023,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         let previousYear = app.buttons["Synthetic message 002"]
         XCTAssertTrue(previousYear.waitForExistence(timeout: 8))
         XCTAssertTrue((previousYear.value as? String ?? "").contains("2025"))
+        let origin = app.staticTexts["mailbox-origin"]
+        let visible = (1...15).filter { app.buttons[String(format: "Synthetic message %03d", $0)].isHittable }
+        print("CANDIDATE_MAILBOX firstY=\(first.frame.minY) originY=\(origin.frame.minY) visible=\(visible)")
         keepSyntheticScreenshot(app, name: "Large mailbox initial")
 
         let target = app.buttons["Synthetic message 020"]
