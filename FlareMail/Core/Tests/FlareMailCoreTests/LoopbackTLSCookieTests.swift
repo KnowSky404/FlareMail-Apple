@@ -413,6 +413,8 @@ func loopbackFailedRecoveryActualBoundedTransport() async throws {
     }
     let otherStatus = try await selection("unavailable")
     #expect(otherStatus.status == 503 && otherStatus.body.isEmpty)
+    let redirect = try await selection("redirect")
+    #expect(redirect.status == 302 && redirect.body.isEmpty)
     let sent = try await selection("conflict",kind:"message",folder:"sent")
     #expect(sent.status == 409 && sent.body.isEmpty)
     let detail = try await session.readServerDrafts(.active(id:"detail"))
@@ -421,6 +423,13 @@ func loopbackFailedRecoveryActualBoundedTransport() async throws {
         await #expect(throws:(any Error).self) { try await session.readServerDrafts(.active(id:id)) }
     }
     try await session.signOut()
+    // The dedicated anchor is for localhost only. Even another local
+    // address that reaches the same server is a different TLS host.
+    var wrongHost = URLComponents(url:origin.url,resolvingAgainstBaseURL:false)!
+    wrongHost.host = "127.0.0.1"
+    let rejected = try PREPasswordSession.loopbackFixture(origin:try #require(wrongHost.url),
+        delegate:TestAnchoredLoopback(cert))
+    await #expect(throws:(any Error).self) { try await rejected.signIn(username:"fixture",password:"synthetic-only") }
 }
 #endif
 
@@ -450,6 +459,16 @@ private final class TestAnchoredLoopback: NoRedirects, @unchecked Sendable {
                 audit?.append(method: method, path: url.path)
             }
         }
+    }
+
+    // AsyncBytes can deliver a task-scoped challenge. Apply the exact
+    // existing localhost-only anchored validation; never default-accept
+    // a wrong certificate/host or change the user's trust settings.
+    func urlSession(
+        _ session: URLSession,task: URLSessionTask,didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        urlSession(session,didReceive:challenge,completionHandler:completionHandler)
     }
 
     func urlSession(

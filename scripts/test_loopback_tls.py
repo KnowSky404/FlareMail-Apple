@@ -112,6 +112,8 @@ extendedKeyUsage = serverAuth
                 if content.get("ownerUserId") != "fixture" or target.get("addressId") != "addr" or target.get("domainId") != "domain":
                     return self.reply(400,{})
                 outcomes["selection"] += 1
+                if id == "redirect":
+                    return self.reply(302,{},[("Location","/redirect-trap")])
                 error = {"ok":False,"requestId":"fixture","error":{"code":"COMPOSITION_CONFLICT",
                     "message":"邮件、身份、附件或草稿版本不可用，请重新核对。"}}
                 if id == "malformed": error["error"]["code"] = "OTHER"
@@ -174,7 +176,7 @@ extendedKeyUsage = serverAuth
             server.shutdown()
             thread.join()
     if failed_recovery:
-        assert outcomes == Counter(fresh=1,signed_in=1,verified=1,mode=1,selection=6,active_detail=4,revoked=1), outcomes
+        assert outcomes == Counter(fresh=1,signed_in=1,verified=1,mode=1,selection=7,active_detail=4,revoked=1), outcomes
         print("Loopback HTTPS: exact bounded selection conflict, active-detail stream, schema discovery; no business writes.")
     else:
         assert outcomes == Counter(fresh=3, signed_in=2, verified=2, mailbox=2, metrics=2, detail=2, revoked=2, redirect_offer=1), outcomes

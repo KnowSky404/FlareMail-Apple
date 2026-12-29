@@ -1056,7 +1056,9 @@ extension PREPasswordSession {
                 if path == FailedDraftFileRecovery.ModeProbe.path || url.path == FailedDraftFileRecovery.ModeProbe.path {
                     #if !FLAREMAIL_DRAFT_SIMULATION && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
                     try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:accepted)
-                    let (stream,response) = try await session.bytes(for:request)
+                    // Explicitly use the existing no-redirect, default trust delegate
+                    // for AsyncBytes tasks, as well as the ephemeral session.
+                    let (stream,response) = try await session.bytes(for:request,delegate:delegate)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse,http.url == request.url else { throw Failure.invalidResponse }
                     guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
@@ -1096,7 +1098,9 @@ extension PREPasswordSession {
                 #if !FLAREMAIL_DRAFT_SIMULATION
                 if FailedDraftFileRecovery.ActiveDetailTransport.handles(request) {
                     try FailedDraftFileRecovery.ActiveDetailTransport.inspect(request,origin:accepted)
-                    let (stream,response) = try await session.bytes(for:request)
+                    // Explicitly use the existing no-redirect, default trust delegate
+                    // for AsyncBytes tasks, as well as the ephemeral session.
+                    let (stream,response) = try await session.bytes(for:request,delegate:delegate)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse,http.url == request.url else { throw Failure.invalidResponse }
                     guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
@@ -1143,7 +1147,12 @@ extension PREPasswordSession {
                     case "/api/workspace/collections/v1": maximum = 768 * 1024
                     default: maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
                     }
-                    let (stream, response) = try await session.bytes(for: request)
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    let scopedDelegate: NoRedirects? = path == FailedDraftFileRecovery.ConflictTransport.path ? delegate : nil
+                    let (stream,response) = try await session.bytes(for:request,delegate:scopedDelegate)
+                    #else
+                    let (stream,response) = try await session.bytes(for:request)
+                    #endif
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
                     let conflict = (url.path == "/api/workspace/composition/v1" || url.path == "/api/workspace/trash/restore/v1" ||
