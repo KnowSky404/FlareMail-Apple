@@ -3366,9 +3366,12 @@ final class SelfHostedInboxUITests: XCTestCase {
             username.tap(); username.typeText("fixture")
             let password = app.secureTextFields["Password"]
             password.tap(); password.typeText("synthetic-only")
+            let done = app.buttons["connection-keyboard-done"]
+            if done.isHittable { done.tap() }
+            else if app.keyboards.buttons["Done"].isHittable { app.keyboards.buttons["Done"].tap() }
             if remember {
                 let toggle = app.switches["remember-instance-password"]
-                app.collectionViews.firstMatch.swipeUp()
+                guard revealFormElement(app, toggle) else { return }
                 XCTAssertTrue(toggle.isHittable)
                 // The AX switch may encompass the full labeled form row.
                 // Tap the actual trailing switch rather than its text label.
@@ -3378,7 +3381,7 @@ final class SelfHostedInboxUITests: XCTestCase {
                 XCTAssertEqual(toggle.value as? String, "1")
             }
             let connect = app.buttons["Connect"]
-            if !connect.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            guard revealFormElement(app, connect) else { return }
             XCTAssertTrue(connect.isHittable)
             connect.tap()
             XCTAssertTrue(app.staticTexts["mailbox-origin"].waitForExistence(timeout: 12))
