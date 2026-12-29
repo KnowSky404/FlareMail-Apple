@@ -124,7 +124,7 @@ public final class SelfHostedInbox {
     }
 #endif
 
-    public func signIn(username: String, password: String) async {
+    public func signIn(username: String, password: String, onReady: (@MainActor () -> Void)? = nil) async {
         guard !retired, status != .connecting, status != .ready else { return }
         status = .connecting
         let attempt = UUID()
@@ -180,6 +180,7 @@ public final class SelfHostedInbox {
             }
             reader = presentation
             status = .ready
+            onReady?()
             await refreshNavigationMetrics()
         } catch {
             guard generation == attempt else { return }
