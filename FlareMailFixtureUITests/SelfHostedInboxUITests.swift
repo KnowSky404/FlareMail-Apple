@@ -2650,6 +2650,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout:8))
         reply.tap()
         XCTAssertTrue(app.navigationBars["Reply"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.descendants(matching:.any)["dc-sending-identity"].waitForExistence(timeout:8))
         // The existing underlying reader may still be in the AX tree with
         // its own origin. Test the preparation panel's own disclosure.
         let details = app.buttons["Technical details"].firstMatch

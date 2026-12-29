@@ -5338,7 +5338,8 @@ private struct CompositionPanel: View {
                     if let item = page.selection, opening.readerReply == nil || page.state == .source {
                         Section("Selected message") {
                             Text(verbatim:item.subject).font(.headline)
-                            LabeledContent("From") { Text(verbatim:item.from.email) }
+                            LabeledContent("Sending identity") { Text(verbatim:item.from.email) }
+                                .accessibilityIdentifier("dc-sending-identity")
                             DisclosureGroup("Technical details") {
                                 Text(verbatim:model.origin.url.absoluteString).font(.caption)
                                     .accessibilityIdentifier("dc-technical-origin")
@@ -5376,7 +5377,7 @@ private struct CompositionPanel: View {
                             .accessibilityIdentifier("dc-lookup")
                     case .expired: Text("Receipt expired. The change remains unconfirmed and saving is locked.")
                     case .changed, .unavailable:
-                        Text(opening.readerReply != nil ? "Could not verify a reply recipient. No draft was created." : "Could not verify this version. Close and refresh before making another change.")
+                        Text(opening.readerReply != nil ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
                             .accessibilityIdentifier("dc-unavailable")
                         if opening.readerReply != nil, let manualCompose {
                             Button("New message instead") { manualCompose(); close() }
