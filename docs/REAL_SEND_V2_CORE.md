@@ -1,8 +1,11 @@
 # Native composition real-send v2 Core (dormant)
 
-This is a source-only transport/receipt boundary, **not an enabled send
-feature**. There is no URLSession dispatch in these modules, no new build
-flag, no UI action, no TestFlight and no real-mail validation. The live
+This document describes the original source-only Core transport/receipt
+boundary, **not an enabled send feature**. These wire/receipt modules never
+perform URLSession dispatch. Later dormant [typed transport](REAL_SEND_V2_TRANSPORT.md)
+and [native composer](REAL_SEND_V2_COMPOSER.md) are isolated behind the new
+real-v2 flag; no distribution profile, TestFlight or real-mail validation is
+enabled by the Core contract. The live
 server must first implement and verify the dedicated mutually exclusive
 real-v2 configuration, schema 53 compatibility, actual routes and capability.
 The existing schema 52 fake simulation, legacy send and normal app behavior

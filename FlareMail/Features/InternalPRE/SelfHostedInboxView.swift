@@ -3499,6 +3499,9 @@ private struct NewDraftSheet: View {
                     TextField("Display name",text:person.name).focused($focused)
                     TextField("Email address",text:person.email).focused($focused)
                         .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        #if FLAREMAIL_REAL_V2
+                        .accessibilityIdentifier(blind ? "create-bcc-email" : "create-email")
+                        #endif
                     Button("Remove recipient") {
                         focused = false
                         if values.wrappedValue.indices.contains(i) { values.wrappedValue.remove(at:i) }

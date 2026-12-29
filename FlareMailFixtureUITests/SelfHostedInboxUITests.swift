@@ -3078,14 +3078,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         try revealNewDraft(app,body);body.tap();body.typeText("Synthetic message body")
         let add = app.buttons.matching(identifier:"create-recipient-add").firstMatch
         try revealNewDraft(app,add);add.tap()
-        let to = app.textFields["Email address"].firstMatch
+        let to = app.textFields["create-email"].firstMatch
         try revealNewDraft(app,to);to.tap();to.typeText("reader@example.test")
         if blind {
             let toggle = app.switches["Show Bcc"].switches.firstMatch
             try revealNewDraft(app,toggle);toggle.tap();XCTAssertEqual(toggle.value as? String,"1")
             let addBlind = app.buttons["create-bcc-add"]
             try revealNewDraft(app,addBlind);addBlind.tap()
-            let email = app.textFields["Email address"].lastMatch
+            let email = app.textFields["create-bcc-email"].firstMatch
             try revealNewDraft(app,email);email.tap();email.typeText("blind@example.test")
         }
         app.buttons["create-review"].tap()
