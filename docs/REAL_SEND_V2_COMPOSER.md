@@ -9,8 +9,15 @@ readiness from a version string or enable the flag for distribution here.
 
 ## Native workflow
 
-1. New, verified reply or forward adopts the exact committed saved draft;
-   an existing verified draft can also enter the common editor. The current
+1. New, verified reply or forward adopts the exact committed saved draft.
+   Interim Send is limited to a genuine new manual draft created in this
+   active window, or a strictly verified single reply with canonical non-null
+   parent and References from the source candidate in the same adopted
+   window. The server preflight must echo that exact thread (manual: both
+   null). Forward (often unthreaded), Reply all, null-thread replies and all
+   reopened existing drafts remain editable but **cannot Send** until durable
+   server lineage exists; null RFC thread never proves manual origin. Explicit
+   receipt lookup remains available. The current
    editor ID, grant, model generation, password session epoch and strict
    saved selection are pinned. A fresh directory/selection validates Owner,
    sender, revision, visible recipients, body and ordered file pins. Only

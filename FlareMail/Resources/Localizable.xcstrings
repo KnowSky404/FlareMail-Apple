@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Could not check the receipt. No send was attempted by this check." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法查询回执。本次查询未尝试发送邮件。" } } } },
+    "Receipt recheck unavailable. The known result is unchanged." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "暂时无法再次查询回执，已知结果保持不变。" } } } },
+    "Refresh send availability" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "刷新发送可用状态" } } } },
     "Send receipts" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发送回执" } } } },
     "Check pending send receipt" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查询待确认发送回执" } } } },
     "Submitted to mail provider. Delivery is not confirmed." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "邮件已提交至投递服务，尚未确认送达。" } } } },

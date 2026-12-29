@@ -2037,9 +2037,14 @@ public final class SelfHostedInbox {
             else { throw PREPasswordSession.Failure.invalidResponse }
             let title = expected.subject.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
             let target = Organization.Target(entityKind:"draft",id:id,folder:"drafts",addressId:sender.id,domainId:sender.domainId)
-            let source = Composition.Source(target:target,owner:owner,option:address,
+            var source = Composition.Source(target:target,owner:owner,option:address,
                 subject:title.isEmpty ? "未命名草稿" : title,date:savedAt,archive:nil,messageID:nil,token:UUID(),page:editorWindowID,
                 createdBinding:.init(window:editorWindowID,generation:connection,grant:grant,receiptID:id))
+            #if FLAREMAIL_REAL_V2
+            source.createdBinding?.sendLineage = .verified(manual:!sourceHandoff,
+                mode:sourceHandoff ? composition.sourceCreationMode : nil,
+                source:sourceHandoff ? composition.selection : nil,candidate:sourceHandoff ? composition.candidate : nil)
+            #endif
             let reply = try await session.compose(.selection(source.request()))
             try check()
             guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
@@ -4629,6 +4634,7 @@ extension SelfHostedInbox {
               fixtureTriageScope == scope.grant, let source = composition.source,
               let selected = composition.selection, source.target == scope.source.target,
               RealSendWire.exact(source.owner,scope.source.owner), compositionCurrent(source),
+              source.createdBinding?.sendLineage == scope.source.createdBinding?.sendLineage,
               RealSendWire.matches(selected,scope.selection) else { return false }
         return true
     }
@@ -4663,7 +4669,7 @@ extension SelfHostedInbox {
         let directory = try VerifiedCollection.Directory(raw)
         guard RealSendWire.exact(directory.owner,scope.source.owner),
               directory.permits(scope.source.option,receiving:false),
-              draftOwner.map { RealSendWire.exact(directory.owner,$0) } ?? true else { throw PREPasswordSession.Failure.denied }
+              draftOwner.map({ RealSendWire.exact(directory.owner,$0) }) ?? true else { throw PREPasswordSession.Failure.denied }
         let response = try await session.compose(.selection(scope.source.request()))
         guard sendScopeCurrent(scope), !Task.isCancelled, response.status == 200,
               try await session.realSendSessionEpoch() == scope.epoch else { throw CancellationError() }
@@ -4695,6 +4701,11 @@ extension SelfHostedInbox {
             if try store.lookupCompleted(draftID:selection.reference) != nil {
                 realSend.scope = scope; realSend.phase = .unknown; return
             }
+            guard source.createdBinding?.sendLineage != nil else {
+                // No durable lineage yet. Reopened drafts and forward may be
+                // edited, but must never be treated as a new manual send.
+                realSend = RealSendComposer(); realSend.phase = .unavailable; return
+            }
             let probe = try RealSendCapability.Probe(origin:origin,owner:source.owner,generation:epoch)
             let capability = try await session.realSendCapability(probe,owner:source.owner)
             guard token == realSend.operation, sendScopeCurrent(scope), !Task.isCancelled else { return }
@@ -4711,8 +4722,8 @@ extension SelfHostedInbox {
     /// only reveals a presence bit; the server independently checks equality.
     public func prepareRealSend(window: UUID, edit: Composition.Edit, bcc: [Composition.Person]) async {
         guard realSend.phase == .ready, let scope = realSend.scope, scope.window == window,
-              let capability = realSend.capability, sendScopeCurrent(scope),
-              !edit.hasChanges(from:scope.selection), !Task.isCancelled else { return }
+              let capability = realSend.capability, let lineage = scope.source.createdBinding?.sendLineage,
+              sendScopeCurrent(scope), !edit.hasChanges(from:scope.selection), !Task.isCancelled else { return }
         guard sendRequirement(scope.selection) == nil, sendMutationFree(scope.source.owner,scope.selection.reference) else {
             realSend.requirement = sendRequirement(scope.selection) ?? .locked; return
         }
@@ -4728,6 +4739,7 @@ extension SelfHostedInbox {
             let store = try RealSendStore(origin:origin,owner:scope.source.owner,root:compositionRoot)
             let command = try store.prepare(selection:fresh,generation:scope.epoch,capability:capability,bcc:bcc)
             let review = try await session.realSendPreflight(command,owner:scope.source.owner)
+            guard lineage.matches(parent:review.inReplyTo,references:review.references) else { throw PREPasswordSession.Failure.invalidResponse }
             guard token == realSend.operation, !Task.isCancelled, sendScopeCurrent(scope),
                   sendMutationFree(scope.source.owner,fresh.reference), try store.pending() == nil else { throw CancellationError() }
             realSend.review = review; realSend.preview = .init(review); realSend.phase = .review
@@ -4750,7 +4762,9 @@ extension SelfHostedInbox {
 
     public func confirmRealSend(window: UUID, reviewID: UUID) async {
         guard realSend.phase == .review, let scope = realSend.scope, scope.window == window,
-              let review = realSend.review, review.id == reviewID, sendScopeCurrent(scope), !Task.isCancelled else { return }
+              let review = realSend.review, review.id == reviewID,
+              scope.source.createdBinding?.sendLineage?.matches(parent:review.inReplyTo,references:review.references) == true,
+              sendScopeCurrent(scope), !Task.isCancelled else { return }
         let token = realSend.operation, bcc = review.bcc
         realSend.phase = .preparing
         var reserved = false
@@ -4800,11 +4814,15 @@ extension SelfHostedInbox {
         guard !retired, status == .ready, !Task.isCancelled else { return }
         let scope = window == nil ? nil : realSend.scope
         if let window {
-            guard scope?.window == window, realSend.canCheckReceipt else { return }
-        }
-        let token = UUID(), connection = generation
+            guard scope?.window == window, realSend.canCheckReceipt, !realSend.checkingReceipt else { return }
+        } else { guard realSendReceiptStatus != .checking else { return } }
+        let token = UUID(), connection = generation, previous = realSend.phase
+        let terminal = [.submitted,.rejected,.stopped].contains(previous)
         realSendReceiptToken = token
+        var observedPending = false
         if window == nil { realSendReceiptStatus = .checking }
+        else { realSend.checkingReceipt = true; realSend.receiptCheckFailed = false }
+        defer { if realSendReceiptToken == token, window != nil { realSend.checkingReceipt = false } }
         func current() -> Bool {
             realSendReceiptToken == token && generation == connection && !retired && status == .ready && !Task.isCancelled &&
                 (scope.map(sendScopeCurrent) ?? true)
@@ -4816,11 +4834,12 @@ extension SelfHostedInbox {
             _ = try strictWireObject(raw,limit:128*1024)
             var validation = Organization(); try validation.checkDirectory(raw)
             let owner = try VerifiedCollection.Directory(raw).owner
-            guard draftOwner.map { RealSendWire.exact(owner,$0) } ?? true,
+            guard draftOwner.map({ RealSendWire.exact(owner,$0) }) ?? true,
                   scope.map({ RealSendWire.exact(owner,$0.source.owner) }) ?? true else { throw PREPasswordSession.Failure.denied }
             let store = try RealSendStore(origin:origin,owner:owner,root:compositionRoot)
             let phase: RealSendComposer.Phase
             if let pending = try store.pending(), scope == nil || pending.draftID == scope?.selection.reference {
+                observedPending = true
                 let reply = try await session.realSendLookup(pending,owner:owner,generation:epoch)
                 guard current() else { return }
                 phase = sendObservationPhase(try store.observe(pending,reply:reply))
@@ -4832,11 +4851,17 @@ extension SelfHostedInbox {
                 phase = sendObservationPhase(try store.observeCompleted(draftID:scope.selection.reference,reply:reply))
             } else { phase = .noReceipt }
             if window == nil { realSendReceiptStatus = phase }
-            else { realSend.phase = phase == .noReceipt ? .unknown : phase; realSend.clearReview() }
+            else if terminal {
+                // An unavailable/inconsistent later GET cannot downgrade or
+                // replace an already acknowledged terminal observation.
+                realSend.receiptCheckFailed = phase != previous
+            } else { realSend.phase = phase == .noReceipt ? .unknown : phase; realSend.clearReview() }
         } catch {
             if !(await session.authenticated), !retired { await signOut(); return }
             guard current() else { return }
-            if window == nil { realSendReceiptStatus = .unknown } else { realSend.phase = .unknown }
+            if window == nil { realSendReceiptStatus = observedPending ? .unknown : .unavailable }
+            else if terminal { realSend.receiptCheckFailed = true }
+            else { realSend.phase = .unknown }
         }
     }
 }

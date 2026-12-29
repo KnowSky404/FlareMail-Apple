@@ -5365,6 +5365,8 @@ private struct CompositionOpening: Identifiable {
 private struct RealSendReceiptRows: View {
     let phase: RealSendComposer.Phase
     var showLookup = true
+    var checking = false
+    var recheckFailed = false
     let lookup: () -> Void
     var body: some View {
         switch phase {
@@ -5384,10 +5386,14 @@ private struct RealSendReceiptRows: View {
             Text("No pending send receipt on this device.").accessibilityIdentifier("rs-none")
         case .checking:
             ProgressView("Checking receipt…")
+        case .unavailable:
+            Text("Could not check the receipt. No send was attempted by this check.")
         default: EmptyView()
         }
+        if checking { ProgressView("Checking receipt…") }
+        if recheckFailed { Text("Receipt recheck unavailable. The known result is unchanged.").font(.footnote) }
         if showLookup && [.unknown,.submitted,.rejected,.stopped].contains(phase) {
-            Button("Check send receipt",action:lookup).accessibilityIdentifier("rs-lookup")
+            Button("Check send receipt",action:lookup).accessibilityIdentifier("rs-lookup").disabled(checking)
         }
     }
 }
@@ -5458,7 +5464,7 @@ private struct CompositionPanel: View {
                         if let draft = page.selection, let binding = Binding($edit) {
                             #if FLAREMAIL_REAL_V2
                             if model.realSend.blocksEditor || enteringBlind {
-                                realSendContent(draft,binding.wrappedValue)
+                                realSendContent(binding.wrappedValue)
                             } else { editableDraftContent(draft,binding) }
                             #else
                             editableDraftContent(draft,binding)
@@ -5703,6 +5709,10 @@ private struct CompositionPanel: View {
             else if let requirement = model.realSend.requirement {
                 Text(realSendRequirement(requirement)).font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("rs-requirement")
+                if requirement == .locked {
+                    Button("Refresh send availability") { task = Task { await model.probeRealSend(window:opening.id) } }
+                        .font(.footnote)
+                }
             }
             if model.realSend.inputRejected { Text("Could not verify this message for sending. Check recipients and the saved draft.").font(.footnote) }
         } else if model.realSend.phase == .blocked {
@@ -5732,7 +5742,7 @@ private struct CompositionPanel: View {
         else { task = Task { await model.prepareRealSend(window:opening.id,edit:saved,bcc:[]) } }
     }
 
-    @ViewBuilder private func realSendContent(_ draft: Composition.Selection, _ saved: Composition.Edit) -> some View {
+    @ViewBuilder private func realSendContent(_ saved: Composition.Edit) -> some View {
         if enteringBlind && model.realSend.phase != .preparing {
             Section("Verify Bcc") {
                 Text("For privacy, saved Bcc recipients are not returned. Re-enter their exact names and addresses, in order. This does not change the draft.").font(.footnote)
@@ -5789,7 +5799,7 @@ private struct CompositionPanel: View {
             ProgressView("Submitting message…").accessibilityIdentifier("rs-submitting")
             Text("Please do not repeat this send.").font(.footnote)
         } else {
-            RealSendReceiptRows(phase:model.realSend.phase) {
+            RealSendReceiptRows(phase:model.realSend.phase,checking:model.realSend.checkingReceipt,recheckFailed:model.realSend.receiptCheckFailed) {
                 task = Task { await model.lookupRealSendReceipt(window:opening.id) }
             }
         }
