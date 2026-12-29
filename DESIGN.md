@@ -233,6 +233,12 @@ browsing summaries or editing search fields. Show the origin folder and
 the current subset. Clear search keeps the subset. Back returns to labels
 and then to counts. Keep mutation controls out of this browser.
 
+### Device Mail swipe actions
+
+Use native List swipe actions, with independent physical right/left choices (including mirrored layouts). Right reveals Mark as read and left Archive by default. Do not toggle flags implicitly, make destructive full-swipe commitments, invent unsupported actions, or trigger auto-read by a swipe. Use the current row, connection, folder, filter, search and page token before offering an action and again at confirmation. The existing ellipsis action menu stays available for VoiceOver and users who cannot swipe. A row activates only on a native tap, accessibility activation or keyboard Return/Space; horizontal dragging on an unavailable edge must not open an unread message or accidentally trigger delayed auto-read. Settings choices are device-local and non-authorizing; restore defaults explicitly. No extra fixed space in the compact header or row.
+
+Reply all and Forward shortcuts reuse the existing verified Mail by identity source and draft preparation, selecting the requested mode, without automatically previewing, saving or sending. They require compatible authoritative identity provenance; the ordinary Inbox summary is insufficient and cannot be promoted into a composition source. Follow-up: validate a typed Owner-wide composition selection against a current managed identity and server contract before adding reply/forward shortcuts to that list; never synthesize an identity source or enable outbound sending merely to support swipes.
+
 ### Session Mail layout
 
 Keep the existing automatic layout by default. In internal Settings let readers

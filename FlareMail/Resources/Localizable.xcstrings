@@ -1,6 +1,15 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Swipe actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "滑动操作" } } } },
+    "Swipe right" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "向右滑动" } } } },
+    "Swipe left" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "向左滑动" } } } },
+    "Swipe to show an action, then tap it. Mailbox changes still require confirmation and session permission." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "滑动显示操作后点击。更改邮箱仍需确认，并允许本次会话更改邮箱。" } } } },
+    "In Inbox and Archive, only supported actions for the current message appear. Already-read messages do not show Mark as read." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "收件箱及归档仅显示当前邮件支持的操作。已读邮件不会显示“标为已读”。" } } } },
+    "Reply all and Forward prepare drafts in Mail by identity when the server supports the selected source. They are not available from the ordinary inbox list. Nothing is sent by a swipe." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "当服务器支持所选邮件的来源验证时，可在按身份查看邮件中通过滑动准备回复全部或转发草稿。普通收件箱列表暂不支持这两项。滑动不会发送邮件。" } } } },
+    "Action availability" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "操作可用性" } } } },
+    "Reset swipe actions" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "恢复默认滑动操作" } } } },
+    "These choices are stored on this device and shared across saved connections. They do not enable mailbox changes." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "此设置保存在本机，适用于所有已保存的连接，不会自动允许更改邮箱。" } } } },
     "Your mail, your servers." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "你的邮件，你的服务器。" } } } },
     "Choose a saved connection or add your own FlareMail server." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "选择已保存的连接，或添加自己的 FlareMail 服务器。" } } } },
     "Saved connection or password unavailable. You can still sign in manually." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法获取已保存的连接或密码。你仍可以手动登录。" } } } },

@@ -418,6 +418,44 @@ public final class SelfHostedInbox {
     public func hasUnconfirmedAutomaticRead(rowID: String) -> Bool {
         ambiguousAutomaticReads.contains(rowID)
     }
+    public var mailboxSwipeConsentToken: UUID { fixtureTriageScope }
+
+    /// Resolve a device preference against this exact visible row. Recheck at
+    /// swipe reveal, tap, and explicit confirmation; never mutate on a no-op.
+    public func mailboxSwipeTriage(_ choice: MailSwipeAction, rowID: String, query: String,
+                                  filter expectedFilter: ReadOnlyClient.MailboxFilter,
+                                  pageToken: UUID, consentToken: UUID) -> ReadOnlyClient.TriageAction? {
+        guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              fixtureTriageScope == consentToken,
+              let reader, case .ready = reader.state, reader.fixtureTriagePageToken == pageToken,
+              activeSearch.utf8.elementsEqual(query.utf8), filter == expectedFilter,
+              let page = reader.page, page.folder == folder,
+              rowID.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+              let row = page.messages.first(where: { $0.id == rowID && $0.source == .inbound && $0.folder == .inbox }),
+              expectedFilter.subset != .unread || !row.read else { return nil }
+        let action: ReadOnlyClient.TriageAction
+        switch choice {
+        case .markRead: action = .read
+        case .markUnread: action = .unread
+        case .star: action = .star
+        case .unstar: action = .unstar
+        case .archive: action = .archive
+        case .restoreInbox: action = .unarchive
+        case .none, .replyAll, .forward: return nil
+        }
+        if showsFixtureTriage {
+            guard !automaticReadNeedsRefresh(rowID: rowID) else { return nil }
+            if choice == .archive { return action }
+            return choice.appliesToFlags(read: row.read, starred: row.starred) ? action : nil
+        }
+        if showsArchiveRestore {
+            guard !archiveRestoreNeedsRefresh(rowID: rowID), row.starred != nil else { return nil }
+            if choice == .restoreInbox { return action }
+            return row.archiveFlagTarget(action) != nil ? action : nil
+        }
+        return nil
+    }
+
     public func setAutomaticReadEnabled(_ enabled: Bool) {
         automaticReadEnabled = enabled
     }
@@ -2319,7 +2357,19 @@ public final class SelfHostedInbox {
         return true
     }
 
-    public func openComposition(_ row: IdentityMail.Row) async {
+    /// Gesture shortcuts may only open an ordinary, already-authoritative
+    /// identity source for the existing reply-all/forward preparation flow.
+    public func canStartSwipeComposition(_ row: IdentityMail.Row) -> Bool {
+        guard composition.state == .idle, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              !row.isDraft, let source = row.compositionSource, source.archive == nil,
+              compositionCurrent(source) else { return false }
+        return source.target.folder == "inbox" || source.target.folder == "sent"
+    }
+
+    public func openComposition(_ row: IdentityMail.Row, swipeConsent: UUID? = nil) async {
+        if let swipeConsent {
+            guard swipeConsent == fixtureTriageScope, canStartSwipeComposition(row) else { return }
+        }
         guard composition.state == .idle, let source = row.compositionSource,
               compositionCurrent(source), !Task.isCancelled else { return }
         composition.source = source

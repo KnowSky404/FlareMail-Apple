@@ -210,14 +210,25 @@ private actor FixtureService {
         return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["result": result]]))
     }
 
-    // Exercise the production-profile mailbox hierarchy with a full 40-row
-    // page, including its contextual category menu. This is a local synthetic
-    // transport, not a simulation of search proofs or upstream mutations.
+    private struct DenseFlags {
+        var read: Bool
+        var starred: Bool
+        var archived = false
+    }
+    private var denseFlags: [Int: DenseFlags] = [:]
+    private let denseArchiveTime = "2026-11-01T00:00:00Z"
+
+    private func flags(_ index: Int) -> DenseFlags {
+        denseFlags[index] ?? .init(read: index.isMultiple(of: 2), starred: index.isMultiple(of: 7))
+    }
+
+    // Exercise the production-profile mailbox hierarchy with synthetic data
+    // and only the selected-row, confirmed mutation contract; no real service.
     private func denseMailboxResponse(_ url: URL) throws -> ReadOnlyClient.Response? {
         if url.path == "/api/workspace/mailbox", let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             let items = components.queryItems ?? []
             func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
-            guard value("folder") == "inbox" else { return nil }
+            guard let folder = value("folder"), ["inbox", "archive"].contains(folder) else { return nil }
             guard value("cursor") == nil, value("status") == nil,
                   let category = IdentityMail.Category(rawValue: value("category") ?? "all"),
                   ["all", "unread", "starred"].contains(value("filter") ?? "all") else {
@@ -229,10 +240,11 @@ private actor FixtureService {
                 let number = String(format: "%03d", index)
                 let rowCategory: IdentityMail.Category = index.isMultiple(of: 2) ? .updates : .primary
                 // Keep the first row unread as in the reported screenshot.
-                let read = index.isMultiple(of: 2)
-                let starred = index.isMultiple(of: 7)
+                let flags = flags(index)
+                let read = flags.read, starred = flags.starred
                 let subject = "Synthetic message \(number)"
-                guard (category == .all || category == rowCategory),
+                guard flags.archived == (folder == "archive"),
+                      (category == .all || category == rowCategory),
                       (filter == "all" || filter == "unread" && !read || filter == "starred" && starred),
                       (query.isEmpty || subject.localizedCaseInsensitiveContains(query)) else { return nil }
                 return [
@@ -241,11 +253,11 @@ private actor FixtureService {
                     "fromEmail": "sender-\(number)@mailbox.example", "toEmail": "reader@demo.example",
                     "subject": subject, "preview": "A synthetic preview for message \(number). No real mail.",
                     "body": "", "sentAt": "2026-01-01T10:00:00Z", "read": read, "starred": starred,
-                    "archivedAt": NSNull()
+                    "archivedAt": flags.archived ? denseArchiveTime as Any : NSNull()
                 ]
             }
             let page: [String: Any] = [
-                "folder": "inbox", "section": "inbox", "category": category.rawValue, "filter": filter, "query": query,
+                "folder": folder, "section": folder, "category": category.rawValue, "filter": filter, "query": query,
                 "identityFilter": NSNull(), "deliveryStatus": NSNull(), "labelId": NSNull(), "limit": 40,
                 "nextCursor": NSNull(), "hasMore": false, "messages": rows
             ]
@@ -260,6 +272,50 @@ private actor FixtureService {
             return .init(status: 200, data: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["detail": detail]]))
         }
         return nil
+    }
+
+    func denseMailboxMutation(_ request: URLRequest) throws -> PREPasswordSession.Reply {
+        let denied = PREPasswordSession.Reply(status: 403, body: Data())
+        guard active, request.url?.query == nil, request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
+              let bytes = request.httpBody, let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              payload.count == 3, let action = payload["action"] as? String,
+              let ids = payload["ids"] as? [String], ids.count == 1, let id = ids.first,
+              id.hasPrefix("email:dense-mail-"), let index = Int(id.dropFirst("email:dense-mail-".count)),
+              (1...40).contains(index), id == "email:dense-mail-" + String(format: "%03d", index),
+              let scope = payload["scope"] as? [String: Any], scope["threadScope"] as? String == "selected",
+              scope["identityFilter"] is NSNull,
+              let folder = scope["section"] as? String, ["inbox", "archive"].contains(folder)
+        else { return denied }
+        var value = flags(index)
+        guard value.archived == (folder == "archive") else { return denied }
+        if let category = scope["category"] as? String {
+            let expected = index.isMultiple(of: 2) ? "updates" : "primary"
+            guard scope.count == 4, folder == "inbox", category == expected else { return denied }
+        } else {
+            guard scope.count == 3 else { return denied }
+        }
+        var movement: [[String: String]] = []
+        switch action {
+        case "read" where !value.read: value.read = true
+        case "unread" where value.read: value.read = false
+        case "star" where !value.starred: value.starred = true
+        case "unstar" where value.starred: value.starred = false
+        case "archive" where !value.archived:
+            value.archived = true
+            movement = [["id": id, "from": "inbox", "to": "archive"]]
+        case "unarchive" where value.archived:
+            value.archived = false
+            movement = [["id": id, "from": "archive", "to": "inbox"]]
+        default: return .init(status: 409, body: Data())
+        }
+        denseFlags[index] = value
+        let summary: [String: Any] = [
+            "id": id, "source": "inbound", "folder": "inbox", "read": value.read, "starred": value.starred,
+            "archivedAt": value.archived ? denseArchiveTime as Any : NSNull()
+        ]
+        let result: [String: Any] = ["summaries": [summary], "movement": movement, "scope": scope,
+                                     "metricsScope": ["identityFilter": NSNull()]]
+        return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["result": result]]))
     }
 
     private var secondRead = false
@@ -1317,6 +1373,9 @@ extension SelfHostedInbox {
             if url.path == "/api/workspace/mailbox/mutate", request.httpMethod == "POST" {
                 if let response = try await fixture.updateArchive(request) { return response }
                 await FixtureReadAudit.shared.record()
+                if ProcessInfo.processInfo.arguments.contains("--fixture-dense-mailbox") {
+                    return try await fixture.denseMailboxMutation(request)
+                }
                 guard request.value(forHTTPHeaderField: "Origin") == origin.url.absoluteString,
                       let bytes = request.httpBody,
                       let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],

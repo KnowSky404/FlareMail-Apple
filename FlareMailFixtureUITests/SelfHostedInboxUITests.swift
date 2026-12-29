@@ -86,8 +86,9 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
                                                  unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false,
-                                                 binary: Bool = false, structured: Bool = false, inlineReading: Bool = false, denseMailbox: Bool = false) -> XCUIApplication {
+                                                 binary: Bool = false, structured: Bool = false, inlineReading: Bool = false, denseMailbox: Bool = false, swipeAudit: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if swipeAudit { app.launchArguments.append("--fixture-read-audit") }
         if denseMailbox { app.launchArguments.append("--fixture-dense-mailbox") }
         if structured { app.launchArguments.append("--fixture-structured-reading") }
         if inlineReading { app.launchArguments.append("--fixture-inline-reading") }
@@ -138,6 +139,237 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG && targetEnvironment(simulator)
+    @MainActor private func swipeSettings(_ app: XCUIApplication) {
+        selectWorkspaceTab(app, "Settings")
+        if app.navigationBars["Swipe actions"].exists { return }
+        let entry = app.buttons["mail-swipe-settings"]
+        XCTAssertTrue(revealFormElement(app, entry))
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["Swipe actions"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor private func chooseSwipe(_ app: XCUIApplication, direction: String, label: String) {
+        let picker = app.buttons["mail-swipe-" + direction]
+        XCTAssertTrue(revealFormElement(app, picker))
+        picker.tap()
+        let item = app.buttons[label]
+        XCTAssertTrue(revealFormElement(app, item))
+        item.tap()
+        if !app.navigationBars["Swipe actions"].exists {
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+        XCTAssertTrue(app.navigationBars["Swipe actions"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor private func goBackFromSwipeSettings(_ app: XCUIApplication) {
+        app.navigationBars["Swipe actions"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor private func dragSwipe(_ row: XCUIElement, right: Bool) {
+        // Start and finish within the row, not from the screen's back edge.
+        // This is the native List's actual pan gesture, not a test hook.
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.18 : 0.82, dy: 0.50))
+        let end = row.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.79 : 0.21, dy: 0.50))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    @MainActor private func revealSwipe(_ app: XCUIApplication, row: XCUIElement, right: Bool,
+                                        actionID: String, label: String) -> XCUIElement {
+        XCTAssertTrue(row.waitForExistence(timeout: 8) && row.isHittable)
+        dragSwipe(row, right: right)
+        let identified = app.buttons[actionID]
+        if identified.waitForExistence(timeout: 3) { return identified }
+        let labeled = app.buttons[label]
+        XCTAssertTrue(labeled.waitForExistence(timeout: 6), "Swipe did not reveal \(label)")
+        return labeled
+    }
+
+    @MainActor func testNativeSwipeDefaultsConsentAndExactMailboxMutation() throws {
+        let app = launchReadOnlyFixture(denseMailbox: true, swipeAudit: true)
+        swipeSettings(app)
+        let reset = app.buttons["mail-swipe-reset"]
+        if reset.isEnabled { reset.tap() }
+        XCTAssertFalse(reset.isEnabled)
+        goBackFromSwipeSettings(app)
+        let permit = app.switches["Allow mailbox changes for this session"]
+        XCTAssertTrue(revealFormElement(app, permit))
+        XCTAssertEqual(permit.value as? String, "0")
+        selectWorkspaceTab(app, "Mail")
+        let first = app.buttons["Synthetic message 001"]
+        let second = app.buttons["Synthetic message 002"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        dragSwipe(first, right: true)
+        XCTAssertFalse(app.buttons["mail-swipe-markRead"].exists)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists, "An unavailable swipe must not open the reader")
+        if app.staticTexts["mail-reader-body"].exists { returnToMail(app) }
+        selectWorkspaceTab(app, "Settings")
+        XCTAssertTrue(revealFormElement(app, permit))
+        permit.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        // Do not open a reader: isolate the gesture from delayed auto-read.
+        selectWorkspaceTab(app, "Mail")
+        let read = revealSwipe(app, row: first, right: true, actionID: "mail-swipe-markRead", label: "Mark as read")
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "A full swipe must not commit or open confirmation")
+        read.tap()
+        let alert = app.alerts["Change this Inbox message?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Synthetic message 001")).firstMatch.exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
+        revealSwipe(app, row: first, right: true, actionID: "mail-swipe-markRead", label: "Mark as read").tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["Mark as read"].tap()
+        let readState = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            first.exists && !(first.value as? String ?? "").contains("Unread")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [readState], timeout: 8), .completed,
+                       "Verify the actual refreshed row, not the offscreen status footer")
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["fixture-read-audit"].label.hasPrefix("1|"))
+        dragSwipe(first, right: true)
+        XCTAssertFalse(app.buttons["mail-swipe-markRead"].exists)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["fixture-read-audit"].label.hasPrefix("1|"))
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists, "Mark as read is a no-op on an already read row")
+        if app.staticTexts["mail-reader-body"].exists { returnToMail(app) }
+        let archive = revealSwipe(app, row: first, right: false, actionID: "mail-swipe-archive", label: "Archive message")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Native archive swipe"
+        shot.lifetime = .keepAlways; add(shot)
+        archive.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["Archive message"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["fixture-read-audit"].label.hasPrefix("2|"))
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
+        // Restore remains available via the existing accessible action menu.
+        app.buttons["open-mailbox-drawer"].tap()
+        app.buttons["Archive"].firstMatch.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let menu = app.buttons["triage-menu-email:dense-mail-001"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        let archived = app.alerts["Change this archived message?"]
+        XCTAssertTrue(archived.buttons["Move to Inbox"].waitForExistence(timeout: 8))
+        archived.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["fixture-read-audit"].label.hasPrefix("2|"))
+    }
+
+    @MainActor func testUnsupportedSwipeDoesNotOpenOrAutoReadAuthorizedUnreadMail() throws {
+        let app = launchReadOnlyFixture(denseMailbox: true, swipeAudit: true)
+        swipeSettings(app)
+        chooseSwipe(app, direction: "right", label: "Forward")
+        chooseSwipe(app, direction: "left", label: "Archive message")
+        goBackFromSwipeSettings(app)
+        let permit = app.switches["Allow mailbox changes for this session"]
+        XCTAssertTrue(revealFormElement(app, permit))
+        permit.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(app, "Mail")
+        let row = app.buttons["Synthetic message 001"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        dragSwipe(row, right: true)
+        XCTAssertFalse(app.buttons["mail-swipe-forward"].exists)
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists,
+                       "Unsupported swipe direction must not activate the ordinary reader")
+        // The original automatic read dwell is two seconds. Observe no
+        // mutation after that dwell rather than relying on immediate state.
+        let change = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.staticTexts["fixture-read-audit"].label != "0"
+        }, object: nil)
+        change.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [change], timeout: 3), .completed)
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
+        if app.staticTexts["mail-reader-body"].exists { returnToMail(app) }
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
+        let list = app.descendants(matching: .any)["mail-list"].firstMatch
+        let later = app.buttons["Synthetic message 010"]
+        for _ in 0..<3 where !later.exists || !later.isHittable { list.swipeUp() }
+        XCTAssertTrue(later.exists && later.isHittable, "Vertical native list scrolling must remain available")
+        for _ in 0..<3 where !row.exists || !row.isHittable { list.swipeDown() }
+        XCTAssertTrue(row.exists && row.isHittable)
+        XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
+        XCTAssertEqual(app.staticTexts["fixture-read-audit"].label, "0")
+        swipeSettings(app)
+        app.buttons["mail-swipe-reset"].tap()
+        XCTAssertFalse(app.buttons["mail-swipe-reset"].isEnabled)
+    }
+
+    @MainActor func testNativeSwipePreferencesPersistResetAndPrepareVerifiedForward() throws {
+        let app = try launchEditableFixture(audit: true, composition: true)
+        swipeSettings(app)
+        let reset = app.buttons["mail-swipe-reset"]
+        if reset.isEnabled { reset.tap() }
+        chooseSwipe(app, direction: "right", label: "Reply all")
+        chooseSwipe(app, direction: "left", label: "Forward")
+        XCTAssertTrue(reset.isEnabled)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Custom swipe choices"
+        shot.lifetime = .keepAlways; add(shot)
+        // A second launch uses the same preference store while its editable
+        // session is recreated explicitly, not inherited from the preference.
+        app.terminate()
+        let reopened = try launchEditableFixture(audit: true, composition: true, enableChanges: false)
+        swipeSettings(reopened)
+        let right = reopened.buttons["mail-swipe-right"]
+        let left = reopened.buttons["mail-swipe-left"]
+        XCTAssertTrue(right.waitForExistence(timeout: 8) && left.exists)
+        XCTAssertTrue((right.value as? String ?? right.label).contains("Reply all"))
+        XCTAssertTrue((left.value as? String ?? left.label).contains("Forward"))
+        goBackFromSwipeSettings(reopened)
+        let permit = reopened.switches["Allow mailbox changes for this session"]
+        XCTAssertTrue(revealFormElement(reopened, permit))
+        XCTAssertEqual(permit.value as? String, "0", "Stored gesture preferences must not authorize new sessions")
+        permit.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        selectWorkspaceTab(reopened, "Mail")
+        let ordinary = reopened.buttons["Your library hold is ready"]
+        if ordinary.exists && ordinary.isHittable {
+            dragSwipe(ordinary, right: false)
+            XCTAssertFalse(reopened.buttons["mail-swipe-forward"].exists)
+            if reopened.staticTexts["mail-reader-body"].exists { returnToMail(reopened) }
+        }
+        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-inbox"] {
+            try compositionTap(reopened,id)
+        }
+        let source = reopened.cells.containing(.staticText, identifier: "Field notes").firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        revealSwipe(reopened, row: source, right: false, actionID: "identity-swipe-forward", label: "Forward").tap()
+        let preview = reopened.buttons["dc-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertFalse(preview.isEnabled, "Forward must start without recipients or an automatic quote")
+        XCTAssertFalse(reopened.staticTexts["dc-local"].exists)
+        XCTAssertFalse(reopened.buttons["Send"].exists)
+        reopened.switches["dc-quote"].switches.firstMatch.tap()
+        try compositionTap(reopened,"dc-preview")
+        XCTAssertTrue(reopened.staticTexts["dc-local"].waitForExistence(timeout: 8))
+        XCTAssertEqual(reopened.staticTexts["dc-result"].label, "Fwd: Field notes")
+        XCTAssertFalse(reopened.staticTexts["sender@example.test"].exists)
+        XCTAssertFalse(reopened.staticTexts["copy@example.test"].exists)
+        XCTAssertFalse(reopened.buttons["Send"].exists)
+        try compositionTap(reopened,"dc-close")
+        revealSwipe(reopened, row: source, right: true, actionID: "identity-swipe-replyAll", label: "Reply all").tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertTrue(preview.isEnabled)
+        XCTAssertFalse(reopened.staticTexts["dc-local"].exists)
+        try compositionTap(reopened,"dc-preview")
+        XCTAssertTrue(reopened.staticTexts["dc-local"].waitForExistence(timeout: 8))
+        XCTAssertEqual(reopened.staticTexts["dc-result"].label, "Re: Field notes")
+        XCTAssertTrue(reopened.staticTexts["sender@example.test"].exists)
+        XCTAssertFalse(reopened.buttons["Send"].exists)
+        try compositionTap(reopened,"dc-close")
+        // Return to main workspace and reset without retaining test settings.
+        let done = reopened.buttons["Done"]
+        if done.exists && done.isHittable { done.tap() }
+        if reopened.buttons["Done"].exists && reopened.buttons["Done"].isHittable { reopened.buttons["Done"].tap() }
+        swipeSettings(reopened)
+        reopened.buttons["mail-swipe-reset"].tap()
+        XCTAssertFalse(reopened.buttons["mail-swipe-reset"].isEnabled)
+    }
+
     @MainActor func testInternalFeatureDenseMailboxHeaderUsesIntrinsicHeight() throws {
         try XCTSkipIf(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
                       "Default text-size geometry regression; use the accessibility test for larger type")
@@ -2022,7 +2254,8 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchEditableFixture(audit: Bool = false, inboxSearch: Bool = false, missingKey: Bool = false,
                                                   paging: Bool = false, restore: Bool = false,
                                                   verified: Bool = false, organize: Bool = false,
-                                                  composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false) throws -> XCUIApplication {
+                                                  composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
+                                                  enableChanges: Bool = true) throws -> XCUIApplication {
         let app = XCUIApplication()
         if composition { app.launchArguments.append("--fixture-composition") }
         if draftFiles { app.launchArguments.append("--fixture-draft-files") }
@@ -2048,6 +2281,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.secureTextFields["Password"].tap()
         app.secureTextFields["Password"].typeText("synthetic-only")
         app.buttons["Connect"].tap()
+        if !enableChanges { return app }
         selectWorkspaceTab(app, "Settings")
         let allow = app.switches["Allow mailbox changes for this session"]
         _ = try XCTUnwrap(revealFormElement(app, allow) ? allow : nil)
