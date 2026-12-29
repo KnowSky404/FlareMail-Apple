@@ -2022,6 +2022,127 @@ public final class SelfHostedInbox {
     }
 
     public private(set) var draftFiles = DraftAttachments()
+    public enum DraftFilePresentation: Equatable, Sendable {
+        case loading, text(String), raster(Data), saveOnly, unavailable, saving, picking
+    }
+    private static let draftDownloadOwners = DraftDownloadRegistry()
+    private var draftDownload: DraftDownloadWindow?
+    private var downloadPresentation: DraftFilePresentation?
+
+    /// Only current, explicitly verified content may reach the UI. No raw
+    /// document bytes or arbitrary remote URL are exposed by this accessor.
+    public var draftFilePresentation: DraftFilePresentation? {
+        guard let download = draftDownload, draftDownloadIsCurrent(download) else { return nil }
+        return downloadPresentation
+    }
+
+    public var draftFilePreviewID: UUID? { draftDownload?.id }
+
+    public var draftFilePreviewAttachmentID: String? {
+        guard let download = draftDownload, draftDownloadIsCurrent(download) else { return nil }
+        return download.plan.file.id
+    }
+
+    private func draftDownloadIsCurrent(_ download: DraftDownloadWindow) -> Bool {
+        guard draftDownload === download, !download.expired, download.origin == origin, draftFiles.phase == .ready,
+              draftFiles.editScope == fixtureTriageScope, mailboxEditsEnabled, status == .ready, !retired,
+              let source = draftFiles.source, canManageFiles(source), let selected = draftFiles.draft,
+              let current = try? DraftFileSnapshot(selected), download.plan.draft.matches(current),
+              draftFiles.epoch == Self.fileEpochs[creationKey(source.owner)],
+              (try? fileLedger(source.owner).load() == nil) == true else { return false }
+        return true
+    }
+
+    // Re-select from the server, never substitute a cached file or newer
+    // draft. Check the grant, window, owner and exact ordered pins again.
+    private func refreshDraftDownload(_ download: DraftDownloadWindow) async throws {
+        guard draftDownloadIsCurrent(download), !Task.isCancelled, let source = draftFiles.source
+        else { throw CancellationError() }
+        let result = try await session.compose(.selection(source.request()))
+        guard result.status == 200, draftDownloadIsCurrent(download), !Task.isCancelled
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        let raw = try await session.organizationDirectory()
+        guard draftDownloadIsCurrent(download), !Task.isCancelled else { throw CancellationError() }
+        var validation = Organization()
+        try validation.checkDirectory(raw)
+        let directory = try VerifiedCollection.Directory(raw)
+        guard directory.owner == source.owner, directory.permits(source.option,receiving:false),
+              draftOwner == nil || draftOwner == directory.owner else { throw PREPasswordSession.Failure.denied }
+        try download.plan.draft.requireRefresh(result.body,source:source,directory:directory)
+    }
+
+    public func previewDraftFile(_ id: String,window: UUID) async {
+        guard window == draftFiles.id, draftFiles.phase == .ready, let selection = draftFiles.draft,
+              let snapshot = try? DraftFileSnapshot(selection), let plan = try? DraftFileExport(snapshot,fileID:id)
+        else { return }
+        dismissDraftPreview(window:window)
+        let download = DraftDownloadWindow(plan:plan,origin:origin)
+        draftDownload = download
+        guard draftDownloadIsCurrent(download), !Task.isCancelled else { dismissDraftPreview(window:window); return }
+        let ownerKey = creationKey(plan.draft.owner)
+        Self.draftDownloadOwners.register(ownerKey,window:download) { [weak self, weak download] in
+            guard let self, let download, self.draftDownload === download else { return }
+            self.dismissDraftPreview(window:window)
+        }
+        downloadPresentation = .loading
+        await download.download(perform:{ command, expectedOrigin in
+            try await self.refreshDraftDownload(download)
+            let response = try await self.session.draftTransfer(command,expectedOrigin:expectedOrigin)
+            try await self.refreshDraftDownload(download)
+            return response
+        },current:{ self.draftDownloadIsCurrent(download) })
+        if !(await session.authenticated) { await signOut(); return }
+        guard draftDownloadIsCurrent(download), !Task.isCancelled else {
+            if draftDownload === download { dismissDraftPreview(window:window) }
+            return
+        }
+        switch download.preview(current:{ self.draftDownloadIsCurrent(download) }) {
+        case .text(let text): downloadPresentation = .text(text)
+        case .pdf, .image:
+            let raster = await download.rasterPreview(current:{ self.draftDownloadIsCurrent(download) })
+            guard draftDownloadIsCurrent(download), !Task.isCancelled else {
+                if draftDownload === download { dismissDraftPreview(window:window) }
+                return
+            }
+            downloadPresentation = download.phase == .verified ?
+                (raster.map(DraftFilePresentation.raster) ?? .saveOnly) : .unavailable
+        case .fileOnly: downloadPresentation = .saveOnly
+        case nil: downloadPresentation = .unavailable
+        }
+    }
+
+    public func prepareDraftFileCopy(window: UUID) async {
+        guard window == draftFiles.id, let download = draftDownload, draftDownloadIsCurrent(download),
+              download.phase == .verified else { return }
+        downloadPresentation = .saving
+        do {
+            try await refreshDraftDownload(download)
+            await download.stage(current:{ self.draftDownloadIsCurrent(download) })
+            try await refreshDraftDownload(download)
+            guard download.fileURL(current:{ self.draftDownloadIsCurrent(download) }) != nil
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            downloadPresentation = .picking
+        } catch {
+            download.close()
+            if !(await session.authenticated) { await signOut(); return }
+            if draftDownload === download { downloadPresentation = .unavailable }
+        }
+    }
+
+    public func draftFileCopyURL(window: UUID) -> URL? {
+        guard window == draftFiles.id, let download = draftDownload, draftDownloadIsCurrent(download) else { return nil }
+        return download.fileURL(current:{ self.draftDownloadIsCurrent(download) })
+    }
+
+    public func dismissDraftPreview(window: UUID) {
+        guard draftFiles.id == window else { return }
+        if let download = draftDownload {
+            Self.draftDownloadOwners.retire(creationKey(download.plan.draft.owner),window:download)
+            download.close()
+        }
+        draftDownload = nil
+        downloadPresentation = nil
+    }
     // Serialize reservations across windows for this origin and Owner, even
     // after a different window has consumed the receipt.
     private static var fileEpochs: [String:UUID] = [:]
@@ -2048,6 +2169,7 @@ public final class SelfHostedInbox {
 
     public func closeDraftFiles(_ window: UUID) {
         guard draftFiles.id == window else { return }
+        dismissDraftPreview(window:window)
         draftFiles = DraftAttachments()
     }
 
@@ -2094,6 +2216,7 @@ public final class SelfHostedInbox {
         let scope = fixtureTriageScope
         guard window == draftFiles.id, draftFiles.editScope == scope, draftFiles.phase == .ready, draftFiles.canAdd,
               let source = draftFiles.source, canManageFiles(source) else { return }
+        dismissDraftPreview(window:window)
         draftFiles.phase = .importing
         let stamp = UUID()
         draftFiles.stamp = stamp
@@ -2116,6 +2239,7 @@ public final class SelfHostedInbox {
     func prepareFileReview(_ change: DraftAttachments.Change, window: UUID) {
         guard draftFiles.id == window, draftFiles.phase == .ready, draftFiles.editScope == fixtureTriageScope,
               let source = draftFiles.source, let draft = draftFiles.draft else { return }
+        dismissDraftPreview(window:window)
         let key = creationKey(source.owner)
         guard canManageFiles(source), draftFiles.epoch == Self.fileEpochs[key],
               (try? fileLedger(source.owner).load() == nil) == true
@@ -2239,6 +2363,7 @@ public final class SelfHostedInbox {
                 #endif
                 try ledger.reserve(proof)
                 Self.fileEpochs[key] = UUID()
+                Self.draftDownloadOwners.invalidate(key)
                 draftFiles.proof = proof
                 draftFiles.phase = .saving
                 uncertain = true
@@ -2653,6 +2778,7 @@ public final class SelfHostedInbox {
                     try authorizeSimulationEdit(dir.owner,draft:review.proof.draftID,epoch:simulationEpoch)
                     #endif
                     try ledger.reserve(review.proof)
+                    Self.draftDownloadOwners.invalidate(creationKey(dir.owner))
                     pending = true
                     composition.state = .saving
                     proof = review.proof
@@ -2988,6 +3114,7 @@ public final class SelfHostedInbox {
                 guard review.items.allSatisfy({ $0.folder != "drafts" || filesAllowEdit(owner,$0.reference) })
                 else { finish(.unavailable); return }
                 try ledger.reserve(proof)
+                if !review.action.catalogOnly { Self.draftDownloadOwners.invalidate(creationKey(owner)) }
                 Self.organizationEpochs[key] = UUID()
                 pendingOrganization = proof
                 pending = true
@@ -3376,6 +3503,7 @@ public final class SelfHostedInbox {
             // between otherwise independent legacy text sessions.
             Self.pruneTextWindows()
             Self.textWindows[ObjectIdentifier(self)] = TextWindow(model:self)
+            Self.draftDownloadOwners.invalidate(creationKey(proof.version.ownerUserId))
         }
         // Record before the first suspension. Dismissal cannot unlock another PATCH.
         textOperations[id] = TextRecord(proof: proof, opening: localDraftStage?.id, status: .pending)

@@ -1016,6 +1016,8 @@ extension PREPasswordSession {
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
                 if simulation || url.path == "/api/workspace/composition/v1/attachments" ||
+                    url.path == "/api/workspace/composition/v1/attachments/copy/selection" ||
+                    url.path == "/api/workspace/composition/v1/attachments/copy" ||
                     url.path == "/api/workspace/composition/v1/create" ||
                     url.path == "/api/workspace/composition/v1/create/senders" ||
                     url.path == "/api/workspace/mailbox/search" || url.path == "/api/workspace/mailbox/search/body" ||
@@ -1032,7 +1034,8 @@ extension PREPasswordSession {
                     case "/api/workspace/composition/v1/send/preflight": maximum = 3 * 1024 * 1024
                     case "/api/workspace/composition/v1/send": maximum = 16 * 1024
                     #endif
-                    case "/api/workspace/composition/v1/attachments": maximum = 16 * 1024
+                    case "/api/workspace/composition/v1/attachments", "/api/workspace/composition/v1/attachments/copy/selection",
+                         "/api/workspace/composition/v1/attachments/copy": maximum = 16 * 1024
                     case "/api/workspace/composition/v1/reply/availability": maximum = 8192
                     case "/api/workspace/composition/v1/selection", "/api/workspace/composition/v1/preview":
                         maximum = 8 * 1024 * 1024
@@ -1075,6 +1078,19 @@ extension PREPasswordSession {
                     guard http.expectedContentLength <= limit else { throw Failure.invalidResponse }
                     return try await Reply(status: 200, body: ExportPin.read(stream, limit: limit,
                         exact: headers["content-length"] != nil), fileHeaders: headers)
+                }
+                if url.path == "/api/workspace/composition/v1/attachments/export" {
+                    guard request.httpMethod == "POST", url.query == nil, request.httpBody != nil,
+                          request.value(forHTTPHeaderField:"Range") == nil else { throw Failure.invalidResponse }
+                    let (stream,response) = try await session.bytes(for:request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    var headers = [String:String]()
+                    for key in DraftFileExport.responseHeaders { headers[key] = http.value(forHTTPHeaderField:key) }
+                    let length = try DraftFileExport.length(headers)
+                    guard http.expectedContentLength == Int64(length) else { throw Failure.invalidResponse }
+                    return try await Reply(status:200,body:ExportPin.read(stream,limit:length,exact:true),fileHeaders:headers)
                 }
                 if url.path.hasSuffix("/export/v4") {
                     let pin = request.value(forHTTPHeaderField:"X-Attachment-Revision")
@@ -1441,6 +1457,32 @@ extension PREPasswordSession {
             throw Failure.denied
         }
         try Task.checkCancellation()
+        return response
+    }
+
+    /// Authenticated, exact v1 draft transfer. A 401 retires the session
+    /// even if its originating task was cancelled while awaiting the response.
+    func draftTransfer(_ command: DraftTransferRequest, expectedOrigin: SelfHostedOrigin) async throws -> Reply {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        guard expectedOrigin.url == serviceOrigin.url else { throw Failure.invalidOrigin }
+        let request = try command.request(origin:serviceOrigin)
+        let stamp = generation
+        let response = try await exchange(request)
+        guard stamp == generation, authenticated, !closed else { throw Failure.denied }
+        if response.status == 401 {
+            generation = UUID()
+            authenticated = false
+            closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        if case .export(let plan) = command {
+            if response.status == 200 { _ = try plan.verify(response) }
+        } else {
+            guard response.body.count <= 16*1024 else { throw Failure.invalidResponse }
+        }
         return response
     }
 

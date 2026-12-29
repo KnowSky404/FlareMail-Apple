@@ -51,11 +51,18 @@ final class ExportLease: Sendable {
         }
     }
 
-    init(_ pin: ExportPin, bytes: Data, temporary: URL = FileManager.default.temporaryDirectory) throws {
-        let name = pin.source.filename
-        guard pin.source.eligible, bytes.count == pin.source.size, CreateProof.sum(bytes) == pin.sha256 else {
-            throw Self.invalid
-        }
+    convenience init(_ pin: ExportPin, bytes: Data, temporary: URL = FileManager.default.temporaryDirectory) throws {
+        guard pin.source.eligible else { throw Self.invalid }
+        try self.init(name:pin.source.filename,size:pin.source.size,digest:pin.sha256,bytes:bytes,temporary:temporary)
+    }
+
+    convenience init(_ content: VerifiedDraftDownload, temporary: URL = FileManager.default.temporaryDirectory) throws {
+        try self.init(name:content.filename,size:content.size,digest:content.sha256,bytes:content.bytes,temporary:temporary)
+    }
+
+    private init(name: String, size: Int, digest: String, bytes: Data, temporary: URL) throws {
+        guard DraftAttachments.safeName(name), (0...15*1024*1024).contains(size), bytes.count == size,
+              CreateProof.sum(bytes) == digest else { throw Self.invalid }
         try Task.checkCancellation()
         let dir = try Self.root(temporary).appending(path:UUID().uuidString,directoryHint:.isDirectory)
         guard mkdir(dir.path,0o700) == 0 else { throw Self.invalid }
@@ -81,7 +88,8 @@ final class ExportLease: Sendable {
             let level = attrs[.protectionKey] as? FileProtectionType
             #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
             guard level == .complete || (attrs[.protectionKey] == nil &&
-                ProcessInfo.processInfo.arguments.contains("--fixture-binary-export")) else { throw Self.invalid }
+                (ProcessInfo.processInfo.arguments.contains("--fixture-binary-export") ||
+                 ProcessInfo.processInfo.arguments.contains("--fixture-draft-files"))) else { throw Self.invalid }
             #else
             guard level == .complete else { throw Self.invalid }
             #endif
@@ -92,7 +100,7 @@ final class ExportLease: Sendable {
             try writer.seek(toOffset:0)
             let check = try writer.read(upToCount:bytes.count+1) ?? Data()
             var final = stat()
-            guard check.count == bytes.count, CreateProof.sum(check) == pin.sha256,
+            guard check.count == bytes.count, CreateProof.sum(check) == digest,
                   fstatat(fd,name,&final,AT_SYMLINK_NOFOLLOW) == 0,
                   final.st_ino == info.st_ino, final.st_dev == info.st_dev, final.st_size == bytes.count,
                   final.st_mode & S_IFMT == S_IFREG, final.st_nlink == 1 else { throw Self.invalid }
@@ -110,6 +118,13 @@ final class ExportLease: Sendable {
 
     static func stage(_ pin: ExportPin, bytes: Data) async throws -> ExportLease {
         let task = Task.detached(priority:.userInitiated) { try ExportLease(pin,bytes:bytes) }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: { task.cancel() }
+    }
+
+    static func stage(_ content: VerifiedDraftDownload,temporary: URL = FileManager.default.temporaryDirectory) async throws -> ExportLease {
+        let task = Task.detached(priority:.userInitiated) { try ExportLease(content,temporary:temporary) }
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: { task.cancel() }

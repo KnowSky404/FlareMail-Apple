@@ -130,10 +130,25 @@ struct FileProof: LedgerProof {
     let action: DraftAttachments.Action
     let attachmentID, previous, body: String
     let counter: Int
+    // Only the opaque digest of the copy source proof survives interruption.
+    // Older binary file markers keep their exact original stored shape.
+    let copySource: String?
+
+    init(scope: String,operation: String,hash: String,draftID: String,action: DraftAttachments.Action,
+         attachmentID: String,previous: String,body: String,counter: Int,copySource: String? = nil) {
+        self.scope = scope; self.operation = operation; self.hash = hash; self.draftID = draftID
+        self.action = action; self.attachmentID = attachmentID; self.previous = previous; self.body = body
+        self.counter = counter; self.copySource = copySource
+    }
+
     static func decodeStored(_ data: Data) throws -> Self {
-        let record = try checkedWireObject(data,limit:4096)
-        guard Set(record.keys) == ["scope","operation","hash","draftID","action","attachmentID","previous","body","counter"]
-        else { throw invalidFile }
+        let record = try strictWireObject(data,limit:4096)
+        var keys: Set<String> = ["scope","operation","hash","draftID","action","attachmentID","previous","body","counter"]
+        if let source = record["copySource"] {
+            guard let digest = source as? String, ExportSource.checksum(digest) else { throw invalidFile }
+            keys.insert("copySource")
+        }
+        guard Set(record.keys) == keys else { throw invalidFile }
         return try JSONDecoder().decode(Self.self,from:data)
     }
 
@@ -143,7 +158,8 @@ struct FileProof: LedgerProof {
         draftID.utf8.allSatisfy { $0 < 128 } && draftID.wholeMatch(of:#/[a-zA-Z0-9:._-]{1,256}/#) != nil &&
         !draftID.lowercased().hasPrefix("email:") && (body.isEmpty || token(body)) &&
         MailSummaryTimestamp.parse(previous) != nil && (0..<9_007_199_254_740_991).contains(counter) &&
-        (action == .add ? attachmentID.isEmpty : token(attachmentID))
+        (action == .add ? attachmentID.isEmpty : token(attachmentID)) &&
+        (copySource.map({ action == .add && ExportSource.checksum($0) }) ?? true)
     }
     var current: Bool { valid && CreateProof(operation:operation,hash:hash).current }
 
@@ -154,14 +170,27 @@ struct FileProof: LedgerProof {
     }
 
     func confirm(_ bytes: Data, owner: String) throws -> Receipt {
-        let root = try checkedWireObject(bytes,limit:16_384)
+        let root = try copySource == nil ? checkedWireObject(bytes,limit:16_384) : strictWireObject(bytes,limit:16_384)
         guard current, Set(root.keys) == ["ok","requestId","data"],
               let ok = root["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
               token(root["requestId"] as? String ?? ""), let data = root["data"] as? [String:Any], data.count == 1,
               let row = data["operation"] as? [String:Any], Set(row.keys) == ["version","outcome","ownerUserId",
                 "entityKind","folder","id","operationId","requestSha256","action","attachmentId","updatedAt",
                 "bodyRevision","attachmentRevision","expiresAt"] else { throw invalidFile }
-        let r = try JSONDecoder().decode(Receipt.self,from:JSONSerialization.data(withJSONObject:row))
+        let r: Receipt
+        if copySource != nil {
+            struct Envelope: Decodable {
+                struct Payload: Decodable { let operation: Receipt }
+                let ok: Bool
+                let requestId: String
+                let data: Payload
+            }
+            let original = try JSONDecoder().decode(Envelope.self,from:bytes)
+            guard original.ok, token(original.requestId) else { throw invalidFile }
+            r = original.data.operation
+        } else {
+            r = try JSONDecoder().decode(Receipt.self,from:JSONSerialization.data(withJSONObject:row))
+        }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions.insert(.withFractionalSeconds)
         guard r.version == 1, r.outcome == "committed", r.ownerUserId.utf8.elementsEqual(owner.utf8),
