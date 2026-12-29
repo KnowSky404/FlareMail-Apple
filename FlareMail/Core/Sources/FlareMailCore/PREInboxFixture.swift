@@ -1491,6 +1491,7 @@ private actor CompositionFixture {
     private let draftSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"},"revision":"5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141","subject":"Draft","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"options":[{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true}],"to":[{"name":"Reader","email":"reader@example.test"}],"cc":[],"replyTo":[],"hasBcc":true,"body":"Sample","updatedAt":"2026-08-19T00:00:00Z","bodyRevision":null,"attachmentRevision":0,"attachments":[]},"requestId":"ce1844d9-4621-4ff2-8009-edc360ab5f66"}"#
     private let inboxSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","subject":"Field notes","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"8886dd62-d6a7-47ec-a632-acc612d38bfd"}"#
     private let inboxreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"replyAll","includeText":false,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"sender@example.test"}],"cc":[{"name":"Copy","email":"copy@example.test"}],"subject":"Re: Field notes","body":"","inReplyTo":"<notes@example.test>","references":"<notes@example.test>","attachments":[]}},"requestId":"bf596bfd-b38e-4204-ab5c-120de97fd261"}"#
+    private let inboxSingleAvailabilityDC = #"{"ok":true,"requestId":"fixture","data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"reply","available":true}}"#
     private let inboxforwardDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"forward","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[],"cc":[],"subject":"Fwd: Field notes","body":"\n\n---------- Forwarded message ----------\nSample body","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"ce18fe83-a65f-407c-be75-02149de7d1fe"}"#
     private let dcDirectory = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
     private let dcMetrics = #"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"address","id":"addr"}},"metrics":{"inboxCount":1,"unreadCount":1,"draftsCount":1,"archiveCount":0,"sentCount":1,"starredCount":0,"trashCount":0}}}"#
@@ -1509,6 +1510,21 @@ private actor CompositionFixture {
         let path = "/api/workspace/composition/v1"
         guard url.path.hasPrefix(path) else { return nil }
         let invalid = PREPasswordSession.Reply(status:400,body:Data())
+        let singleReplySupported = ProcessInfo.processInfo.arguments.contains("--fixture-single-reply")
+        if url.path == path + "/reply/availability" {
+            guard singleReplySupported else { return .init(status:404,body:Data()) }
+            guard request.httpMethod == "POST", url.query == nil,
+                  request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == nil,
+                  request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == nil,
+                  let bytes = request.httpBody, bytes.count <= 8192,
+                  let input = try? checkedWireObject(bytes),
+                  Set(input.keys) == ["ownerUserId","target","revision"],
+                  input["ownerUserId"] as? String == "owner",
+                  input["revision"] as? String == "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6",
+                  input["target"] as? [String:String] == ["entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"]
+            else { return invalid }
+            return ok(inboxSingleAvailabilityDC)
+        }
         if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
             if url.path == path + "/attachments" { return (try? files(request)) ?? invalid }
             if url.path == path + "/selection",
@@ -1540,9 +1556,18 @@ private actor CompositionFixture {
             if source {
                 guard Set(input.keys) == ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"],
                       input["ownerUserId"] as? String == "owner", let mode = input["mode"] as? String,
-                      ["replyAll","forward"].contains(mode), input["includeText"] as? Bool == (mode == "forward"),
+                      (["replyAll","forward"].contains(mode) || (singleReplySupported && mode == "reply")),
+                      let include = input["includeText"] as? Bool, mode == "reply" || include == (mode == "forward"),
                       (input["target"] as? [String:String])?["id"] == "email:mail-1",
                       (input["attachments"] as? [String])?.isEmpty == true else { return invalid }
+                if mode == "reply" {
+                    // Independent UTF-8 frame digest for this fixture's reply
+                    // target, including the exact selected quote choice.
+                    guard input["candidateDigest"] as? String == (include
+                        ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db"
+                        : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f")
+                    else { return invalid }
+                }
             } else {
                 guard (input["from"] as? [String:String])?["addressId"] == "addr",
                       (input["subject"] as? String)?.contains("probe") == true else { return invalid }
@@ -1558,7 +1583,7 @@ private actor CompositionFixture {
                 return .init(status:401,body:Data())
             }
             creationReceipts[operation] = (hash,json)
-            if source && input["mode"] as? String == "forward" { return ok(json) }
+            if source, ["forward","reply"].contains(input["mode"] as? String ?? "") { return ok(json) }
             return .init(status:503,body:Data())
         }
         guard let data = request.httpBody, let body = try? checkedWireObject(data),
@@ -1567,6 +1592,17 @@ private actor CompositionFixture {
         if url.path == path + "/preview", request.httpMethod == "POST",
            let include = body["includeText"] as? Bool, let mode = body["mode"] as? String {
             if mode == "replyAll" && !include { return ok(inboxreplyAllDC) }
+            if singleReplySupported && mode == "reply" {
+                var wire = inboxreplyAllDC
+                    .replacingOccurrences(of:#""mode":"replyAll""#,with:#""mode":"reply""#)
+                    .replacingOccurrences(of:"sender@example.test",with:"answer@example.test")
+                    .replacingOccurrences(of:#""cc":[{"name":"Copy","email":"copy@example.test"}]"#,with:#""cc":[]"#)
+                if include {
+                    wire = wire.replacingOccurrences(of:#""includeText":false"#,with:#""includeText":true"#)
+                        .replacingOccurrences(of:#""body":"""#,with:#""body":"\n\n> Sample body""#)
+                }
+                return ok(wire)
+            }
             if mode == "forward" && include { return ok(inboxforwardDC) }
             return invalid
         }

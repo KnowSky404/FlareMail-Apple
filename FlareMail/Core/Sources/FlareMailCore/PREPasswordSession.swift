@@ -1022,6 +1022,7 @@ extension PREPasswordSession {
                     url.query == "attachmentScope=inbox-v3" || url.path == "/api/workspace/mail-identities" ||
                     url.path == "/api/workspace/composition/v1" || url.path == "/api/workspace/composition/v1/selection" ||
                     url.path == "/api/workspace/composition/v1/preview" ||
+                    url.path == "/api/workspace/composition/v1/reply/availability" ||
                     url.path == "/api/workspace/organization/v1" || url.path == "/api/workspace/organization/v1/selection" ||
                     url.path == "/api/workspace/trash/restore/v1" ||
                     url.path == "/api/workspace/collections/v1" || url.path == "/api/workspace/collections/v1/detail" {
@@ -1032,6 +1033,7 @@ extension PREPasswordSession {
                     case "/api/workspace/composition/v1/send": maximum = 16 * 1024
                     #endif
                     case "/api/workspace/composition/v1/attachments": maximum = 16 * 1024
+                    case "/api/workspace/composition/v1/reply/availability": maximum = 8192
                     case "/api/workspace/composition/v1/selection", "/api/workspace/composition/v1/preview":
                         maximum = 8 * 1024 * 1024
                     case "/api/workspace/collections/v1/detail": maximum = 7 * 1024 * 1024
@@ -1331,7 +1333,7 @@ extension PREPasswordSession {
         #if FLAREMAIL_DRAFT_SIMULATION
         case simulationPreview(SimulationCommand), simulationConfirm(SimulationReview), simulationLookup(SimulationProof)
         #endif
-        case selection(Data), preview(Data), save(Composition.Review), lookup(CompositionProof)
+        case selection(Data), preview(Data), replyAvailability(Data), save(Composition.Review), lookup(CompositionProof)
         case fileChange(DraftAttachments.Review), fileLookup(FileProof)
         case createSenders, create(DraftCreation.Review), createLookup(CreateProof), createSource(Composition.SourceReview)
     }
@@ -1395,10 +1397,14 @@ extension PREPasswordSession {
             request.url = base.appending(path:"create")
             request.setValue(proof.operation,forHTTPHeaderField:"X-Composition-Operation-Id")
             request.setValue(proof.hash,forHTTPHeaderField:"X-Composition-Request-SHA256")
-        case .selection(let data), .preview(let data):
+        case .selection(let data), .preview(let data), .replyAvailability(let data):
             guard !data.isEmpty, data.count <= 8192 else { throw Failure.invalidResponse }
-            if case .selection = route { request.url = base.appending(path:"selection") }
-            else { request.url = base.appending(path:"preview") }
+            switch route {
+            case .selection: request.url = base.appending(path:"selection")
+            case .preview: request.url = base.appending(path:"preview")
+            case .replyAvailability: request.url = base.appending(path:"reply/availability")
+            default: throw Failure.invalidResponse
+            }
             request.httpMethod = "POST"
             request.httpBody = data
         case .save(let review):

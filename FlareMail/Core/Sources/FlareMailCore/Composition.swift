@@ -245,7 +245,40 @@ public struct Composition: Sendable {
         }
     }
 
-    public enum Mode: String, Sendable { case replyAll, forward }
+    public enum Mode: String, Sendable { case replyAll, forward, reply }
+
+    // The optional service capability proves only eligibility of this exact
+    // active source/revision. It never carries an address or authorizes a write.
+    struct ReplyAvailability: Sendable, Equatable {
+        private let selection: Selection
+
+        static func eligible(_ selection: Selection) -> Bool {
+            selection.target.valid && selection.target.entityKind == "inbound" &&
+                selection.target.folder == "inbox" && selection.archivedAt == nil &&
+                selection.from.canSend && selection.from.canReceive
+        }
+
+        static func request(_ selection: Selection) throws -> Data {
+            guard eligible(selection), identifier(selection.ownerUserId), digest(selection.revision) else { throw invalid }
+            return try encode(["ownerUserId":selection.ownerUserId,"target":selection.target.fields,
+                               "revision":selection.revision])
+        }
+
+        static func parse(_ bytes: Data, selection: Selection) throws -> Self {
+            guard bytes.count <= 8192, eligible(selection) else { throw invalid }
+            let data = try content(bytes)
+            try check(data, owner:selection.ownerUserId, target:selection.target, revision:selection.revision)
+            struct Header: Decodable { let version: Int; let mode: String; let available: Bool }
+            let header: Header = try decode(data)
+            guard Set(data.keys) == ["version","ownerUserId","target","revision","mode","available"],
+                  header.version == 1, header.mode == Mode.reply.rawValue, header.available,
+                  let available = data["available"] as? NSNumber, CFGetTypeID(available) == CFBooleanGetTypeID()
+            else { throw invalid }
+            return .init(selection:selection)
+        }
+
+        func matches(_ current: Selection) -> Bool { selection == current && Self.eligible(current) }
+    }
     struct Pin: Sendable {
         let file: File
         let exportRevision: String
@@ -264,7 +297,8 @@ public struct Composition: Sendable {
 
         static func request(_ source: Selection, mode: Mode, quote: Bool, pins: [Pin]) throws -> Data {
             guard !source.isDraft, pins.count <= 3, Set(pins.map(\.file.id)).count == pins.count,
-                  mode == .replyAll ? pins.isEmpty : quote || !pins.isEmpty else { throw invalid }
+                  mode == .forward ? quote || !pins.isEmpty : pins.isEmpty,
+                  mode != .reply || ReplyAvailability.eligible(source) else { throw invalid }
             for pin in pins {
                 let inbound = source.target.entityKind == "inbound"
                 guard source.supportsFiles, source.attachments.contains(pin.file), pin.file.canReference,
@@ -292,7 +326,7 @@ public struct Composition: Sendable {
             try checkPeople(draft["to"])
             try checkPeople(draft["cc"])
             let result: Self = try decode(draft)
-            let prefix = mode == .replyAll ? "Re:" : "Fwd:"
+            let prefix = mode == .forward ? "Fwd:" : "Re:"
             let expected = source.subject.lowercased().hasPrefix(prefix.lowercased()) ? source.subject : prefix+" "+source.subject
             let recipients = result.to + result.cc
             guard result.from == source.from, exact(result.from.name,source.from.name),
@@ -303,7 +337,9 @@ public struct Composition: Sendable {
             if mode == .forward {
                 guard recipients.isEmpty, result.inReplyTo == nil, result.references == nil else { throw invalid }
             } else {
-                guard !result.to.isEmpty, files.isEmpty else { throw invalid }
+                guard !result.to.isEmpty, files.isEmpty,
+                      mode != .reply || (ReplyAvailability.eligible(source) && pins.isEmpty &&
+                                         result.to.count == 1 && result.cc.isEmpty) else { throw invalid }
                 for item in recipients {
                     let parts = item.email.split(separator:"@")
                     let local = String(parts[0].prefix { $0 != "+" })
@@ -321,12 +357,12 @@ public struct Composition: Sendable {
                 } else if result.references != nil { throw invalid }
             }
             if quote {
-                let lead = mode == .replyAll ? "\n\n> " : "\n\n---------- Forwarded message ----------\n"
+                let lead = mode == .forward ? "\n\n---------- Forwarded message ----------\n" : "\n\n> "
                 guard result.body.hasPrefix(lead) else { throw invalid }
                 let quoted = String(result.body.dropFirst(lead.count))
-                let plain = mode == .replyAll ? quoted.replacingOccurrences(of:"\n> ",with:"\n") : quoted
+                let plain = mode == .forward ? quoted : quoted.replacingOccurrences(of:"\n> ",with:"\n")
                 guard plain.utf8.count <= 1024*1024,
-                      mode != .replyAll || exact(quoted,plain.replacingOccurrences(of:"\n",with:"\n> ")) else { throw invalid }
+                      mode == .forward || exact(quoted,plain.replacingOccurrences(of:"\n",with:"\n> ")) else { throw invalid }
             } else if !result.body.isEmpty { throw invalid }
             for (index,pin) in pins.enumerated() {
                 let echo = files[index]
@@ -389,7 +425,9 @@ public struct Composition: Sendable {
                 guard quote, draft.to.isEmpty, draft.cc.isEmpty, draft.inReplyTo == nil,
                       draft.references == nil else { throw invalid }
             } else {
-                guard !draft.to.isEmpty, draft.inReplyTo == selection.parent else { throw invalid }
+                guard !draft.to.isEmpty, draft.inReplyTo == selection.parent,
+                      mode != .reply || (ReplyAvailability.eligible(selection) &&
+                                         draft.to.count == 1 && draft.cc.isEmpty) else { throw invalid }
                 if let parent = draft.inReplyTo {
                     guard let raw = source.messageID, raw.utf8.allSatisfy({ (33...126).contains($0) }),
                           raw.lowercased() == parent || raw.lowercased() == String(parent.dropFirst().dropLast()),
@@ -428,6 +466,7 @@ public struct Composition: Sendable {
     public internal(set) var review: Review?
     public internal(set) var stamp = UUID()
     var source: Source?
+    var replyAvailability: ReplyAvailability?
     var owner: String?
 }
 

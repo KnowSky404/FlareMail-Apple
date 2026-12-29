@@ -12,6 +12,11 @@ private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":
 private let draftSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"},"revision":"5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141","subject":"Draft","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"options":[{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true}],"to":[{"name":"Reader","email":"reader@example.test"}],"cc":[],"replyTo":[],"hasBcc":true,"body":"Sample","updatedAt":"2026-08-19T00:00:00Z","bodyRevision":null,"attachmentRevision":0,"attachments":[]},"requestId":"ce1844d9-4621-4ff2-8009-edc360ab5f66"}"#
 private let inboxSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","subject":"Field notes","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"8886dd62-d6a7-47ec-a632-acc612d38bfd"}"#
 private let inboxreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"replyAll","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"sender@example.test"}],"cc":[{"name":"Copy","email":"copy@example.test"}],"subject":"Re: Field notes","body":"\n\n> Sample body","inReplyTo":"<notes@example.test>","references":"<notes@example.test>","attachments":[]}},"requestId":"bf596bfd-b38e-4204-ab5c-120de97fd261"}"#
+private let singleReplyAvailabilityDC = #"{"ok":true,"requestId":"fixture","data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"reply","available":true}}"#
+private let singleReplyDC = inboxreplyAllDC
+    .replacingOccurrences(of:#""mode":"replyAll""#,with:#""mode":"reply""#)
+    .replacingOccurrences(of:"sender@example.test",with:"answer@example.test")
+    .replacingOccurrences(of:#""cc":[{"name":"Copy","email":"copy@example.test"}]"#,with:#""cc":[]"#)
 private let inboxforwardDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"forward","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[],"cc":[],"subject":"Fwd: Field notes","body":"\n\n---------- Forwarded message ----------\nSample body","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"ce18fe83-a65f-407c-be75-02149de7d1fe"}"#
 private let sentSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","subject":"Sent tickets","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"1b576dab-1be3-490b-8bcb-8fb2d2e20317"}"#
 private let sentreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","mode":"replyAll","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"reader@example.test"}],"cc":[],"subject":"Re: Sent tickets","body":"\n\n> <b>One</b>","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"f6f355ab-e867-4621-b211-70fefe73f4a0"}"#
@@ -170,6 +175,66 @@ private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSele
     }
     for bad in [[pin,pin],[pin,pin,pin,pin],[Composition.Pin(file:pin.file,exportRevision:"v2."+hash,inboxRevision:nil)]] {
         #expect(throws:(any Error).self) { try Composition.Candidate.request(attached,mode:.forward,quote:false,pins:bad) }
+    }
+}
+
+
+@Test func singleReplyCapabilityIsExactAndCandidateCannotWidenRecipients() throws {
+    let inbound = try selection(inboxDC,inboxSelectionDC,.inbox)
+    let proof = try Composition.ReplyAvailability.parse(bytes(singleReplyAvailabilityDC),selection:inbound)
+    #expect(proof.matches(inbound))
+    let request = try checkedWireObject(Composition.ReplyAvailability.request(inbound))
+    #expect(Set(request.keys) == ["ownerUserId","target","revision"])
+    #expect(request["revision"] as? String == inbound.revision)
+    #expect(request["ownerUserId"] as? String == "owner")
+    for (old,new) in [
+        (#""available":true"#,#""available":false"#),
+        (#""available":true"#,#""available":1"#),
+        (#""available":true"#,#""available":true,"available":true"#),
+        (#""available":true"#,#""available":true,"recipient":"person@example.test""#),
+        (#""mode":"reply""#,#""mode":"replyAll""#),
+        (#""version":1"#,#""version":2"#),
+        (#""ownerUserId":"owner""#,#""ownerUserId":"other""#),
+        ("email:mail-1","email:mail-2"),("3fa385c1","bbbbbbbb"),
+        (#""addressId":"addr""#,#""addressId":"other""#),
+        (#""domainId":"domain""#,#""domainId":"other""#),
+        (#""folder":"inbox""#,#""folder":"sent""#),
+        (#""entityKind":"inbound""#,#""entityKind":"message""#)] {
+        let bad = singleReplyAvailabilityDC.replacingOccurrences(of:old,with:new)
+        #expect(throws:(any Error).self) {
+            try Composition.ReplyAvailability.parse(bytes(bad),selection:inbound)
+        }
+    }
+    #expect(throws:(any Error).self) {
+        try Composition.ReplyAvailability.parse(bytes(singleReplyAvailabilityDC + String(repeating:" ",count:8192)),selection:inbound)
+    }
+    let sent = try selection(sentDC,sentSelectionDC,.sent)
+    #expect(!proof.matches(sent))
+    #expect(throws:(any Error).self) { try Composition.ReplyAvailability.request(sent) }
+    #expect(throws:(any Error).self) { try Composition.Candidate.request(sent,mode:.reply,quote:true,pins:[]) }
+    let draft = try selection()
+    #expect(throws:(any Error).self) { try Composition.ReplyAvailability.request(draft) }
+    let candidate = try Composition.Candidate.parse(bytes(singleReplyDC),source:inbound,mode:.reply,
+                                                    quote:true,pins:[],own:["owner@example.test"])
+    #expect(candidate.to.map(\.email) == ["answer@example.test"])
+    #expect(candidate.cc.isEmpty && candidate.attachments.isEmpty)
+    #expect(candidate.inReplyTo == "<notes@example.test>")
+    #expect(candidate.body == "\n\n> Sample body")
+    let composed = try checkedWireObject(Composition.Candidate.request(inbound,mode:.reply,quote:false,pins:[]))
+    #expect(composed["mode"] as? String == "reply")
+    #expect((composed["attachments"] as? [Any])?.isEmpty == true)
+    for (old,new) in [
+        (#""mode":"reply""#,#""mode":"replyAll""#),
+        (#""to":[{"name":"","email":"answer@example.test"}]"#,#""to":[]"#),
+        (#""to":[{"name":"","email":"answer@example.test"}]"#,#""to":[{"name":"","email":"answer@example.test"},{"name":"","email":"second@example.test"}]"#),
+        (#""cc":[]"#,#""cc":[{"name":"","email":"copy@example.test"}]"#),
+        ("answer@example.test","owner+alias@example.test"),
+        ("Re: Field notes","Fwd: Field notes"),
+        ("<notes@example.test>","<other@example.test>")] {
+        #expect(throws:(any Error).self) {
+            try Composition.Candidate.parse(bytes(singleReplyDC.replacingOccurrences(of:old,with:new)),source:inbound,
+                                            mode:.reply,quote:true,pins:[],own:["owner@example.test"])
+        }
     }
 }
 
@@ -598,6 +663,12 @@ private actor NewServer {
     }
     #expect(frameCount == 25)
     #expect(CreateProof.sum(data) == "81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433")
+    // Same vector independently verified against the new Web contract:
+    // only the mode literal changes from replyAll to reply.
+    let single = Composition.SourceReview.framed(owner:"u",target:target,revision:String(repeating:"0",count:64),
+                                                mode:.reply,quote:true,draft:draft)
+    #expect(single.count == 239)
+    #expect(CreateProof.sum(single) == "80240150208c89b3e7b26868cbedee7409c99c54fb3adbe00495a13bdac72f95")
 }
 
 @Test @MainActor func swipeCompositionRequiresCurrentVerifiedIdentityAndNoEditor() async throws {
@@ -646,9 +717,12 @@ private actor NewServer {
 private actor SourceServer {
     // Separate independent tests by origin. Both routes within this test must
     // share the same origin, Owner and cross-window creation epoch.
-    let regular = NewServer(host:"source.synthetic.example")
+    let regular: NewServer
+    init(host: String = "source.synthetic.example") { regular = NewServer(host:host) }
     var mode = ""
-    var posts = 0, checks = 0, previews = 0, selections = 0
+    var posts = 0, checks = 0, previews = 0, selections = 0, availabilityChecks = 0
+    var capability = "404"
+    func setCapability(_ value: String) { capability = value }
     var receipt: String?
     var hold: CheckedContinuation<Void,Never>?
     func resume() { hold?.resume(); hold = nil }
@@ -675,11 +749,11 @@ private actor SourceServer {
             if let status = Int(mode) { return .init(status:status,body:Data()) }
             return ok(receipt)
         }
-        if !["/selection","/preview","/create/from-source"].contains(where:{ url.path == path + $0 }) {
+        if !["/selection","/preview","/create/from-source","/reply/availability"].contains(where:{ url.path == path + $0 }) {
             return try await regular.reply(request)
         }
-        #expect(request.httpMethod == "POST" && url.host == "source.synthetic.example" && url.query == nil)
-        #expect(request.value(forHTTPHeaderField:"Origin") == "https://source.synthetic.example")
+        #expect(request.httpMethod == "POST" && url.host == regular.base.host && url.query == nil)
+        #expect(request.value(forHTTPHeaderField:"Origin") == "https://" + regular.base.host)
         #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
         #expect(request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == nil)
         #expect(request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == nil)
@@ -702,11 +776,31 @@ private actor SourceServer {
             if mode == "archive" { return ok(inboxSelectionDC.replacingOccurrences(of:#""archivedAt":null"#,with:#""archivedAt":"2026-09-01T00:00:00Z""#)) }
             return ok(inboxSelectionDC)
         }
+        if url.path == path + "/reply/availability" {
+            availabilityChecks += 1
+            #expect(Set(fields.keys) == ["ownerUserId","target","revision"])
+            #expect(fields["revision"] as? String == "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6")
+            #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/json")
+            if let code = Int(capability) { return .init(status:code,body:Data()) }
+            if capability == "invalid" { return ok(singleReplyAvailabilityDC.replacingOccurrences(of:"3fa385c1",with:"aaaaaaaa")) }
+            if capability == "late" { await withCheckedContinuation { hold = $0 } }
+            return ok(singleReplyAvailabilityDC)
+        }
         let forward = fields["mode"] as? String == "forward"
-        #expect(fields["includeText"] as? Bool == true)
+        let single = fields["mode"] as? String == "reply"
+        let include = try #require(fields["includeText"] as? Bool)
+        #expect(single || include)
         #expect((fields["attachments"] as? [String])?.isEmpty == true)
         if url.path == path + "/preview" {
             previews += 1
+            if single {
+                var wire = singleReplyDC
+                if mode == "singleRecipientChanged" { wire = wire.replacingOccurrences(of:"answer@example.test",with:"wrong@example.test") }
+                if mode == "singleWithCopy" { wire = wire.replacingOccurrences(of:#""cc":[]"#,with:#""cc":[{"name":"","email":"copy@example.test"}]"#) }
+                if !include { wire = wire.replacingOccurrences(of:#""includeText":true"#,with:#""includeText":false"#)
+                    .replacingOccurrences(of:#""body":"\n\n> Sample body""#,with:#""body":"""#) }
+                return ok(wire)
+            }
             if mode == "changed" { return ok(inboxreplyAllDC.replacingOccurrences(of:"Sample body",with:"Different body")) }
             return ok(forward ? inboxforwardDC : inboxreplyAllDC)
         }
@@ -717,6 +811,12 @@ private actor SourceServer {
         let issued = try #require(Int(id.prefix(10)))
         let sum = CreateProof.sum(data)
         #expect(fields["candidateDigest"] as? String != sum)
+        if single {
+            // Independent Python UTF-8 length-framing vectors, not a digest of
+            // the client model or request. The mode is literally "reply".
+            #expect(fields["candidateDigest"] as? String == (include
+                ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db" : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f"))
+        }
         let format = ISO8601DateFormatter()
         format.formatOptions.insert(.withFractionalSeconds)
         let now = format.string(from:Date())
@@ -727,6 +827,117 @@ private actor SourceServer {
         if mode == "wrong" { return ok(wire.replacingOccurrences(of:sum,with:String(repeating:"0",count:64))) }
         if let status = Int(mode) { return .init(status:status,body:Data()) }
         return ok(wire)
+    }
+}
+
+
+@Test @MainActor func singleReplyCapabilityAndDraftClosureFailClosed() async throws {
+    for mode in ["success","withoutQuote","readOnly","404","409","503","401","invalid","lostCapabilityBeforePreview",
+                 "lostCapabilityBeforeSave","staleBeforeSave","copyInPreview","changedRecipientBeforeSave","revokeDuringCheck","expiredConsent","loss"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = SourceServer(host:"single-reply.synthetic.example")
+        await server.setCapability(["404","409","503","401","invalid"].contains(mode) ? mode : "ok")
+        let origin = try SelfHostedOrigin("https://single-reply.synthetic.example")
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session)
+        model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        if mode != "readOnly" { model.setMailboxEditsEnabled(true) }
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first { $0.kind == .address })
+        await model.showCounts(for:option)
+        await model.showIdentityMail(.inbox)
+        let row = try #require(model.identityCounts.mail?.rows.first)
+        await model.openComposition(row)
+        let stamp = model.composition.stamp
+        let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+        #expect(await server.posts == 0)
+        if mode == "401" {
+            #expect(model.composition.state == .idle)
+            #expect(!model.mailboxEditsEnabled)
+            #expect(await server.availabilityChecks == 1)
+            continue
+        }
+        #expect(model.composition.state == .source)
+        if ["404","409","503","invalid","readOnly"].contains(mode) {
+            #expect(!model.canPrepareSingleReply(stamp:stamp))
+            await model.previewComposition(.reply,quote:true,files:[],stamp:stamp)
+            #expect(await server.previews == 0)
+            #expect(await server.posts == 0)
+            #expect(await server.availabilityChecks == (mode == "readOnly" ? 0 : 1))
+            // Optional capability failure cannot break the old independent modes.
+            await model.previewComposition(.replyAll,quote:true,files:[],stamp:stamp)
+            #expect(model.composition.state == .candidate)
+            #expect(model.composition.candidate?.cc.map(\.email) == ["copy@example.test"])
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(model.canPrepareSingleReply(stamp:stamp))
+        if mode == "expiredConsent" {
+            model.setMailboxEditsEnabled(false)
+            model.setMailboxEditsEnabled(true)
+            await model.previewComposition(.reply,quote:true,files:[],stamp:stamp)
+            #expect(await server.previews == 0)
+            #expect(await server.posts == 0)
+            #expect(model.composition.state == .idle)
+            continue
+        }
+        if mode == "lostCapabilityBeforePreview" { await server.setCapability("409") }
+        if mode == "copyInPreview" { await server.set("singleWithCopy") }
+        if mode == "revokeDuringCheck" {
+            await server.setCapability("late")
+            let task = Task { await model.previewComposition(.reply,quote:true,files:[],stamp:stamp) }
+            for _ in 0..<200 where await server.hold == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.hold != nil)
+            model.setMailboxEditsEnabled(false)
+            await server.resume()
+            await task.value
+            #expect(model.composition.state == .idle)
+            #expect(await server.previews == 0)
+            #expect(await server.posts == 0)
+            continue
+        }
+        await model.previewComposition(.reply,quote:mode != "withoutQuote",files:[],stamp:stamp)
+        if ["lostCapabilityBeforePreview","copyInPreview"].contains(mode) {
+            #expect(model.composition.state == .unavailable)
+            #expect(model.composition.sourceReviewID == nil)
+            #expect(await server.posts == 0)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(model.composition.state == .candidate)
+        #expect(model.composition.candidate?.to.map(\.email) == ["answer@example.test"])
+        #expect(model.composition.candidate?.cc.isEmpty == true)
+        #expect(model.composition.candidate?.body == (mode == "withoutQuote" ? "" : "\n\n> Sample body"))
+        #expect(await server.posts == 0)
+        let review = try #require(model.composition.sourceReviewID)
+        if mode == "lostCapabilityBeforeSave" { await server.setCapability("503") }
+        if mode == "staleBeforeSave" { await server.set("stale") }
+        if mode == "changedRecipientBeforeSave" { await server.set("singleRecipientChanged") }
+        if mode == "loss" { await server.set("loss") }
+        await model.confirmSourceDraft(review)
+        await model.confirmSourceDraft(review)
+        if ["lostCapabilityBeforeSave","staleBeforeSave","changedRecipientBeforeSave"].contains(mode) {
+            #expect(await server.posts == 0)
+            #expect(try ledger.load() == nil)
+        } else {
+            #expect(await server.posts == 1)
+            #expect(await server.availabilityChecks == 3)
+            #expect(await server.previews == 2)
+            if mode == "loss" {
+                #expect(model.creation.phase == .unknown)
+                #expect(try ledger.load() != nil)
+                await server.set("")
+                await model.lookupCreation()
+                #expect(model.creation.phase == .committed)
+                #expect(await server.posts == 1)
+                #expect(try ledger.load() == nil)
+            } else {
+                #expect(model.creation.phase == .committed)
+                #expect(try ledger.load() == nil)
+            }
+        }
     }
 }
 

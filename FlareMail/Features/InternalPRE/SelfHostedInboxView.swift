@@ -5515,7 +5515,9 @@ private struct CompositionPanel: View {
     }
 
     @ViewBuilder private func choose(_ source: Composition.Selection) -> some View {
+        let singleReplyAvailable = model.canPrepareSingleReply(stamp:page.stamp)
         Picker("Prepare",selection:$mode) {
+            if singleReplyAvailable { Text("Reply").tag(Composition.Mode.reply) }
             Text("Reply all").tag(Composition.Mode.replyAll)
             Text("Forward").tag(Composition.Mode.forward)
         }.pickerStyle(.segmented)
@@ -5548,7 +5550,7 @@ private struct CompositionPanel: View {
             task = Task { await model.previewComposition(choice,quote:include,files:chosen,stamp:stamp) }
         }
         .accessibilityIdentifier("dc-preview")
-        .disabled(mode == .forward && !quote && files.isEmpty)
+        .disabled((mode == .forward && !quote && files.isEmpty) || (mode == .reply && !singleReplyAvailable))
     }
 
     @ViewBuilder private func candidate(_ result: Composition.Candidate) -> some View {
@@ -6209,7 +6211,7 @@ private struct IdentityCountBrowser: View {
                         guard phase == .active else { return }
                         composing = .init(id:model.composition.windowID,row:row)
                     } label: {
-                        Text(row.isDraft ? "Edit draft" : "Reply all or forward").frame(minHeight:44)
+                        Text(row.isDraft ? "Edit draft" : "Prepare response").frame(minHeight:44)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("dc-open")
