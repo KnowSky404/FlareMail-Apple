@@ -425,6 +425,10 @@ extension RealSendProof {
         guard try pending() != proof else { return nil }
         return proof
     }
+    // Typed recovery pin for the current draft only. The transport still
+    // validates exact authenticated origin and Owner before its GET.
+    func completedProof(draftID: String) throws -> RealSendProof? { try completed(draftID:draftID) }
+
     func lookupCompleted(draftID: String) throws -> URLRequest? {
         guard let proof = try completed(draftID:draftID) else { return nil }
         return try RealSendWire.request(origin:origin,proof:proof)

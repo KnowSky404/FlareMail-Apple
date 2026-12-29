@@ -142,3 +142,5 @@ Report vulnerabilities privately according to [SECURITY.md](SECURITY.md). Never 
 [Apache License 2.0](LICENSE). The independent FlareMail server retains its own license; no server implementation code is bundled here.
 
 Maintained by [KnowSky404](https://github.com/KnowSky404).
+
+Real-v2 native sending is dormant source under an exclusive flag; the common saved-draft editor supports explicit reviewed submission and original-receipt lookup only in the isolated synthetic test profile. See [real-v2 composer](docs/REAL_SEND_V2_COMPOSER.md). No production provider, deployed PRE or TestFlight delivery is asserted.
