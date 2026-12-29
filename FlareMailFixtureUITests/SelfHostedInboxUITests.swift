@@ -2895,8 +2895,10 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor func testUnifiedVerifiedForwardEntersSameEditableDraft() throws {
         let app = try compositionApp("inbox",unifiedCompose:true)
         try compositionTap(app,"Forward")
-        let quote = app.switches["dc-quote"]
+        let quote = app.switches["dc-quote"].switches.firstMatch
         XCTAssertTrue(quote.waitForExistence(timeout:8));quote.tap()
+        XCTAssertEqual(quote.value as? String,"1")
+        XCTAssertTrue(app.buttons["dc-preview"].isEnabled)
         try compositionTap(app,"dc-preview")
         XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
         XCTAssertEqual(app.staticTexts["dc-result"].label,"Fwd: Field notes")
