@@ -2255,13 +2255,15 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   paging: Bool = false, restore: Bool = false,
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
-                                                  enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false) throws -> XCUIApplication {
+                                                  enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false,
+                                                  draftPreview: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         if singleReply { app.launchArguments.append("--fixture-single-reply") }
         if readerReply { app.launchArguments.append("--fixture-reader-reply") }
         if historicalReply { app.launchArguments.append("--fixture-historical-reply") }
         if composition { app.launchArguments.append("--fixture-composition") }
         if draftFiles { app.launchArguments.append("--fixture-draft-files") }
+        if draftPreview { app.launchArguments.append("--fixture-draft-files-preview") }
         if let createExpiry { app.launchArguments += ["--fixture-create-401",createExpiry.uuidString] }
         if organize { app.launchArguments.append("--fixture-organization") }
         if verified { app.launchArguments.append("--fixture-verified-collection") }
@@ -2564,6 +2566,44 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["df-add"].waitForExistence(timeout:7))
         XCTAssertFalse(app.staticTexts["df-name"].exists)
         try tap("df-close")
+    }
+
+    @MainActor func testDraftAttachmentNativeTextAndImagePreview() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,draftFiles:true,draftPreview:true)
+        selectWorkspaceTab(app,"Mail")
+        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-drafts","df-open"] {
+            try compositionTap(app,id)
+        }
+        let previews = app.buttons.matching(identifier:"df-preview")
+        let text = app.staticTexts["Synthetic verified text."]
+        let image = app.descendants(matching:.any).matching(identifier:"df-verified-image").firstMatch
+        XCTAssertFalse(text.exists || image.exists || app.buttons["df-export-save"].exists)
+        func tapPreview(_ index: Int) throws {
+            let button = previews.element(boundBy:index)
+            _ = try XCTUnwrap(revealFormElement(app,button) ? button : nil)
+            button.tap()
+        }
+        func stageAndCancel() throws {
+            try compositionTap(app,"df-export-save")
+            let cancel = app.buttons["df-export-cancel-fixture"]
+            _ = try XCTUnwrap(cancel.waitForExistence(timeout:8) ? cancel : nil)
+            cancel.tap()
+            XCTAssertTrue(app.buttons["df-export-save"].waitForNonExistence(timeout:8))
+            XCTAssertFalse(app.buttons["Send"].exists || app.webViews.firstMatch.exists)
+        }
+        try tapPreview(0)
+        XCTAssertTrue(text.waitForExistence(timeout:8))
+        XCTAssertTrue(revealFormElement(app,text,requireHittable:false))
+        XCTAssertFalse(image.exists || app.buttons["Send"].exists || app.webViews.firstMatch.exists)
+        try stageAndCancel()
+        XCTAssertFalse(text.exists)
+        try tapPreview(1)
+        XCTAssertTrue(image.waitForExistence(timeout:8))
+        XCTAssertTrue(revealFormElement(app,image,requireHittable:false))
+        XCTAssertFalse(text.exists || app.buttons["Send"].exists || app.webViews.firstMatch.exists)
+        try stageAndCancel()
+        XCTAssertFalse(image.exists)
+        try compositionTap(app,"df-close")
     }
 
     @MainActor func testCompositionEditReviewAndSave() throws {

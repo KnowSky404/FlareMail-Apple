@@ -1433,17 +1433,31 @@ private actor CompositionFixture {
     private let fileID = "fd912079-fa8c-4877-ba65-342ad97a7c28"
     private var fileReceipt: (op:String,hash:String,data:Data)?
     private var fileTime = "2026-08-19T00:00:00Z"
-    private var fileCounter = 0
+    private var fileCounter = ProcessInfo.processInfo.arguments.contains("--fixture-draft-files-preview") ? 2 : 0
     private var fileName: String?
     private var fileRevision: String { String(repeating:String(fileCounter),count:64) }
-    private var filePins: [[String:Any]] {
-        guard let fileName else { return [] }
-        return [["id":fileID,"filename":fileName,"size":5,"contentType":"application/octet-stream",
-                 "sha256":CreateProof.sum(Data([0,255,1,0,17]))]]
+    private struct FixtureDraftFile {
+        let id, name, mime: String
+        let bytes: Data
+        var pin: [String:Any] {
+            ["id":id,"filename":name,"size":bytes.count,"contentType":mime,"sha256":CreateProof.sum(bytes)]
+        }
     }
+    private var previewFixture: Bool { ProcessInfo.processInfo.arguments.contains("--fixture-draft-files-preview") }
+    private var exportFiles: [FixtureDraftFile] {
+        if previewFixture {
+            let png = Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGNwaDjwnxLMMGrAqAGjBgwXAwAJj38fXDYR2wAAAABJRU5ErkJggg==")!
+            return [.init(id:"fd912079-fa8c-4877-ba65-342ad97a7c29",name:"sample.txt",mime:"text/plain",bytes:Data("Synthetic verified text.".utf8)),
+                    .init(id:"fd912079-fa8c-4877-ba65-342ad97a7c30",name:"sample.png",mime:"image/png",bytes:png)]
+        }
+        guard let fileName else { return [] }
+        return [.init(id:fileID,name:fileName,mime:"application/octet-stream",bytes:Data([0,255,1,0,17]))]
+    }
+    private var filePins: [[String:Any]] { exportFiles.map(\.pin) }
 
     private func files(_ request: URLRequest) throws -> PREPasswordSession.Reply {
         let invalid = PREPasswordSession.Reply(status:409,body:Data())
+        guard !previewFixture else { return invalid }
         if request.httpMethod == "GET", let r = fileReceipt,
            request.url?.query == "entityKind=draft&folder=drafts&id=draft-1",
            request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == r.op,
@@ -1548,7 +1562,6 @@ private actor CompositionFixture {
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
             if url.path == path + "/attachments/export" {
-                let content = Data([0,255,1,0,17])
                 guard request.httpMethod == "POST", url.query == nil,
                       request.value(forHTTPHeaderField:"Content-Type") == "application/json",
                       request.value(forHTTPHeaderField:"Range") == nil,
@@ -1559,14 +1572,17 @@ private actor CompositionFixture {
                       fields["revision"] as? String == fileRevision, fields["expectedUpdatedAt"] as? String == fileTime,
                       fields["bodyRevision"] is NSNull, fields["attachmentRevision"] as? Int == fileCounter,
                       fields["attachments"] as? NSArray == filePins as NSArray,
-                      fields["attachmentId"] as? String == fileID, let name = fileName,
-                      let disposition = DraftFileExport.disposition(name) else { return invalid }
-                let returned = ProcessInfo.processInfo.arguments.contains("--fixture-draft-export-corrupt") ?
-                    Data([0,255,2,0,17]) : content
+                      let id = fields["attachmentId"] as? String,
+                      let file = exportFiles.first(where:{ $0.id == id }),
+                      let disposition = DraftFileExport.disposition(file.name) else { return invalid }
+                var returned = file.bytes
+                if ProcessInfo.processInfo.arguments.contains("--fixture-draft-export-corrupt"), !returned.isEmpty {
+                    returned[0] ^= 1
+                }
                 return .init(status:200,body:returned,fileHeaders:[
-                    "content-type":"application/octet-stream","content-length":"5","content-disposition":disposition,
-                    "content-digest":"sha-256=:\(Data(SHA256.hash(data:content)).base64EncodedString()):",
-                    "x-attachment-id":fileID,"x-attachment-revision":"d1."+fileRevision,
+                    "content-type":"application/octet-stream","content-length":String(file.bytes.count),"content-disposition":disposition,
+                    "content-digest":"sha-256=:\(Data(SHA256.hash(data:file.bytes)).base64EncodedString()):",
+                    "x-attachment-id":file.id,"x-attachment-revision":"d1."+fileRevision,
                     "cache-control":"private, no-store","x-content-type-options":"nosniff",
                     "content-security-policy":"default-src 'none'; sandbox","referrer-policy":"no-referrer"])
             }
