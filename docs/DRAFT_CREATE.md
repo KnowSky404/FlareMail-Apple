@@ -98,3 +98,65 @@ requires independent acceptance); nothing here enables it in schema 43 PRE.
   Synthetic fixtures cover current and historical paths, malformed evidence,
   revoked grant, changed row/page, invalid/changed proof, and explicit save.
   Real provider, deployment and hardware acceptance are separate gates.
+
+## Unified editable draft after creation · B9-3
+
+C3 / R3, source-only on Apple main `67173ac4662999b2cae5e9ad188c36e61fc2e2b7f1c064cec33e76002204db32`.
+No new write endpoint is introduced. This uses the existing text draft create,
+source create, strict selection and explicit patch contracts. It does not enable
+provider delivery or the legacy outbound build profile.
+
+- B9-3.1. With this-session mailbox changes permitted, the ordinary Mail
+  toolbar offers New message, opening the same unsent text draft creator as
+  Drafts. No automatic create on tap. The user fills fields, reviews and
+  explicitly confirms. Verified Reply/Reply all/Forward retain their source
+  preparation and explicit text-only create. Acknowledged creation is followed
+  by a read-only strict reselection in the same composer, not a second create.
+- B9-3.2. Before reserving the create operation, retain an in-memory initial
+  snapshot of exact subject/body, ordered visible To/Cc, sending identity and
+  Bcc presence only. A confirmed receipt from the same active window and
+  reservation must match the current owner, destination draft ID, receipt
+  update time, body revision, zero attachment revision/files, exact initial
+  UTF-8 fields and identity under a fresh strict directory/selection. No
+  deriving recipients from a display header. Do not adopt an unknown or
+  unrelated historical receipt, a malformed or stale selection, a changed
+  grant or backgrounded snapshot. A same-window explicit receipt lookup may
+  adopt only while that same volatile evidence remains. Otherwise show the
+  existing receipt/status and allow manual current selection in Drafts.
+- B9-3.3. Transfer the verified draft into the same existing draft editor used
+  for identity-scoped drafts; its source lifetime is the exact adopted editor
+  window, generation and edit grant rather than the old inbound/list view.
+  The composer presents the actual current subject, body, sending identity and
+  visible recipient groups. The user can edit To/Cc, replace or clear Bcc
+  explicitly (never reveal or infer saved blind addresses), and only change
+  chosen fields. Nothing changes on opening or typing. Review and explicitly
+  confirm the exact patch; require fresh strict selection and exact UTF-8
+  snapshot even where Swift canonical string equality would match.
+  Existing receipt and operation ledgers still serialize writes; a successful
+  own patch is followed by another read-only exact reselection matching the
+  new receipt time/body/attachment revisions, expected edited visible
+  fields (Bcc presence only), selected sender and unchanged files. A fresh
+  revision replaces the editor baseline and another explicit save is possible
+  without leaving or creating another draft. Unknown or unmatched readback
+  stays frozen with explicit receipt lookup or manual Drafts selection; no
+  automatic repeated write. No duplicate create or automatic send. Attachment
+  and threading invariants remain server-owned. Close prompts only for actual
+  unsaved local changes; terminating the editor, grant or background discards
+  volatile state, not unresolved receipts.
+- B9-3.4. On a successfully adopted Forward only, retain the original typed
+  source/selection and its revision plus destination draft ID/current window,
+  generation and grant in memory. This is a non-authoritative seam for a later
+  explicit file-copy UI, not proof of file export or sendability: that later
+  operation must freshly verify both exact source and destination, and the
+  relevant typed file evidence. No automatic raw/detail fetch, attachment
+  copy, upload or download occurs here. New mail and Reply modes never retain
+  the seam, and closing, backgrounding or revoking the editor destroys it.
+- B9-3.5. Synthetic tests cover new/normal and historical replies/Reply all/
+  Forward, same-window receipt recovery, mismatched body/recipients/Bcc/identity/
+  date/revision/attachments, malformed JSON, Unicode normalization, revoked
+  grant, background, cross-window/old receipts, one create and two explicitly
+  confirmed consecutive patches, stale post-patch readback, and unknown patch receipt recovery. Test actual iPhone and
+  iPad fixture UI for New message → editor, Reader Reply → editor, verified
+  Forward → editor and explicit patch. True device/server/provider acceptance,
+  selected attachment transfer, delivery status and real sending remain later
+  separately reviewed gates.

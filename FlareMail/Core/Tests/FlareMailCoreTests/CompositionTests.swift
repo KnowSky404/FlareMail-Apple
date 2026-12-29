@@ -104,6 +104,14 @@ private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSele
     #expect(!proof.confirms(bytes(receiptDC),owner:"alien",now:proof.issued))
     #expect(!proof.confirms(bytes(receiptDC),owner:"owner",now:proof.expires))
     #expect(!proof.confirms(bytes(receiptDC.replacingOccurrences(of:"draft-1",with:"draft-2")),owner:"owner",now:proof.issued))
+    for bad in [receiptDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#),
+                receiptDC.replacingOccurrences(of:#""version":1"#,with:#""version":1,"version":1"#),
+                String(receiptDC.dropLast())+",}"] {
+        #expect(!proof.confirms(bytes(bad),owner:"owner",now:proof.issued))
+    }
+    #expect(CompositionProof.rejection(bytes(conflictDC),status:409))
+    #expect(!CompositionProof.rejection(bytes(conflictDC.replacingOccurrences(of:"COMPOSITION_CONFLICT",with:#"\ufeffCOMPOSITION_CONFLICT"#)),status:409))
+    #expect(!CompositionProof.rejection(bytes(String(conflictDC.dropLast())+",}"),status:409))
     var edit = Composition.Edit(draft)
     #expect(throws:(any Error).self) { try edit.patch(draft) }
     edit.subject = "Edited"
@@ -584,6 +592,13 @@ private actor NewServer {
                 newSenders.replacingOccurrences(of:"addr\"",with:"other\""),
                 newSenders.replacingOccurrences(of:"\"version\":1",with:"\"version\":1,\"version\":1")] {
         #expect(throws: (any Error).self) { try DraftCreation.choices(bytes(bad),directory:directory) }
+    }
+    for bad in [String(newSenders.dropLast())+",}",
+                newSenders.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#),
+                newSenders.replacingOccurrences(of:#""addressId":"addr""#,with:#""addressId":"\ufeffaddr""#),
+                newSenders.replacingOccurrences(of:#""name":"Owner""#,with:#""name":"\ufeffOwner""#),
+                newSenders.replacingOccurrences(of:#""email":"owner@example.test""#,with:#""email":"\ufeffowner@example.test""#)] {
+        #expect(throws:(any Error).self) { try DraftCreation.choices(bytes(bad),directory:directory) }
     }
 }
 
@@ -1135,6 +1150,326 @@ private actor SourceServer {
             #expect(await server.availabilityChecks == 1); #expect(await server.historicalChecks == 3); #expect(await server.historicalPreviews == 2); #expect(await server.previews == 0)
         } else { #expect(await server.historicalChecks == 0); #expect(await server.historicalPreviews == 0) }
     }
+}
+
+// Independent synthetic readback after a one-shot creation. The initial
+// values are captured from the accepted new request or the fixture server's
+// own source preview, then independently echoed in a typed draft selection.
+private actor UnifiedServer {
+    let upstream: SourceServer
+    let host: String
+    init(host: String = "unified-compose.synthetic.example") { self.host = host; upstream = SourceServer(host:host) }
+    let path = "/api/workspace/composition/v1"
+    var initial: Data?
+    var receipt: Data?
+    var patchReceipt: Data?
+    var draftRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
+    var createCount = 0, selectedCount = 0, patchCount = 0, patchLookups = 0
+    var mutation = ""
+    var hold: CheckedContinuation<Void,Never>?
+    func set(_ value: String) { mutation = value }
+    func release() { hold?.resume(); hold = nil }
+    func configureSource(_ historical: Bool = false) async { await upstream.setCapability(historical ? "history" : "ok") }
+    func newLoss(_ enabled: Bool) async { await upstream.regular.set(enabled ? "loss" : "ok") }
+
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        #expect(url.host == host)
+        func wire(_ value: [String:Any]) throws -> PREPasswordSession.Reply {
+            .init(status:200,body:try JSONSerialization.data(withJSONObject:value))
+        }
+        func saved() throws -> [String:Any] {
+            let root = try checkedWireObject(try #require(patchReceipt ?? receipt))
+            return try #require((root["data"] as? [String:Any])?["operation"] as? [String:Any])
+        }
+        if url.path == path + "/selection", let body = request.httpBody,
+           let target = try checkedWireObject(body)["target"] as? [String:String], target["entityKind"] == "draft" {
+            selectedCount += 1
+            let initialValues = try checkedWireObject(try #require(initial))
+            let created = try saved()
+            #expect(target["id"] as? String == created["id"] as? String)
+            #expect(target["addressId"] == "addr" && target["domainId"] == "domain")
+            var root = try checkedWireObject(bytes(draftSelectionDC))
+            var draft = try #require(root["data"] as? [String:Any])
+            draft["target"] = target
+            draft["revision"] = draftRevision
+            draft["updatedAt"] = created["updatedAt"]
+            draft["bodyRevision"] = created["bodyRevision"]
+            for key in ["subject","body","to","cc"] { draft[key] = initialValues[key] }
+            draft["hasBcc"] = !(initialValues["bcc"] as? [Any] ?? []).isEmpty
+            switch mutation {
+            case "bodyChanged": draft["body"] = "Changed"
+            case "badReadback" where patchCount > 0: draft["body"] = "Unexpected after save"
+            case "badReadbackRevision" where patchCount > 0: draft["revision"] = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
+            case "normalizedBody": draft["body"] = "Original é"
+            case "toChanged": draft["to"] = [["name":"","email":"wrong@example.test"]]
+            case "ccChanged": draft["cc"] = [["name":"","email":"wrong@example.test"]]
+            case "bccChanged": draft["hasBcc"] = !(draft["hasBcc"] as? Bool ?? false)
+            case "subjectChanged": draft["subject"] = "Changed"
+            case "ownerBOM": draft["ownerUserId"] = "\u{feff}owner"
+            case "dateChanged": draft["updatedAt"] = "2026-01-01T00:00:00Z"
+            case "attachmentChanged": draft["attachmentRevision"] = 1
+            case "senderChanged":
+                var from = try #require(draft["from"] as? [String:Any]);from["name"] = "Changed";draft["from"] = from
+            case "unavailable": return .init(status:503,body:Data())
+            case "holdSelection": await withCheckedContinuation { hold = $0 }
+            default: break
+            }
+            root["data"] = draft
+            let response = try wire(root)
+            if mutation == "trailingComma" { return .init(status:200,body:Data(response.body.dropLast())+bytes(",}")) }
+            if mutation == "ownerBOM" {
+                // Do not allow Foundation's JSONSerialization to erase the
+                // marker before it reaches the client under test.
+                return .init(status:200,body:bytes(String(decoding:response.body,as:UTF8.self).replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)))
+            }
+            return response
+        }
+        if url.path == path, request.httpMethod == "PATCH" {
+            patchCount += 1
+            let body = try #require(request.httpBody), values = try checkedWireObject(body)
+            let target = try #require(values["target"] as? [String:String]), created = try saved()
+            #expect(target["id"] as? String == created["id"] as? String)
+            #expect(values["expectedUpdatedAt"] as? String == created["updatedAt"] as? String)
+            let patch = try #require(values["patch"] as? [String:Any])
+            #expect(patch["subject"] as? String == (patchCount == 1 ? "Updated subject" : "Second subject"))
+            #expect(patch["body"] as? String == (patchCount == 1 ? "Updated body" : "Second body"))
+            #expect(values["revision"] as? String == draftRevision)
+            #expect(patch["bcc"] == nil) // stored blind copies remain opaque
+            #expect(patch["to"] != nil && patch["cc"] != nil)
+            let op = try #require(values["operationId"] as? String), issued = try #require(Int(op.prefix(10)))
+            let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+            let priorText = try #require(created["updatedAt"] as? String)
+            let prior = try #require(MailSummaryTimestamp.parse(priorText))
+            let updated = format.string(from:prior.addingTimeInterval(1))
+            let response = try wire(["ok":true,"requestId":"fixture","data":["operation":[
+                "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+                "id":target["id"]!,"operationId":op,"requestSha256":CreateProof.sum(body),"updatedAt":updated,
+                "bodyRevision":"body-next-\(patchCount)","attachmentRevision":0,"expiresAt":issued+86400]]])
+            patchReceipt = response.body
+            var snapshot = try checkedWireObject(try #require(initial))
+            for key in ["subject","body","to","cc","bcc"] where patch[key] != nil { snapshot[key] = patch[key] }
+            initial = try JSONSerialization.data(withJSONObject:snapshot)
+            draftRevision = CreateProof.sum(body)
+            if mutation == "badPatchReceipt" {
+                return .init(status:200,body:bytes(String(decoding:response.body,as:UTF8.self).replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)))
+            }
+            return response
+        }
+        if url.path == path, request.httpMethod == "GET", let patchReceipt {
+            patchLookups += 1
+            return .init(status:200,body:patchReceipt)
+        }
+        if url.path == path + "/create", request.httpMethod == "POST" {
+            initial = request.httpBody
+            createCount += 1
+        } else if url.path == path + "/create/from-source", request.httpMethod == "POST" {
+            createCount += 1
+        }
+        let response = try await upstream.reply(request)
+        if [path + "/preview",path + "/reply/historical/preview"].contains(url.path),response.status == 200 {
+            let raw = try checkedWireObject(response.body)
+            let candidate = try #require((raw["data"] as? [String:Any])?["draft"] as? [String:Any])
+            initial = try JSONSerialization.data(withJSONObject:candidate)
+        }
+        if [path + "/create",path + "/create/from-source"].contains(url.path),response.status == 200 { receipt = response.body }
+        return response
+    }
+}
+
+@Test func adoptedReadbackUsesExplicitManagedSenderAndReplyAddress() throws {
+    let address = #"{"id":"second","email":"second@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}"#
+    let directory = dcDirectory.replacingOccurrences(of:#""addresses":["#,with:"\"addresses\":[\(address),")
+    let dir = try VerifiedCollection.Directory(bytes(directory))
+    let second = #"{"addressId":"second","domainId":"domain","name":"Second","email":"second@example.test","canSend":true,"canReceive":true}"#
+    let initialWire = draftSelectionDC.replacingOccurrences(of:#""options":["#,with:"\"options\":[\(second),")
+    let initialTarget = Organization.Target(entityKind:"draft",id:"draft-1",folder:"drafts",addressId:"addr",domainId:"domain")
+    let initialOption = try #require(dir.options.first { $0.kind == .address && $0.key == "addr" })
+    let initialSource = Composition.Source(target:initialTarget,owner:"owner",option:initialOption,
+        subject:"Draft",date:"2026-08-19T00:00:00Z",archive:nil,messageID:nil,token:UUID(),page:UUID())
+    let previous = try Composition.Selection.parse(bytes(initialWire),source:initialSource,directory:dir,strictReply:true)
+    var edit = Composition.Edit(previous)
+    edit.sender = "second"; edit.reply = "addr";edit.subject = "Changed";edit.body = "Changed text"
+    // Never infer stored blind addresses; keep the presence bit unchanged.
+    #expect(edit.bcc == nil && previous.hasBcc == true)
+    let target = Organization.Target(entityKind:"draft",id:"draft-1",folder:"drafts",addressId:"second",domainId:"domain")
+    let option = try #require(dir.options.first { $0.kind == .address && $0.key == "second" })
+    var root = try checkedWireObject(bytes(initialWire))
+    var data = try #require(root["data"] as? [String:Any])
+    data["target"] = target.fields;data["from"] = try checkedWireObject(bytes(second))
+    data["subject"] = edit.subject;data["body"] = edit.body
+    data["replyTo"] = [["name":"Owner","email":"owner@example.test"]]
+    data["updatedAt"] = "2026-08-19T00:01:00Z";data["revision"] = String(repeating:"b",count:64)
+    data["bodyRevision"] = "body-next"
+    func parse(_ fields: [String:Any], title: String, date: String) throws -> Composition.Selection {
+        root["data"] = fields
+        let source = Composition.Source(target:target,owner:"owner",option:option,subject:title,date:date,
+                                         archive:nil,messageID:nil,token:UUID(),page:UUID())
+        return try Composition.Selection.parse(JSONSerialization.data(withJSONObject:root),source:source,directory:dir,strictReply:true)
+    }
+    let saved = try parse(data,title:"Changed",date:"2026-08-19T00:01:00Z")
+    #expect(edit.matchesSaved(saved,previous:previous))
+    var wrong = data;wrong["replyTo"] = [["name":"Wrong","email":"owner@example.test"]]
+    #expect(!(try edit.matchesSaved(parse(wrong,title:"Changed",date:"2026-08-19T00:01:00Z"),previous:previous)))
+    wrong = data;wrong["hasBcc"] = false
+    #expect(!(try edit.matchesSaved(parse(wrong,title:"Changed",date:"2026-08-19T00:01:00Z"),previous:previous)))
+    var clear = Composition.Edit(saved);clear.reply = "";clear.subject = "Again"
+    var next = data;next["subject"] = "Again";next["replyTo"] = [] as [[String:String]]
+    next["updatedAt"] = "2026-08-19T00:02:00Z";next["revision"] = String(repeating:"c",count:64)
+    let cleared = try parse(next,title:"Again",date:"2026-08-19T00:02:00Z")
+    #expect(clear.matchesSaved(cleared,previous:saved))
+    next["replyTo"] = [["name":"Owner","email":"owner@example.test"]]
+    #expect(!(try clear.matchesSaved(parse(next,title:"Again",date:"2026-08-19T00:02:00Z"),previous:saved)))
+}
+
+
+@Test @MainActor func unifiedCreatedDraftAdoptionAndExplicitEdit() async throws {
+    for scenario in ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","bodyChanged","toChanged","ccChanged","bccChanged","subjectChanged","ownerBOM","dateChanged","attachmentChanged","senderChanged","unavailable","trailingComma","offOn","background","holdSelection","badPatchReceipt","normalizedBeforeSave","badReadback","badReadbackRevision"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = UnifiedServer()
+        let origin = try SelfHostedOrigin("https://unified-compose.synthetic.example")
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        let editorID = model.composition.windowID
+        if ["reply","historical","replyAll","forward","forwardRevoke","forwardBackground"].contains(scenario) {
+            await server.configureSource(scenario == "historical")
+            await model.showCountIdentities()
+            let option = try #require(model.identityCounts.options.first { $0.kind == .address })
+            await model.showCounts(for:option);await model.showIdentityMail(.inbox)
+            let row = try #require(model.identityCounts.mail?.rows.first)
+            await model.openComposition(row)
+            let mode: Composition.Mode = scenario.hasPrefix("forward") ? .forward : scenario == "replyAll" ? .replyAll : .reply
+            await model.previewComposition(mode,quote:true,files:[],stamp:model.composition.stamp)
+            let id = try #require(model.composition.sourceReviewID)
+            await model.confirmSourceDraft(id)
+        } else {
+            await model.openCreation()
+            var draft = DraftCreation.Fields();draft.senderID = "addr";draft.subject = "Sample title";draft.body = scenario == "normalizedBeforeSave" ? "Original e\u{301}" : "Original body"
+            draft.to = [.init(name:"Visible",email:"visible@example.test")];draft.cc = [.init(email:"copy@example.test")]
+            draft.bcc = [.init(email:"blind@example.test")]
+            try #require(model.reviewCreation(draft))
+            if scenario == "lossThenLookup" { await server.newLoss(true) }
+            await model.confirmCreation(try #require(model.creation.review?.id))
+            if scenario == "lossThenLookup" {
+                #expect(model.creation.phase == .unknown)
+                #expect(!(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:editorID)))
+                #expect(await server.selectedCount == 0)
+                await server.newLoss(false)
+                await model.lookupCreation()
+            }
+        }
+        #expect(model.creation.phase == .committed)
+        let creationID = model.creation.windowID
+        #expect(await server.createCount == 1)
+        #expect(await server.patchCount == 0)
+        if scenario == "offOn" { model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true) }
+        if scenario == "background" { model.suspendCreation() }
+        await server.set(scenario == "badPatchReceipt" ? "" : scenario)
+        let adopted: Bool
+        if scenario == "holdSelection" {
+            let task = Task { await model.adoptCreatedDraft(creationWindowID:creationID,editorWindowID:editorID) }
+            for _ in 0..<200 where await server.hold == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.hold != nil)
+            model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
+            await server.release();adopted = await task.value
+        } else { adopted = await model.adoptCreatedDraft(creationWindowID:creationID,editorWindowID:editorID) }
+        let allowed = ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","badPatchReceipt","normalizedBeforeSave","badReadback","badReadbackRevision"].contains(scenario)
+        #expect(adopted == allowed)
+        #expect(await server.patchCount == 0)
+        if !allowed {
+            #expect(!model.composition.isAdoptedDraft)
+            #expect(model.composition.adoptedForwardOrigin == nil)
+            #expect(await server.createCount == 1)
+            continue
+        }
+        #expect(model.composition.isAdoptedDraft && model.composition.state == .editing)
+        let selected = try #require(model.composition.selection)
+        #expect(selected.reference == "c9f134cd-1329-4166-8819-1ca5a0b90560")
+        if scenario.hasPrefix("forward") {
+            let seam = try #require(model.composition.adoptedForwardOrigin)
+            #expect(seam.source.target.id == "email:mail-1" && seam.selection.revision == "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6")
+            #expect(seam.destinationID == selected.reference && seam.window == editorID)
+        } else { #expect(model.composition.adoptedForwardOrigin == nil) }
+        if scenario == "forwardRevoke" { model.setMailboxEditsEnabled(false) }
+        if scenario == "forwardBackground" { model.suspendCreation() }
+        if ["forwardRevoke","forwardBackground"].contains(scenario) {
+            #expect(model.composition.adoptedForwardOrigin == nil && !model.composition.isAdoptedDraft)
+            #expect(await server.patchCount == 0);continue
+        }
+        #expect(model.creation.phase == .idle && model.creation.windowID != creationID)
+        #expect(!(await model.adoptCreatedDraft(creationWindowID:creationID,editorWindowID:editorID)))
+        #expect(await server.createCount == 1)
+        var edit = Composition.Edit(selected)
+        #expect(!edit.hasChanges(from:selected))
+        edit.subject = "Updated subject";edit.body = "Updated body"
+        edit.to = [.init(email:"edited@example.test")];edit.cc = []
+        #expect(edit.hasChanges(from:selected));#expect(edit.bcc == nil)
+        try #require(model.reviewComposition(edit,stamp:model.composition.stamp))
+        #expect(await server.patchCount == 0)
+        if scenario == "badPatchReceipt" { await server.set("badPatchReceipt") }
+        if scenario == "normalizedBeforeSave" { await server.set("normalizedBody") }
+        if ["badReadback","badReadbackRevision"].contains(scenario) { await server.set(scenario) }
+        let review = try #require(model.composition.review?.id)
+        await model.confirmComposition(review)
+        if scenario == "normalizedBeforeSave" {
+            #expect(await server.patchCount == 0);#expect(model.composition.state == .unavailable);continue
+        }
+        #expect(await server.patchCount == 1)
+        if scenario == "badPatchReceipt" {
+            #expect(model.composition.state == .unknown)
+            await server.set("");await model.lookupComposition()
+            #expect(await server.patchLookups == 1)
+            #expect(model.composition.state == .confirmed && model.composition.selection == nil)
+        } else if ["badReadback","badReadbackRevision"].contains(scenario) {
+            #expect(model.composition.state == .confirmed && model.composition.selection == nil)
+            #expect(model.composition.adoptedSaveCount == 0)
+        } else {
+            #expect(model.composition.state == .editing && model.composition.adoptedSaveCount == 1)
+            let current = try #require(model.composition.selection)
+            #expect(current.revision != selected.revision && current.subject == "Updated subject" && current.body == "Updated body")
+            var next = Composition.Edit(current)
+            #expect(!next.hasChanges(from:current))
+            next.subject = "Second subject";next.body = "Second body"
+            next.to = [.init(email:"second@example.test")];next.cc = []
+            try #require(model.reviewComposition(next,stamp:model.composition.stamp))
+            #expect(await server.patchCount == 1)
+            await model.confirmComposition(try #require(model.composition.review?.id))
+            #expect(await server.patchCount == 2)
+            #expect(model.composition.state == .editing && model.composition.adoptedSaveCount == 2)
+            #expect(model.composition.selection?.subject == "Second subject" && model.composition.selection?.body == "Second body")
+            #expect(model.composition.selection?.revision != current.revision)
+        }
+        #expect(await server.createCount == 1)
+        model.closeComposition(windowID:editorID)
+        #expect(model.composition.adoptedForwardOrigin == nil)
+    }
+}
+
+@Test @MainActor func priorReceiptCannotBecomeUnifiedEditor() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:root) }
+    let server = UnifiedServer(host:"unified-prior.synthetic.example"), origin = try SelfHostedOrigin("https://unified-prior.synthetic.example")
+    func start() async throws -> SelfHostedInbox {
+        // A distinct native window has no cookie; the fixture keeps receipts.
+        await server.upstream.regular.base.newClient()
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true);await model.openCreation();return model
+    }
+    let original = try await start()
+    var draft = DraftCreation.Fields();draft.senderID = "addr";draft.subject = "Sample title";draft.body = "Original body"
+    try #require(original.reviewCreation(draft))
+    await server.newLoss(true);await original.confirmCreation(try #require(original.creation.review?.id))
+    #expect(original.creation.phase == .unknown)
+    let other = try await start();#expect(other.creation.phase == .unknown)
+    await server.newLoss(false);await other.lookupCreation()
+    #expect(other.creation.phase == .priorCommitted)
+    #expect(!(await other.adoptCreatedDraft(creationWindowID:other.creation.windowID,editorWindowID:other.composition.windowID)))
+    #expect(await server.selectedCount == 0);#expect(await server.createCount == 1);#expect(await server.patchCount == 0)
 }
 
 @Test @MainActor func sourceDraftExplicitConfirmationAndSharedLedger() async throws {

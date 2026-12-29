@@ -569,8 +569,12 @@ struct SelfHostedInboxView: View {
 
     private func closeReader() {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-        if let editor = readerReplyEditor { editor.model.closeComposition(windowID:editor.id) }
-        readerReplyEditor = nil
+        // Once the exact new draft was adopted, it owns its own editor
+        // lifetime. Retiring a background reader route cannot change it.
+        if let editor = readerReplyEditor, !editor.model.composition.isAdoptedDraft {
+            editor.model.closeComposition(windowID:editor.id)
+            readerReplyEditor = nil
+        }
         manualComposeAfterReply = nil
         #endif
         readerRoute = nil
@@ -639,7 +643,7 @@ struct SelfHostedInboxView: View {
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, token in
             if let summaryTarget, summaryTarget.pageToken != token { self.summaryTarget = nil }
             if case .messageLabel = drawerBrowser { drawerBrowser = nil }
-            if let editor = readerReplyEditor, editor.opening.readerReply?.page != token {
+            if let editor = readerReplyEditor, !editor.model.composition.isAdoptedDraft, editor.opening.readerReply?.page != token {
                 editor.model.closeComposition(windowID:editor.id)
                 readerReplyEditor = nil; manualComposeAfterReply = nil
             }
@@ -743,7 +747,7 @@ struct SelfHostedInboxView: View {
         .onChange(of: readerRoute?.id) { _, id in
             if id == nil, readerRoute == nil { readerOpeningID = nil }
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            if let editor = readerReplyEditor, id != editor.routeID {
+            if let editor = readerReplyEditor, !editor.model.composition.isAdoptedDraft, id != editor.routeID {
                 editor.model.closeComposition(windowID:editor.id)
                 readerReplyEditor = nil; manualComposeAfterReply = nil
             }
@@ -1258,6 +1262,16 @@ struct SelfHostedInboxView: View {
                         } label: {
                             Label("New plain-text message", systemImage: "square.and.pencil")
                         }
+                        .disabled(editorPresentationBusy)
+                    }
+                }
+                #elseif FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if model.mailboxEditsEnabled {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { openInternalDraft(model) } label: {
+                            Label("New message",systemImage:"square.and.pencil")
+                        }
+                        .accessibilityIdentifier("mail-new-message")
                         .disabled(editorPresentationBusy)
                     }
                 }
@@ -2763,7 +2777,7 @@ struct SelfHostedInboxView: View {
     #endif
 
     private func openInternalDraft(_ model: SelfHostedInbox) {
-        guard !editorPresentationBusy, self.model === model, model.reader != nil else { return }
+        guard !editorPresentationBusy, self.model === model, model.reader != nil, model.mailboxEditsEnabled else { return }
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--fixture-composition") {
             draftEditor = .init(model:model,id:model.creation.windowID)
@@ -3271,6 +3285,7 @@ private struct NewDraftSheet: View {
     let model: SelfHostedInbox
     let windowID: UUID
     @State private var closing = false
+    @State private var adoptedEditor: CompositionOpening?
     private var current: Bool { !closing && model.creation.windowID == windowID }
 
     private func clearEditor() {
@@ -3280,6 +3295,7 @@ private struct NewDraftSheet: View {
         invalid = false
         discard = false
         input = DraftCreation.Fields()
+        if let adoptedEditor { model.closeComposition(windowID:adoptedEditor.id) }
         model.closeCreation(windowID:windowID)
     }
 
@@ -3303,10 +3319,21 @@ private struct NewDraftSheet: View {
     }
 
     var body: some View {
+        ZStack {
+            if let opening = adoptedEditor {
+                CompositionPanel(model:model,opening:opening)
+            } else { draftForm }
+        }
+        .onDisappear { clearEditor() }
+    }
+
+    private var draftForm: some View {
         NavigationStack {
             Form {
                 if !closing && scene == .active {
-                    Text(verbatim:model.origin.url.absoluteString).font(.footnote)
+                    DisclosureGroup("Technical details") {
+                        Text(verbatim:model.origin.url.absoluteString).font(.footnote)
+                    }
                     if !current || !model.mailboxEditsEnabled || model.status != .ready {
                         Text("Session ended. Local text will be discarded when you close.")
                         Text(verbatim:input.subject).accessibilityIdentifier("create-retired-subject")
@@ -3346,7 +3373,23 @@ private struct NewDraftSheet: View {
             } else if state.phase == .idle { Task { if current { await model.openCreation() } } }
         }
         .onChange(of:model.mailboxEditsEnabled) { _, _ in reveal = false }
-        .onDisappear { clearEditor() }
+    }
+
+    // Receipt success is followed by a read-only exact reselect within this
+    // same user-initiated compose flow, not a second create or another sheet.
+    private func continueWithCreatedDraft() async {
+        guard current, scene == .active, state.phase == .committed else { return }
+        let editor = model.composition.windowID
+        guard await model.adoptCreatedDraft(creationWindowID:windowID,editorWindowID:editor) else { return }
+        guard !closing, scene == .active, model.composition.windowID == editor,
+              model.composition.isAdoptedDraft else {
+            model.closeComposition(windowID:editor)
+            return
+        }
+        reveal = false
+        focused = false
+        input = DraftCreation.Fields()
+        adoptedEditor = .init(id:editor,row:nil,adopted:true)
     }
 
     @ViewBuilder private var creationContent: some View {
@@ -3358,7 +3401,7 @@ private struct NewDraftSheet: View {
         case .unknown:
             Text("Creation unconfirmed. Check the receipt only. Closing discards local text but keeps the pending operation.")
                 .accessibilityIdentifier("create-unknown")
-            Button("Check creation receipt") { Task { if current { await model.lookupCreation() } } }
+            Button("Check creation receipt") { Task { if current { await model.lookupCreation(); await continueWithCreatedDraft() } } }
                 .accessibilityIdentifier("create-check")
         case .blocked:
             Text("Another window changed the pending operation. Check the original window. This text is still local.")
@@ -3376,7 +3419,9 @@ private struct NewDraftSheet: View {
         case .committed:
             Text("Draft creation confirmed. Check current contents under Mail by identity with the original sender.")
                 .accessibilityIdentifier("create-saved")
-            if let id = state.receiptID { Text(verbatim:id).font(.caption.monospaced()) }
+            if let id = state.receiptID {
+                DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
+            }
             Button("Check current draft version") { Task { if current { await model.checkCreatedVersion() } } }
                 .disabled(state.checking)
             if let matches = state.currentVersion {
@@ -3482,7 +3527,7 @@ private struct NewDraftSheet: View {
         Section("Body") { Text(verbatim:review.fields.body) }
         Button("Create draft without sending") {
             reveal = false
-            Task { if current { await model.confirmCreation(review.id) } }
+            Task { if current { await model.confirmCreation(review.id); await continueWithCreatedDraft() } }
         }.accessibilityIdentifier("create-confirm")
     }
 }
@@ -5303,6 +5348,7 @@ private struct CompositionOpening: Identifiable {
     var swipeConsent: UUID?
     struct ReaderReply { let rowID: String; let page, grant: UUID }
     var readerReply: ReaderReply?
+    var adopted = false
 }
 
 private struct CompositionPanel: View {
@@ -5313,6 +5359,7 @@ private struct CompositionPanel: View {
     @Environment(\.scenePhase) private var phase
     @State private var task: Task<Void,Never>?
     @State private var edit: Composition.Edit?
+    @State private var displayedSaveCount = 0
     @State private var invalid = false
     @State private var discarding = false
     @State private var quote = false
@@ -5330,12 +5377,18 @@ private struct CompositionPanel: View {
     private var current: Bool { !closing && opening.id == model.composition.windowID }
     @State private var note = ""
     private var page: Composition { model.composition }
+    private var dirty: Bool {
+        if !note.isEmpty { return true }
+        guard let edit else { return false }
+        return page.selection.map { edit.hasChanges(from:$0) } ?? true
+    }
+
 
     var body: some View {
         NavigationStack {
             List {
                 if current && phase == .active {
-                    if let item = page.selection, opening.readerReply == nil || page.state == .source {
+                    if let item = page.selection, !page.isAdoptedDraft, opening.readerReply == nil || page.state == .source {
                         Section("Selected message") {
                             Text(verbatim:item.subject).font(.headline)
                             LabeledContent("Sending identity") { Text(verbatim:item.from.email) }
@@ -5356,6 +5409,18 @@ private struct CompositionPanel: View {
                     case .idle, .loading, .saving: ProgressView()
                     case .editing:
                         if let draft = page.selection, let binding = Binding($edit) {
+                            if page.isAdoptedDraft {
+                                if dirty {
+                                    Text("Unsaved changes. Nothing has been sent.").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("dc-unsaved-edit")
+                                } else if page.adoptedSaveCount > 0 {
+                                    Text("Draft changes saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("dc-saved")
+                                } else {
+                                    Text("Draft saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("dc-adopted")
+                                }
+                            }
                             if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
                             editor(draft,binding)
                         }
@@ -5368,7 +5433,7 @@ private struct CompositionPanel: View {
                     case .creating:
                         if page.sourceCreationWindow == model.creation.windowID { creationResult }
                     case .confirmed:
-                        Text("Draft change confirmed. Refresh to see the latest version.")
+                        Text(page.isAdoptedDraft ? LocalizedStringKey("Draft change confirmed. Open Drafts to continue.") : LocalizedStringKey("Draft change confirmed. Refresh to see the latest version."))
                             .accessibilityIdentifier("dc-saved")
                     case .noReceipt: Text("No pending draft change on this device.")
                     case .unknown:
@@ -5377,9 +5442,9 @@ private struct CompositionPanel: View {
                             .accessibilityIdentifier("dc-lookup")
                     case .expired: Text("Receipt expired. The change remains unconfirmed and saving is locked.")
                     case .changed, .unavailable:
-                        Text(opening.readerReply != nil ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
+                        Text(opening.readerReply != nil && !page.isAdoptedDraft ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
                             .accessibilityIdentifier("dc-unavailable")
-                        if opening.readerReply != nil, let manualCompose {
+                        if opening.readerReply != nil, !page.isAdoptedDraft, let manualCompose {
                             Button("New message instead") { manualCompose(); close() }
                                 .accessibilityIdentifier("dc-manual-compose")
                         }
@@ -5394,12 +5459,12 @@ private struct CompositionPanel: View {
             }
             .privacySensitive()
             .id(page.state)
-            .navigationTitle(opening.readerReply != nil ? Text("Reply") : opening.row?.isDraft == true ? Text("Edit draft") : Text("Draft preparation"))
+            .navigationTitle(page.isAdoptedDraft || opening.row?.isDraft == true ? Text("Edit draft") : opening.readerReply != nil ? Text("Reply") : Text("Draft preparation"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
                     Button("Close") {
-                        if edit != nil || !note.isEmpty { discarding = true }
+                        if dirty { discarding = true }
                         else { close() }
                     }
                     .accessibilityIdentifier("dc-close")
@@ -5413,16 +5478,20 @@ private struct CompositionPanel: View {
         .interactiveDismissDisabled()
         .task {
             guard current, phase == .active else { close(); return }
-            if let request = opening.readerReply {
+            if opening.adopted {
+                guard page.isAdoptedDraft, page.state == .editing else { close(); return }
+            } else if let request = opening.readerReply {
                 await model.openReaderReply(rowID:request.rowID,page:request.page,grant:request.grant,windowID:opening.id)
             } else if let row = opening.row { await model.openComposition(row, swipeConsent: opening.swipeConsent) }
             else { await model.lookupComposition() }
             guard current else { return }
-            if page.state == .editing, let selection = page.selection { edit = .init(selection) }
+            refreshEditBaselineIfNeeded()
             if page.state == .idle { close() }
         }
+        .onChange(of: page.adoptedSaveCount) { _, _ in refreshEditBaselineIfNeeded() }
         .onChange(of: page.state) { _, next in
             if next == .confirmed { edit = nil }
+            if next == .editing { refreshEditBaselineIfNeeded() }
             if next == .idle { close() }
         }
         .onChange(of: phase) { _, next in
@@ -5430,6 +5499,22 @@ private struct CompositionPanel: View {
         }
         .onDisappear { clearPanel() }
     }
+
+    private func refreshEditBaselineIfNeeded() {
+        guard current, page.state == .editing, let draft = page.selection,
+              edit == nil || displayedSaveCount != page.adoptedSaveCount else { return }
+        edit = .init(draft)
+        displayedSaveCount = page.adoptedSaveCount
+        invalid = false
+    }
+
+    private func continueWithCreatedDraft() async {
+        guard current, phase == .active, let creationWindow = page.sourceCreationWindow,
+              model.creation.phase == .committed else { return }
+        _ = await model.adoptCreatedDraft(creationWindowID:creationWindow,editorWindowID:opening.id)
+        if !current || phase != .active { model.closeComposition(windowID:opening.id) }
+    }
+
 
     private func clearPanel() {
         closing = true
@@ -5465,75 +5550,116 @@ private struct CompositionPanel: View {
         }
     }
 
-    @ViewBuilder private func recipients(_ title: LocalizedStringKey, key: String, current: [Composition.Person]?,
-                                         changes: Binding<[Composition.Person]?>) -> some View {
-        if let list = Binding(changes) {
-            Section(title) {
-                if list.wrappedValue.isEmpty { Text("This entire recipient group will be cleared.") }
-                ForEach(list.wrappedValue.indices,id:\.self) { i in
-                    VStack(alignment:.leading) {
-                        let person = Binding<Composition.Person>(
-                            get: { list.wrappedValue.indices.contains(i) ? list.wrappedValue[i] : .init() },
-                            set: { if list.wrappedValue.indices.contains(i) { list.wrappedValue[i] = $0 } })
-                        TextField("Display name", text:person.name)
-                        TextField("Email address", text:person.email)
-                            .keyboardType(.emailAddress).textInputAutocapitalization(.never)
-                            .autocorrectionDisabled().accessibilityIdentifier("dc-email-\(key)")
-                        Button("Remove recipient") {
-                            if list.wrappedValue.indices.contains(i) { list.wrappedValue.remove(at:i) }
-                        }.buttonStyle(.borderless)
-                    }
-                }
-                Button("Add recipient") { list.wrappedValue.append(.init()) }.disabled(list.wrappedValue.count >= 50)
-                Button("Keep stored group") { changes.wrappedValue = nil }
-            }
-        } else {
-            if key != "bcc" { people(title,current) }
-            Section(title) {
-                Button("Replace group") {
-                    changes.wrappedValue = current?.isEmpty == false ? current : [.init()]
-                }.accessibilityIdentifier("dc-replace-\(key)")
-                Button("Clear group",role:.destructive) { changes.wrappedValue = [] }
-                    .accessibilityIdentifier("dc-clear-\(key)")
-            }
+    private func roleAction(_ key: String, replace: Bool) -> LocalizedStringKey {
+        switch (key,replace) {
+        case ("to",true): "Replace To recipients"
+        case ("to",false): "Clear To recipients"
+        case ("cc",true): "Replace Cc recipients"
+        case ("cc",false): "Clear Cc recipients"
+        case (_,true): "Replace Bcc recipients"
+        case (_,false): "Clear Bcc recipients"
         }
     }
 
+    @ViewBuilder private func recipientRows(key: String, current: [Composition.Person]?,
+                                             changes: Binding<[Composition.Person]?>) -> some View {
+        if let list = Binding(changes) {
+            if list.wrappedValue.isEmpty { Text("This entire recipient group will be cleared.") }
+            ForEach(list.wrappedValue.indices,id:\.self) { i in
+                VStack(alignment:.leading) {
+                    let person = Binding<Composition.Person>(
+                        get: { list.wrappedValue.indices.contains(i) ? list.wrappedValue[i] : .init() },
+                        set: { if list.wrappedValue.indices.contains(i) { list.wrappedValue[i] = $0 } })
+                    TextField("Display name", text:person.name)
+                    TextField("Email address", text:person.email)
+                        .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                        .autocorrectionDisabled().accessibilityIdentifier("dc-email-\(key)")
+                    Button("Remove recipient") {
+                        if list.wrappedValue.indices.contains(i) { list.wrappedValue.remove(at:i) }
+                    }.buttonStyle(.borderless)
+                }
+            }
+            Button("Add recipient") { list.wrappedValue.append(.init()) }.disabled(list.wrappedValue.count >= 50)
+            Button("Keep stored group") { changes.wrappedValue = nil }
+        } else {
+            if key != "bcc" {
+                if let current {
+                    if current.isEmpty { Text("None").foregroundStyle(.secondary) }
+                    ForEach(current.indices,id:\.self) { i in
+                        Text(verbatim:current[i].name.isEmpty ? current[i].email : current[i].name + " <" + current[i].email + ">")
+                    }
+                } else { Text("Stored value unavailable. Preserved unless explicitly replaced.") }
+            }
+            HStack {
+                Button("Replace group") {
+                    changes.wrappedValue = current?.isEmpty == false ? current : [.init()]
+                }.accessibilityIdentifier("dc-replace-\(key)")
+                    .accessibilityLabel(Text(roleAction(key,replace:true)))
+                Spacer()
+                Button("Clear group",role:.destructive) { changes.wrappedValue = [] }
+                    .accessibilityIdentifier("dc-clear-\(key)")
+                    .accessibilityLabel(Text(roleAction(key,replace:false)))
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder private func recipients(_ title: LocalizedStringKey, key: String, current: [Composition.Person]?,
+                                         changes: Binding<[Composition.Person]?>) -> some View {
+        Section(title) { recipientRows(key:key,current:current,changes:changes) }
+    }
+
+    private func identityLabel(_ identity: Composition.Identity) -> String {
+        identity.name.isEmpty ? identity.email : identity.name + " <" + identity.email + ">"
+    }
+
     @ViewBuilder private func editor(_ draft: Composition.Selection, _ form: Binding<Composition.Edit>) -> some View {
+        let sender = (draft.options ?? []).first { $0.id == form.wrappedValue.sender && $0.canSend } ?? draft.from
         Section {
-            Text("Changes stay here until confirmed. Backgrounding closes this editor and discards local changes.")
-                .font(.footnote)
+            // Default shows the actual bound sender, not an opaque action.
+            // The nil choice preserves that sender; choosing another is a
+            // normal explicit edit that will be reviewed before saving.
+            Picker("From",selection:form.sender) {
+                Text(verbatim:identityLabel(draft.from)).tag(String?.none)
+                ForEach((draft.options ?? []).filter { $0.canSend && $0.id != draft.from.id }) { item in
+                    Text(verbatim:identityLabel(item)).tag(Optional(item.id))
+                }
+            }
+            .accessibilityIdentifier("dc-current-sender")
+            .accessibilityValue(Text(verbatim:identityLabel(sender)))
+        }
+        recipients("To",key:"to",current:draft.to,changes:form.to)
+        recipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
+        Section {
             TextField("Subject",text:form.subject).accessibilityIdentifier("dc-subject")
             TextEditor(text:form.body).frame(minHeight:120).accessibilityLabel("Plain text")
                 .accessibilityIdentifier("dc-body")
+        }
+        Section {
+            DisclosureGroup("Bcc and Reply-To") {
+                Text(draft.hasBcc == true ? "Hidden or unavailable. Preserved by default." : "No stored blind copies.")
+                    .font(.footnote)
+                recipientRows(key:"bcc",current:nil,changes:form.bcc)
+                Picker("Reply-To",selection:form.reply) {
+                    Text("Keep stored reply address").tag(String?.none)
+                    Text("Clear reply address").tag(Optional(""))
+                    ForEach((draft.options ?? []).filter(\.canReceive)) { item in
+                        Text(verbatim:item.email).tag(Optional(item.id))
+                    }
+                }
+                if let addresses = draft.replyTo {
+                    ForEach(addresses.indices,id:\.self) { index in
+                        Text(verbatim:addresses[index].email)
+                    }
+                } else { Text("Stored value unavailable. Preserved unless explicitly replaced.").font(.footnote) }
+                Text("Reply-To is draft metadata. Existing Web sends do not transmit it.").font(.footnote)
+            }
             Button("Review draft changes") {
                 invalid = !model.reviewComposition(form.wrappedValue,stamp:page.stamp)
             }.accessibilityIdentifier("dc-review")
             if invalid { Text("Make a change and check the addresses, duplicates and field sizes.") }
+            Text("Changes stay here until confirmed. Backgrounding closes this editor and discards local changes.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
-        Section {
-            Picker("From",selection:form.sender) {
-                Text("Keep stored sender").tag(String?.none)
-                ForEach((draft.options ?? []).filter(\.canSend)) { item in
-                    Text(verbatim:item.email).tag(Optional(item.id))
-                }
-            }
-            Picker("Reply-To",selection:form.reply) {
-                Text("Keep stored reply address").tag(String?.none)
-                Text("Clear reply address").tag(Optional(""))
-                ForEach((draft.options ?? []).filter(\.canReceive)) { item in
-                    Text(verbatim:item.email).tag(Optional(item.id))
-                }
-            }
-            Text("Reply-To is draft metadata. Existing Web sends do not transmit it.").font(.footnote)
-        }
-        people("Reply-To",draft.replyTo)
-        Section("Bcc") {
-            Text(draft.hasBcc == true ? "Hidden or unavailable. Preserved by default." : "No stored blind copies.")
-        }
-        recipients("Bcc",key:"bcc",current:nil,changes:form.bcc)
-        recipients("To",key:"to",current:draft.to,changes:form.to)
-        recipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
         attachments(draft.attachments)
     }
 
@@ -5664,6 +5790,7 @@ private struct CompositionPanel: View {
                             task = Task {
                                 guard current, phase == .active else { return }
                                 await model.confirmSourceDraft(id)
+                                await continueWithCreatedDraft()
                             }
                         }
                         Button("Cancel",role:.cancel) {}
@@ -5695,6 +5822,7 @@ private struct CompositionPanel: View {
                 task = Task {
                     guard current, phase == .active, page.sourceCreationWindow == model.creation.windowID else { return }
                     await model.lookupCreation()
+                    await continueWithCreatedDraft()
                 }
             }.accessibilityIdentifier("dc-create-check")
         case .committed:

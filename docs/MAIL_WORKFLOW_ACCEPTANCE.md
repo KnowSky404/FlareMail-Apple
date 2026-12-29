@@ -145,3 +145,15 @@ reader source/recipient/address/date/Message-ID, stale scopes, revoked consent,
 malformed response, old servers, changed historical proof, and explicit unsent
 creation/recovery. Ordinary reader and compact preparation are not delivery
 acceptance. Real PRE and provider sending remain separate gates.
+
+### B9-3 · Unified editable draft
+
+Source/synthetic only: one explicit creation, same-window exact receipt and
+strict live selection, reusing the common editable draft form and explicit
+patch. No adopted editor for an unknown or prior receipt or mismatched snapshot;
+no automatic create/save/send. Forward-only volatile original source evidence
+is for a later separately verified file-copy flow, not a copy offer. Verify
+actual synthetic New/Reply/Forward editor transitions, stale/revoked state,
+Bcc privacy, two distinct explicit saves in the same editor, confirmed but
+unmatched readback, patch receipt and device UI. Deployment, selected
+attachment copy and provider delivery remain outside this acceptance.

@@ -1499,6 +1499,10 @@ private actor CompositionFixture {
     }
 
     private var creationReceipts: [String:(hash:String,json:String)] = [:]
+    private var unifiedInitial: Data?
+    private var unifiedReceipt: Data?
+    private var unifiedRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
+
     private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
     private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
     private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"owner@example.test","senderAddressId":"addr","toEmail":"reader@example.test","subject":"Draft","body":"","sentAt":"2026-08-19T00:00:00Z","read":true,"starred":false,"entityKind":"draft","deliveryStatus":"draft","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"c4d5a345-e7d4-4ec5-a634-31b76f74616a"}"#
@@ -1537,6 +1541,15 @@ private actor CompositionFixture {
         guard url.path.hasPrefix(path) else { return nil }
         let invalid = PREPasswordSession.Reply(status:400,body:Data())
         let singleReplySupported = ProcessInfo.processInfo.arguments.contains("--fixture-single-reply")
+        let unified = ProcessInfo.processInfo.arguments.contains("--fixture-unified-compose")
+        func rememberPreview(_ payload: String) -> PREPasswordSession.Reply {
+            if unified, let root = try? checkedWireObject(Data(payload.utf8)),
+               let draft = (root["data"] as? [String:Any])?["draft"] as? [String:Any] {
+                unifiedInitial = try? JSONSerialization.data(withJSONObject:draft)
+            }
+            return ok(payload)
+        }
+
         let historical = ProcessInfo.processInfo.arguments.contains("--fixture-historical-reply")
         let hProof = String(repeating:"ab",count:32)
         if url.path == path + "/reply/availability" || url.path == path + "/reply/historical/availability" {
@@ -1646,15 +1659,63 @@ private actor CompositionFixture {
                 return .init(status:401,body:Data())
             }
             creationReceipts[operation] = (hash,json)
+            if unified {
+                if !source { unifiedInitial = bytes }
+                guard unifiedReceipt == nil, unifiedInitial != nil else { return invalid }
+                unifiedReceipt = Data(json.utf8)
+                return ok(json)
+            }
             if source, ["forward","reply"].contains(input["mode"] as? String ?? "") { return ok(json) }
             return .init(status:503,body:Data())
         }
         guard let data = request.httpBody, let body = try? checkedWireObject(data),
               let target = body["target"] as? [String:String] else { return invalid }
+        if unified, target["id"] == "c9f134cd-1329-4166-8819-1ca5a0b90560",
+           let receipt = unifiedReceipt, let initial = unifiedInitial,
+           let created = try? checkedWireObject(receipt), let values = try? checkedWireObject(initial),
+           let operation = (created["data"] as? [String:Any])?["operation"] as? [String:Any],
+           body["ownerUserId"] as? String == "owner",
+           target == ["entityKind":"draft","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","folder":"drafts","addressId":"addr","domainId":"domain"] {
+            if url.path == path + "/selection", var root = try? checkedWireObject(Data(draftSelectionDC.utf8)),
+               var draft = root["data"] as? [String:Any] {
+                draft["target"] = target
+                draft["revision"] = unifiedRevision
+                draft["updatedAt"] = operation["updatedAt"]
+                draft["bodyRevision"] = operation["bodyRevision"]
+                for key in ["subject","body","to","cc"] { draft[key] = values[key] }
+                draft["hasBcc"] = !(values["bcc"] as? [Any] ?? []).isEmpty
+                root["data"] = draft
+                guard let bytes = try? JSONSerialization.data(withJSONObject:root) else { return invalid }
+                return .init(status:200,body:bytes)
+            }
+            if url.path == path, request.httpMethod == "PATCH", let patch = body["patch"] as? [String:Any],
+               (patch["subject"] as? String)?.contains("plus") == true, patch["bcc"] == nil,
+               body["expectedUpdatedAt"] as? String == operation["updatedAt"] as? String,
+               body["revision"] as? String == unifiedRevision,
+               let prior = (operation["updatedAt"] as? String).flatMap(MailSummaryTimestamp.parse),
+               let id = body["operationId"] as? String, let issued = Int(id.prefix(10)) {
+                let format = ISO8601DateFormatter(); format.formatOptions.insert(.withFractionalSeconds)
+                let date = format.string(from:prior.addingTimeInterval(1))
+                let bodyRevision: Any = patch["body"] != nil ? "ui-body-" + id : operation["bodyRevision"] ?? NSNull()
+                let response: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":[
+                    "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+                    "id":target["id"]!,"operationId":id,"requestSha256":CreateProof.sum(data),"updatedAt":date,
+                    "bodyRevision":bodyRevision,"attachmentRevision":0,"expiresAt":issued+86400]]]
+                var updated = values
+                for key in ["subject","body","to","cc","bcc"] where patch[key] != nil { updated[key] = patch[key] }
+                guard let bytes = try? JSONSerialization.data(withJSONObject:response),
+                      let updatedFields = try? JSONSerialization.data(withJSONObject:updated) else { return invalid }
+                unifiedRevision = CreateProof.sum(data)
+                unifiedInitial = updatedFields
+                unifiedReceipt = bytes
+                return .init(status:200,body:bytes)
+            }
+            return invalid
+        }
         if url.path == path + "/selection" { return ok(target["id"] == "draft-1" ? draftSelectionDC : inboxSelectionDC) }
         if (url.path == path + "/preview" || url.path == path + "/reply/historical/preview"), request.httpMethod == "POST",
            let include = body["includeText"] as? Bool, let mode = body["mode"] as? String {
-            if mode == "replyAll" && !include { return ok(inboxreplyAllDC) }
+            if mode == "replyAll" && !include { return rememberPreview(inboxreplyAllDC) }
             if singleReplySupported && mode == "reply" {
                 var wire = inboxreplyAllDC
                     .replacingOccurrences(of:#""mode":"replyAll""#,with:#""mode":"reply""#)
@@ -1668,9 +1729,9 @@ private actor CompositionFixture {
                     guard historical else { return invalid }
                     wire = wire.replacingOccurrences(of:#""localOnly":true"#,with:"\"localOnly\":true,\"historicalProof\":\"\(hProof)\"")
                 }
-                return ok(wire)
+                return rememberPreview(wire)
             }
-            if mode == "forward" && include { return ok(inboxforwardDC) }
+            if mode == "forward" && include { return rememberPreview(inboxforwardDC) }
             return invalid
         }
         guard request.httpMethod == "PATCH", target["id"] == "draft-1",
