@@ -1053,6 +1053,25 @@ extension PREPasswordSession {
                 // Reserve the exact recovery namespace and the typed recovery
                 // receipt GET. Existing binary file requests and ordinary
                 // file receipt GETs still use their unchanged branch below.
+                if path == FailedDraftFileRecovery.ModeProbe.path || url.path == FailedDraftFileRecovery.ModeProbe.path {
+                    #if !FLAREMAIL_DRAFT_SIMULATION && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
+                    try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:accepted)
+                    let (stream,response) = try await session.bytes(for:request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse,http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    try FailedDraftFileRecovery.Transport.validateSuccess(http,request:request)
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < FailedDraftFileRecovery.Transport.responseLimit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status:200,body:data)
+                    #else
+                    throw Failure.denied
+                    #endif
+                }
                 if FailedDraftFileRecovery.Transport.handles(request) {
                     #if !FLAREMAIL_DRAFT_SIMULATION && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
                     _ = try FailedDraftFileRecovery.Transport.inspect(request,origin:accepted)
@@ -1665,6 +1684,21 @@ extension PREPasswordSession {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         return generation
+    }
+
+    func failedFileRecoverySchema(owner: String,sessionEpoch: UUID) async throws -> Int {
+        try Task.checkCancellation()
+        guard authenticated,!closed,generation == sessionEpoch,RealSendWire.identifier(owner) else { throw Failure.denied }
+        let request = FailedDraftFileRecovery.ModeProbe.request(serviceOrigin)
+        try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:serviceOrigin)
+        let reply = try await exchange(request)
+        guard authenticated,!closed,generation == sessionEpoch else { throw Failure.superseded }
+        if reply.status == 401 {
+            generation = UUID(); authenticated = false; closed = true; invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        return try FailedDraftFileRecovery.ModeProbe.parse(reply,owner:owner)
     }
 
     private var failedRecoveryBlocked: Bool {

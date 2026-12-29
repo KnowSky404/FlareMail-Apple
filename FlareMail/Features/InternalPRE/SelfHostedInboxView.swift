@@ -5540,17 +5540,15 @@ private struct CompositionPanel: View {
                             .accessibilityIdentifier("dc-lookup")
                     case .expired: Text("Receipt expired. The change remains unconfirmed and saving is locked.")
                     case .changed, .unavailable:
-                        if page.attachmentRecoveryRequired {
-                            Text("Attachment change unconfirmed. Close and check the attachment receipt in Drafts before reopening.")
-                                .accessibilityIdentifier("dc-attachment-recovery")
+                        #if !FLAREMAIL_DRAFT_SIMULATION
+                        if model.failedRecovery.phase != .idle {
+                            failedRecoveryContent
                         } else {
-                            Text(opening.readerReply != nil && !page.isAdoptedDraft ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
-                                .accessibilityIdentifier("dc-unavailable")
+                            unavailableCompositionContent
                         }
-                        if opening.readerReply != nil, !page.isAdoptedDraft, let manualCompose {
-                            Button("New message instead") { manualCompose(); close() }
-                                .accessibilityIdentifier("dc-manual-compose")
-                        }
+                        #else
+                        unavailableCompositionContent
+                        #endif
                     }
                     if [.changed,.unavailable,.expired,.unknown].contains(page.state), let edit {
                         Section("Unsaved local text") {
@@ -5631,6 +5629,9 @@ private struct CompositionPanel: View {
             if next == .idle { close() }
         }
         .onChange(of: phase) { _, next in
+            #if !FLAREMAIL_DRAFT_SIMULATION
+            if next != .active && [.review,.submitting].contains(model.failedRecovery.phase) { close(); return }
+            #endif
             #if FLAREMAIL_REAL_V2
             if next != .active && (model.realSend.blocksEditor || enteringBlind) { close(); return }
             #endif
@@ -5638,6 +5639,80 @@ private struct CompositionPanel: View {
         }
         .onDisappear { clearPanel() }
     }
+
+    @ViewBuilder private var unavailableCompositionContent: some View {
+        if page.attachmentRecoveryRequired {
+            Text("Attachment change unconfirmed. Close and check the attachment receipt in Drafts before reopening.")
+                .accessibilityIdentifier("dc-attachment-recovery")
+        } else {
+            Text(opening.readerReply != nil && !page.isAdoptedDraft ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
+                .accessibilityIdentifier("dc-unavailable")
+        }
+        if opening.readerReply != nil, !page.isAdoptedDraft, let manualCompose {
+            Button("New message instead") { manualCompose(); close() }
+                .accessibilityIdentifier("dc-manual-compose")
+        }
+    }
+
+
+    #if !FLAREMAIL_DRAFT_SIMULATION
+    @ViewBuilder private var failedRecoveryContent: some View {
+        let recovery = model.failedRecovery
+        Section("Incomplete attachments") {
+            switch recovery.phase {
+            case .idle: EmptyView()
+            case .checking, .submitting:
+                ProgressView().accessibilityIdentifier("failed-file-progress")
+            case .choose:
+                Text("A previous attachment attempt failed. Remove only the failed entry to continue.")
+                ForEach(recovery.items) { file in
+                    Button {
+                        model.selectFailedRecoveryFile(file.id,window:opening.id)
+                    } label: {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(verbatim:file.filename).foregroundStyle(.primary)
+                            Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("failed-file-choice-"+file.id)
+                }
+            case .uploading:
+                Text("An upload is still in progress. Wait, then close and refresh Drafts.")
+                    .accessibilityIdentifier("failed-file-uploading")
+            case .review:
+                if let file = recovery.chosen {
+                    Text(verbatim:file.filename).font(.headline)
+                    Text("Remove the failed attachment entry? Other attachments and the draft text will not change.")
+                    Button("Remove failed entry",role:.destructive) {
+                        task = Task { await model.confirmFailedRecovery(window:opening.id) }
+                    }.accessibilityIdentifier("failed-file-confirm")
+                    Button("Cancel") { model.cancelFailedRecoveryReview(window:opening.id) }
+                        .accessibilityIdentifier("failed-file-cancel")
+                }
+            case .unknown:
+                if recovery.expired {
+                    Text("Receipt expired. The attachment change remains unconfirmed.")
+                } else {
+                    Text("The result is unknown. Do not repeat this operation.")
+                    Button("Check receipt") { task = Task { await model.lookupFailedRecovery(window:opening.id) } }
+                        .accessibilityIdentifier("failed-file-lookup")
+                }
+            case .finished:
+                Text(recovery.remainingCount == 0 ?
+                     LocalizedStringKey("Failed entry removed. Close and refresh Drafts to verify the draft again.") :
+                     LocalizedStringKey("Failed entry removed. Close and refresh Drafts before choosing another failed entry."))
+                    .accessibilityIdentifier("failed-file-finished")
+            case .cancelled:
+                Text("No change made. Close and refresh Drafts before trying again.")
+                    .accessibilityIdentifier("failed-file-cancelled")
+            case .blocked:
+                Text("Could not verify recovery. Close and refresh Drafts before trying again.")
+                    .accessibilityIdentifier("failed-file-blocked")
+            }
+        }
+    }
+    #endif
 
     private func refreshEditBaselineIfNeeded() {
         guard current, page.state == .editing, let draft = page.selection,

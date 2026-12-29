@@ -1405,6 +1405,9 @@ extension SelfHostedInbox {
         if arguments.contains("--fixture-unified-compose") && arguments.contains("--fixture-adopted-draft-files") {
             inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         }
+        if arguments.contains("--fixture-composition"),arguments.contains("--fixture-failed-recovery") {
+            inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        }
         if let flag = arguments.firstIndex(of:"--fixture-create-401"), arguments.indices.contains(flag+1),
            let run = UUID(uuidString:arguments[flag+1]) {
             inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
@@ -1892,8 +1895,87 @@ private actor CompositionFixture {
     private let dcDirectory = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
     private let dcMetrics = #"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"address","id":"addr"}},"metrics":{"inboxCount":1,"unreadCount":1,"draftsCount":1,"archiveCount":0,"sentCount":1,"starredCount":0,"trashCount":0}}}"#
 
+
+    // Isolated synthetic-only failed row. No object, provider or live URL.
+    private var failedFixtureDate = "2026-08-19T00:00:00Z"
+    private var failedFixtureReceipt: (op:String,hash:String,reply:PREPasswordSession.Reply)?
+    private var failedFixtureReads = 0
+    private func failedFixture(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard ProcessInfo.processInfo.arguments.contains("--fixture-failed-recovery"),
+              let url = request.url else { return nil }
+        let method = request.httpMethod, origin = try! SelfHostedOrigin("https://draft-expiry.synthetic.example")
+        let invalid = PREPasswordSession.Reply(status:400,body:Data())
+        let target = Organization.Target(entityKind:"draft",id:"draft-1",folder:"drafts",addressId:"addr",domainId:"domain")
+        let summary: [String:Any] = ["id":"failed-fixture","filename":"failed-example.txt","contentType":"text/plain","size":21]
+        let pending = failedFixtureReceipt == nil, counter = pending ? 3 : 4
+        let revision = "fr1."+String(repeating:pending ? "a" : "b",count:64)
+        func wire(_ data: [String:Any]) -> PREPasswordSession.Reply {
+            guard let body = try? JSONSerialization.data(withJSONObject:["ok":true,"requestId":"fixture","data":data],
+                                                             options:[.sortedKeys,.withoutEscapingSlashes]) else { return invalid }
+            return .init(status:200,body:body)
+        }
+        if url.path == FailedDraftFileRecovery.ModeProbe.path {
+            guard (try? FailedDraftFileRecovery.ModeProbe.inspect(request,origin:origin)) != nil else { return invalid }
+            return wire(["version":1,"ownerUserId":"owner","schemaVersion":56,"mode":"real-v2"])
+        }
+        if url.path == "/api/workspace/mailbox",method == "GET",url.query?.contains("identity=address") == true,
+           url.query?.contains("folder=drafts") == true {
+            return .init(status:200,body:Data(draftsDC.replacingOccurrences(of:"2026-08-19T00:00:00Z",with:failedFixtureDate).utf8))
+        }
+        if url.path == "/api/workspace/composition/v1/selection" {
+            guard method == "POST",let bytes = request.httpBody,let fields = try? strictWireObject(bytes),
+                  Set(fields.keys) == ["ownerUserId","target"],fields["ownerUserId"] as? String == "owner",
+                  fields["target"] as? [String:String] == target.fields else { return invalid }
+            if pending {
+                return .init(status:409,body:Data(#"{"ok":false,"requestId":"fixture","error":{"code":"COMPOSITION_CONFLICT","message":"邮件、身份、附件或草稿版本不可用，请重新核对。"}}"#.utf8))
+            }
+            guard let root = try? checkedWireObject(Data(draftSelectionDC.utf8)),var data = root["data"] as? [String:Any] else { return invalid }
+            data["updatedAt"] = failedFixtureDate;data["attachmentRevision"] = counter
+            return wire(data)
+        }
+        if url.path == "/api/workspace/drafts/draft-1",url.query == "active=1",method == "GET" {
+            let m: [String:Any] = ["id":"draft-1","folder":"drafts","source":"workspace","senderAddressId":"addr",
+                "entityKind":"draft","ownerUserId":"owner","fromEmail":"owner@example.test","fromName":"Owner",
+                "subject":"Draft","sentAt":failedFixtureDate,"deliveryStatus":"draft","body":"Sample","html":"",
+                "toName":"Reader","toEmail":"reader@example.test","toAddresses":[["name":"Reader","email":"reader@example.test"]],
+                "ccAddresses":[],"bccAddresses":[["name":"Blind","email":"blind@example.test"]],"replyToAddresses":[],
+                "read":true,"starred":false,"labels":["Draft"],"preview":"Sample","hasAttachments":pending]
+            let file = summary.merging(["state":"failed","sha256":NSNull(),"inline":false,"contentId":NSNull(),"disposition":"attachment"]){_,b in b}
+            return wire(["message":m,"html":"","bodyRevision":NSNull(),"attachmentRevision":counter,"attachments":pending ? [file] : [],
+                "receipt":["version":1,"ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":"draft-1",
+                           "status":"active","updatedAt":failedFixtureDate,"bodyRevision":NSNull(),"attachmentRevision":counter]])
+        }
+        guard FailedDraftFileRecovery.Transport.handles(request) else { return nil }
+        guard let pin = try? FailedDraftFileRecovery.Transport.inspect(request,origin:origin) else { return invalid }
+        switch pin.kind {
+        case .selection:
+            guard pin.owner == "owner",pin.target == target else { return invalid }
+            failedFixtureReads += 1
+            return wire(["version":1,"ownerUserId":"owner","target":target.fields,"schemaVersion":56,"revision":revision,
+                         "updatedAt":failedFixtureDate,"bodyRevision":NSNull(),"attachmentRevision":counter,
+                         "readyCount":0,"failed":pending ? [summary] : [],"status":pending ? "failed" : "clear"])
+        case .abandon:
+            guard pending,failedFixtureReads >= 2,pin.owner == "owner",pin.target == target,pin.schemaVersion == 56,
+                  pin.revision == revision,pin.updatedAt == failedFixtureDate,pin.attachmentRevision == 3,
+                  pin.attachmentID == "failed-fixture",pin.bodyRevision == nil,let op = pin.operation,let hash = pin.hash,
+                  let issued = Int(op.prefix(10)) else { return invalid }
+            let f = ISO8601DateFormatter();f.formatOptions.insert(.withFractionalSeconds)
+            failedFixtureDate = f.string(from:Date())
+            let receipt = wire(["operation":["version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft",
+                "folder":"drafts","id":"draft-1","action":"remove","attachmentId":"failed-fixture","operationId":op,
+                "requestSha256":hash,"updatedAt":failedFixtureDate,"bodyRevision":NSNull(),"attachmentRevision":4,"expiresAt":issued+86400]])
+            failedFixtureReceipt = (op,hash,receipt)
+            return .init(status:503,body:Data())
+        case .receipt:
+            guard let seen = failedFixtureReceipt,pin.operation == seen.op,pin.hash == seen.hash,pin.draftID == "draft-1"
+            else { return invalid }
+            return seen.reply
+        }
+    }
+
     func respond(_ request: URLRequest) async -> PREPasswordSession.Reply? {
         guard let url = request.url else { return nil }
+        if let recovery = failedFixture(request) { return recovery }
         #if FLAREMAIL_REAL_V2
         if url.path.hasPrefix(RealSendWire.path) { return realSendResponse(request) }
         if url.path == "/api/workspace/composition/v2/draft-lineage" { return realLineageResponse(request) }
