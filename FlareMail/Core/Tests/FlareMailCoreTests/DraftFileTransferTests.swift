@@ -355,6 +355,40 @@ private func committed(_ proof: FileProof, changes: [String:Any] = [:]) throws -
     #expect(!manager.fileExists(atPath:two.url.path))
 }
 
+
+@Test @MainActor func draftFileTransferCrossWindowRevocationRemovesOnlyOwnedLease() async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path:UUID().uuidString)
+    try manager.createDirectory(at:root,withIntermediateDirectories:false)
+    defer { try? manager.removeItem(at:root) }
+    let plan = try DraftFileExport(DraftFileSnapshot(selection()),fileID:file.id)
+    let registry = DraftDownloadRegistry()
+    var invalidations = 0
+    let first = DraftDownloadWindow(plan:plan,origin:origin)
+    let separate = DraftDownloadWindow(plan:plan,origin:origin)
+    for (key,window) in [("owner-a",first),("owner-b",separate)] {
+        registry.register(key,window:window) { invalidations += 1 }
+        await window.download(perform:{ _,_ in .init(status:200,body:fileBytes,fileHeaders:binaryHeaders()) },current:{true})
+        await window.stage(current:{true},temporary:root)
+        #expect(window.phase == .picking)
+    }
+    let firstURL = try #require(first.fileURL(current:{true}))
+    let separateURL = try #require(separate.fileURL(current:{true}))
+    let next = DraftDownloadWindow(plan:plan,origin:origin)
+    registry.register("owner-a",window:next) { invalidations += 1 }
+    #expect(invalidations == 1 && first.phase == .closed && first.fileURL(current:{true}) == nil)
+    #expect(!manager.fileExists(atPath:firstURL.path) && manager.fileExists(atPath:separateURL.path))
+    await next.download(perform:{ _,_ in .init(status:200,body:fileBytes,fileHeaders:binaryHeaders()) },current:{true})
+    await next.stage(current:{true},temporary:root)
+    let nextURL = try #require(next.fileURL(current:{true}))
+    registry.invalidate("owner-a")
+    #expect(invalidations == 2 && next.phase == .closed && next.fileURL(current:{true}) == nil)
+    #expect(!manager.fileExists(atPath:nextURL.path) && manager.fileExists(atPath:separateURL.path))
+    registry.retire("owner-b",window:separate)
+    separate.close()
+    #expect(!manager.fileExists(atPath:separateURL.path))
+}
+
 private actor DraftTransferSessionFixture {
     var signedIn = false
     var status = 200

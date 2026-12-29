@@ -123,8 +123,8 @@ final class ExportLease: Sendable {
         } onCancel: { task.cancel() }
     }
 
-    static func stage(_ content: VerifiedDraftDownload) async throws -> ExportLease {
-        let task = Task.detached(priority:.userInitiated) { try ExportLease(content) }
+    static func stage(_ content: VerifiedDraftDownload,temporary: URL = FileManager.default.temporaryDirectory) async throws -> ExportLease {
+        let task = Task.detached(priority:.userInitiated) { try ExportLease(content,temporary:temporary) }
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: { task.cancel() }

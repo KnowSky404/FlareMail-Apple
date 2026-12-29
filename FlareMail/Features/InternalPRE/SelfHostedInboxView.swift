@@ -5803,7 +5803,7 @@ private struct DraftFilesPanel: View {
             closePreview()
         }
         .sheet(isPresented:$exporting,onDismiss:closePreview) {
-            if active, let url = model.draftFileCopyURL(window:opening.id) {
+            if !closing, state.id == opening.id, let url = model.draftFileCopyURL(window:opening.id) {
                 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
                     Button("Cancel simulated export") { closePreview() }
@@ -5814,6 +5814,7 @@ private struct DraftFilesPanel: View {
                 #endif
             }
         }
+        .onChange(of:model.draftFilePreviewID) { _, id in if id == nil { exporting = false } }
         .onChange(of:state.id) { _, id in if id != opening.id { close() } }
         .onChange(of:scene) { _, next in
             if next == .background { close() }

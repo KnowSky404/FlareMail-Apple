@@ -398,6 +398,31 @@ struct ForwardFileCopyReview: Sendable {
     }
 }
 
+/// One active private export window per scoped Owner. An independent editor
+/// in another local window can synchronously revoke it when reserving a file
+/// mutation; no polling or persistent copy of lease material is required.
+@MainActor final class DraftDownloadRegistry {
+    private struct Entry {
+        weak var window: DraftDownloadWindow?
+        let invalidated: @MainActor () -> Void
+    }
+    private var owners: [String:Entry] = [:]
+
+    func register(_ owner: String,window: DraftDownloadWindow,invalidated: @escaping @MainActor () -> Void) {
+        owners = owners.filter { $0.value.window != nil }
+        if owners[owner]?.window !== window { invalidate(owner) }
+        owners[owner] = Entry(window:window,invalidated:invalidated)
+    }
+    func retire(_ owner: String,window: DraftDownloadWindow) {
+        if owners[owner]?.window === window { owners.removeValue(forKey:owner) }
+    }
+    func invalidate(_ owner: String) {
+        let previous = owners.removeValue(forKey:owner)
+        previous?.window?.close()
+        previous?.invalidated()
+    }
+}
+
 /// Monotonic local scope around an explicit file action. The host supplies a
 /// live check of Owner, instance, edit grant, source/draft selection and page
 /// generation at every boundary, including when exposing verified bytes.
@@ -453,13 +478,13 @@ struct ForwardFileCopyReview: Sendable {
     }
 
     // A separate user tap triggers staging; never implicitly open unknown file types.
-    func stage(current: @MainActor () -> Bool) async {
+    func stage(current: @MainActor () -> Bool,temporary: URL = FileManager.default.temporaryDirectory) async {
         guard phase == .verified else { return }
         do {
             try require(current)
             guard let content else { throw invalidTransfer }
             phase = .staging
-            let created = try await ExportLease.stage(content)
+            let created = try await ExportLease.stage(content,temporary:temporary)
             do { try require(current) }
             catch { created.discard(); throw error }
             lease = created

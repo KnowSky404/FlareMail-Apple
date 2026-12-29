@@ -2025,6 +2025,7 @@ public final class SelfHostedInbox {
     public enum DraftFilePresentation: Equatable, Sendable {
         case loading, text(String), raster(Data), saveOnly, unavailable, saving, picking
     }
+    private static let draftDownloadOwners = DraftDownloadRegistry()
     private var draftDownload: DraftDownloadWindow?
     private var downloadPresentation: DraftFilePresentation?
 
@@ -2078,6 +2079,11 @@ public final class SelfHostedInbox {
         let download = DraftDownloadWindow(plan:plan,origin:origin)
         draftDownload = download
         guard draftDownloadIsCurrent(download), !Task.isCancelled else { dismissDraftPreview(window:window); return }
+        let ownerKey = creationKey(plan.draft.owner)
+        Self.draftDownloadOwners.register(ownerKey,window:download) { [weak self, weak download] in
+            guard let self, let download, self.draftDownload === download else { return }
+            self.dismissDraftPreview(window:window)
+        }
         downloadPresentation = .loading
         await download.download(perform:{ command, expectedOrigin in
             try await self.refreshDraftDownload(download)
@@ -2130,7 +2136,10 @@ public final class SelfHostedInbox {
 
     public func dismissDraftPreview(window: UUID) {
         guard draftFiles.id == window else { return }
-        draftDownload?.close()
+        if let download = draftDownload {
+            Self.draftDownloadOwners.retire(creationKey(download.plan.draft.owner),window:download)
+            download.close()
+        }
         draftDownload = nil
         downloadPresentation = nil
     }
@@ -2354,6 +2363,7 @@ public final class SelfHostedInbox {
                 #endif
                 try ledger.reserve(proof)
                 Self.fileEpochs[key] = UUID()
+                Self.draftDownloadOwners.invalidate(key)
                 draftFiles.proof = proof
                 draftFiles.phase = .saving
                 uncertain = true
