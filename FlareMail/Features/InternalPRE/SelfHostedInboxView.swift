@@ -3413,16 +3413,32 @@ private struct NewDraftSheet: View {
                 .accessibilityIdentifier("create-unknown")
             Button("Check creation receipt") { Task { if current { await model.lookupCreation(); await continueWithCreatedDraft() } } }
                 .accessibilityIdentifier("create-check")
+            #if FLAREMAIL_REAL_V2
+            Button("Check durable creation record") {
+                Task {
+                    guard current, scene == .active else { return }
+                    await model.lookupDurableCreation()
+                    if current, state.phase == .priorCommitted {
+                        input = DraftCreation.Fields(); reveal = false; focused = false
+                    }
+                }
+            }.accessibilityIdentifier("create-durable-check")
+            if state.durableRecord == .unavailable { DurableCreationRecordStatus(.unavailable) }
+            #endif
         case .blocked:
             Text("Another window changed the pending operation. Check the original window. This text is still local.")
             if !state.reservedHere { refresh }
         case .priorCommitted:
-            Text("A previous creation was confirmed. This window did not submit its text.")
-                .accessibilityIdentifier("create-prior")
-            if let id = state.receiptID {
-                DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
-            }
-            refresh
+            #if FLAREMAIL_REAL_V2
+            if let record = state.durableRecord, record != .unavailable {
+                DurableCreationRecordStatus(record)
+                if let id = state.receiptID {
+                    DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
+                }
+            } else { priorCreationContent }
+            #else
+            priorCreationContent
+            #endif
         case .unavailable:
             Text("Cannot verify draft creation. Check the server and sender before reviewing again.")
             refresh
@@ -3439,6 +3455,15 @@ private struct NewDraftSheet: View {
                 else { Text("Current version unavailable or changed.") }
             }
         }
+    }
+
+    @ViewBuilder private var priorCreationContent: some View {
+        Text("A previous creation was confirmed. This window did not submit its text.")
+            .accessibilityIdentifier("create-prior")
+        if let id = state.receiptID {
+            DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
+        }
+        refresh
     }
 
     private var refresh: some View {
@@ -6210,6 +6235,29 @@ private struct CompositionPanel: View {
                     await continueWithCreatedDraft()
                 }
             }.accessibilityIdentifier("dc-create-check")
+            #if FLAREMAIL_REAL_V2
+            Button("Check durable creation record") {
+                task = Task {
+                    guard current, phase == .active, page.sourceCreationWindow == model.creation.windowID else { return }
+                    await model.lookupDurableCreation()
+                    if current, model.creation.phase == .priorCommitted {
+                        note = ""; candidateAccepted = false
+                    }
+                }
+            }.accessibilityIdentifier("dc-durable-check")
+            if state.durableRecord == .unavailable { DurableCreationRecordStatus(.unavailable) }
+            #endif
+        #if FLAREMAIL_REAL_V2
+        case .priorCommitted:
+            if let record = state.durableRecord, record != .unavailable {
+                DurableCreationRecordStatus(record)
+                if let id = state.receiptID {
+                    DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
+                }
+            } else {
+                Text("Could not verify creation. Check pending operations in Drafts before preparing another preview.")
+            }
+        #endif
         case .committed:
             Text("Draft creation confirmed. No mail sent.").accessibilityIdentifier("dc-created")
             if let id = state.receiptID {
@@ -6234,6 +6282,29 @@ private struct CompositionPanel: View {
         }
     }
 }
+
+#if FLAREMAIL_REAL_V2
+/// A durable create observation describes only the original committed
+/// operation, not a current draft snapshot, send result, or retry action.
+private struct DurableCreationRecordStatus: View {
+    let record: DraftCreation.DurableRecord
+    init(_ record: DraftCreation.DurableRecord) { self.record = record }
+    var body: some View {
+        switch record {
+        case .active:
+            Text("Creation confirmed. The draft is active. Close and open its current version in Mail by identity → Drafts.")
+                .accessibilityIdentifier("create-durable-active")
+        case .notActive:
+            Text("Creation confirmed. The original draft is no longer active. This check did not recreate or send it.")
+                .accessibilityIdentifier("create-durable-inactive")
+        case .unavailable:
+            Text("Durable creation record unavailable. The original operation remains pending. Do not repeat creation.")
+                .font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("create-durable-unavailable")
+        }
+    }
+}
+#endif
 
 private struct DraftFilesPanel: View {
     let model: SelfHostedInbox

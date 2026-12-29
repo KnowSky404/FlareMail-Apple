@@ -160,3 +160,14 @@ provider delivery or the legacy outbound build profile.
   Forward → editor and explicit patch. True device/server/provider acceptance,
   selected attachment transfer, delivery status and real sending remain later
   separately reviewed gates.
+
+## Dormant durable creation record (schema 56)
+
+In the separately flagged native real-v2 synthetic profile, an unconfirmed
+typed create may be checked using **Check durable creation record**, a distinct
+explicit read-only operation from the existing V1 receipt check. Exact
+committed current scoped proof can be reconciled even after V1 expiry; active
+drafts require a fresh actual managed Drafts row, not an adopted historical
+snapshot. Unsupported/absent responses remain pending; no automatic fallback,
+repeat create, send, or recreation of an inactive draft. See
+[typed durable creation recovery](DRAFT_LINEAGE_V2_CORE.md#explicit-durable-creation-recovery-in-the-common-composer).

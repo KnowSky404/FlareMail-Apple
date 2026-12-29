@@ -3064,5 +3064,185 @@ private actor ComposerRealServer {
     #expect(RealSendComposer.Lineage.manual.matches(parent:nil,references:nil))
     #expect(!RealSendComposer.Lineage.manual.matches(parent:"<x@example.test>",references:"<x@example.test>"))
 }
+
+private actor DurableCreationServer {
+    let origin: SelfHostedOrigin
+    let upstream: SourceServer
+    private var committed: (proof:CreateProof,kind:DraftLineageKind)?
+    private var hold: CheckedContinuation<Void,Never>?
+    private var scenario = "active"
+    var posts = 0, originalReads = 0, durableReads = 0, selections = 0
+    init(host: String) {
+        origin = try! SelfHostedOrigin("https://"+host)
+        upstream = SourceServer(host:host)
+    }
+    func set(_ value: String) { scenario = value }
+    func seed(_ proof: CreateProof, kind: DraftLineageKind) { committed = (proof,kind) }
+    func isHolding() -> Bool { hold != nil }
+    func release() { hold?.resume();hold = nil }
+    func tally() -> [Int] { [posts,originalReads,durableReads,selections] }
+
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        if url.path == "/api/workspace/composition/v2/create/operation" {
+            durableReads += 1
+            let scope = try DraftLineageSessionTransport.inspect(request,origin:origin)
+            guard case .recovery(let proof) = scope,
+                  let record = committed, record.proof == proof else { return .init(status:404,body:Data()) }
+            if ["404","503","401"].contains(scenario) { return .init(status:Int(scenario)!,body:Data()) }
+            if ["cancel","revoke","replacement","closed"].contains(scenario) { await withCheckedContinuation { hold = $0 } }
+            var data: [String:Any] = ["version":1,"action":"draft-lineage-create","outcome":"committed",
+                "ownerUserId":"owner","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","operationId":proof.operation,
+                "requestSha256":proof.hash,"kind":record.kind.rawValue,
+                "draftAvailability":scenario == "notActive" ? "not-active" : "active"]
+            switch scenario {
+            case "wrongOwner": data["ownerUserId"] = "foreign"
+            case "wrongOperation": data["operationId"] = String(proof.issued)+".12345678-1234-4abc-8def-123456789abc"
+            case "wrongDigest": data["requestSha256"] = String(repeating:"f",count:64)
+            case "wrongID": data["id"] = "draft-1"
+            case "unknownKind": data["kind"] = "unknown"
+            case "wrongKind": data["kind"] = "forward"
+            case "wrongAvailability": data["draftAvailability"] = "sent"
+            case "extra": data["body"] = "not allowed"
+            default: break
+            }
+            var body = try JSONSerialization.data(withJSONObject:["ok":true,"requestId":"fixture","data":data])
+            if scenario == "ownerBOM" {
+                body = bytes(String(decoding:body,as:UTF8.self).replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#))
+            }
+            return .init(status:200,body:body)
+        }
+        if url.path == "/api/workspace/composition/v2/send" || url.path.hasPrefix("/api/workspace/composition/v2/send/") ||
+           url.path == "/api/workspace/composition/v2/draft-lineage" {
+            Issue.record("Creation correlation cannot authorize a send, lineage probe or draft adoption")
+            return .init(status:409,body:Data())
+        }
+        if url.path == "/api/workspace/composition/v1/selection" { selections += 1 }
+        let manual = url.path == "/api/workspace/composition/v1/create"
+        let source = url.path == "/api/workspace/composition/v1/create/from-source"
+        if (manual || source), request.httpMethod == "POST" {
+            posts += 1
+            let body = try #require(request.httpBody), fields = try strictWireObject(body)
+            let operation = try #require(fields["operationId"] as? String)
+            let proof = CreateProof(operation:operation,hash:CreateProof.sum(body))
+            let kind = manual ? DraftLineageKind.manual : try #require((fields["mode"] as? String).flatMap(DraftLineageKind.init(rawValue:)))
+            if manual { await upstream.regular.set("loss") } else { await upstream.set("loss") }
+            do {
+                let response = try await upstream.reply(request)
+                Issue.record("Synthetic create should lose its response after commit")
+                return response
+            } catch {
+                let receipt = source ? (await upstream.receipt ?? "") : await upstream.regular.result
+                // The durable fixture records only an actually committed
+                // synthetic create, not merely a client reservation.
+                _ = try proof.committed(bytes(receipt),owner:"owner")
+                committed = (proof,kind)
+                throw error
+            }
+        }
+        if manual, request.httpMethod == "GET" {
+            originalReads += 1
+            await upstream.regular.set(scenario == "legacySuccess" ? "ok" : "404")
+        }
+        return try await upstream.reply(request)
+    }
+}
+
+@Test @MainActor func durableCreationExplicitRecoveryDoesNotAdoptOrRepeat() async throws {
+    for scenario in ["active","notActive","expired","legacySuccess","legacyThenDurable","sourceForward",
+                     "404","503","401","wrongOwner","ownerBOM","wrongOperation","wrongDigest","wrongID",
+                     "unknownKind","wrongKind","wrongAvailability","extra","cancel","revoke","replacement","closed"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = DurableCreationServer(host:"durable-create-"+UUID().uuidString.lowercased()+".synthetic.example")
+        let origin = server.origin
+        let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session); model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        if scenario == "expired" {
+            let issued = Int(Date().timeIntervalSince1970)-172800
+            let older = CreateProof(operation:String(issued)+".12345678-1234-4abc-8def-123456789abc",hash:String(repeating:"e",count:64))
+            #expect(!older.current)
+            try ledger.reserve(older);await server.seed(older,kind:.replyAll)
+            await model.openCreation()
+        } else if scenario == "sourceForward" {
+            await model.showCountIdentities()
+            await model.showCounts(for:try #require(model.identityCounts.options.first { $0.kind == .address }))
+            await model.showIdentityMail(.inbox)
+            await model.openComposition(try #require(model.identityCounts.mail?.rows.first))
+            await model.previewComposition(.forward,quote:true,files:[],stamp:model.composition.stamp)
+            await model.confirmSourceDraft(try #require(model.composition.sourceReviewID))
+        } else {
+            await model.openCreation()
+            var input = DraftCreation.Fields();input.senderID = "addr";input.subject = "Sample title";input.body = "Original body"
+            input.to = [.init(email:"reader@example.test")];input.bcc = [.init(email:"blind@example.test")]
+            try #require(model.reviewCreation(input))
+            await model.confirmCreation(try #require(model.creation.review?.id))
+        }
+        try #require(model.creation.phase == .unknown)
+        let proof = try #require(try ledger.load()), window = model.creation.windowID, editor = model.composition.windowID
+        let before = await server.tally()
+        #expect(before[0] == (scenario == "expired" ? 0 : 1) && before[1] == 0 && before[2] == 0)
+        #expect(model.creation.pendingProof == proof)
+        if scenario == "expired" { await model.lookupCreation();#expect(await server.tally() == before) }
+        if ["legacySuccess","legacyThenDurable"].contains(scenario) {
+            await server.set(scenario)
+            await model.lookupCreation()
+            if scenario == "legacySuccess" {
+                #expect(model.creation.phase == .committed && model.creation.durableRecord == nil)
+                #expect(try ledger.load() == nil)
+                #expect(await server.tally() == [before[0],1,0,before[3]])
+                continue
+            }
+            #expect(model.creation.phase == .unknown && model.creation.durableRecord == nil)
+            #expect(try ledger.load() == proof);#expect(await server.tally() == [before[0],1,0,before[3]])
+        }
+        await server.set(scenario)
+        if ["cancel","revoke","replacement","closed"].contains(scenario) {
+            let checking = Task { await model.lookupDurableCreation() }
+            for _ in 0..<200 where !(await server.isHolding()) { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.isHolding())
+            var replacement: CreateProof?
+            if scenario == "cancel" { checking.cancel() }
+            if scenario == "revoke" { model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true) }
+            if scenario == "closed" { model.closeCreation(windowID:window) }
+            if scenario == "replacement" {
+                try ledger.finish(proof)
+                let next = CreateProof(operation:String(Int(Date().timeIntervalSince1970))+".12345678-1234-4abc-8def-123456789abc",hash:String(repeating:"d",count:64))
+                try ledger.reserve(next);replacement = next
+            }
+            await server.release();await checking.value
+            #expect(try ledger.load() == (replacement ?? proof))
+            #expect(await server.tally() == [before[0],0,1,before[3]])
+            #expect(model.creation.receiptID == nil)
+            if scenario == "cancel" { #expect(model.creation.phase == .unknown) }
+            if scenario == "replacement" { #expect(model.creation.phase == .blocked) }
+            if scenario == "closed" || scenario == "revoke" { #expect(model.creation.windowID != window) }
+            continue
+        }
+        await model.lookupDurableCreation()
+        let expectedReadCount = scenario == "legacyThenDurable" ? 1 : 0
+        #expect(await server.tally() == [before[0],expectedReadCount,1,before[3]])
+        if ["active","notActive","expired","legacyThenDurable","sourceForward"].contains(scenario) {
+            #expect(model.creation.phase == .priorCommitted)
+            #expect(model.creation.durableRecord == (scenario == "notActive" ? .notActive : .active))
+            #expect(model.creation.receiptID == "c9f134cd-1329-4166-8819-1ca5a0b90560")
+            #expect(model.creation.initialSnapshot == nil && model.creation.original == nil && model.creation.savedBody == nil)
+            #expect(model.creation.originalSubject.isEmpty && !model.creation.reservedHere && model.creation.pendingProof == nil)
+            #expect(try ledger.load() == nil)
+            #expect(!(await model.adoptCreatedDraft(creationWindowID:window,editorWindowID:editor)))
+            #expect(!model.composition.isAdoptedDraft && model.composition.selection == nil && model.realSend.phase == .idle)
+            if scenario == "sourceForward" { #expect(model.composition.candidate == nil && model.composition.source == nil) }
+            await model.lookupDurableCreation()
+            #expect(await server.tally() == [before[0],expectedReadCount,1,before[3]])
+        } else {
+            #expect(try ledger.load() == proof && model.creation.receiptID == nil)
+            if scenario == "401" { #expect(model.status != .ready) }
+            else { #expect(model.creation.phase == .unknown && model.creation.durableRecord == .unavailable) }
+        }
+    }
+}
 #endif
 #endif

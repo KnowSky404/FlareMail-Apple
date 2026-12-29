@@ -782,6 +782,12 @@ public struct DraftCreation: Sendable {
     var savedBody: String?
     public internal(set) var checking = false
     public internal(set) var currentVersion: Bool?
+    #if FLAREMAIL_REAL_V2
+    /// Observation of an exact durable creation record, never a current
+    /// draft snapshot or permission to create, edit or send.
+    public enum DurableRecord: Equatable, Sendable { case active, notActive, unavailable }
+    public internal(set) var durableRecord: DurableRecord?
+    #endif
 
     static func choices(_ bytes: Data, directory: VerifiedCollection.Directory) throws -> [Sender] {
         struct List: Decodable { let version: Int; let ownerUserId: String; let senders: [Sender] }

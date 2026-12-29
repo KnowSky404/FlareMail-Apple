@@ -3294,7 +3294,8 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(item.exists && item.isHittable ? item : nil)
     }
 
-    @MainActor private func newRealV2Draft(_ scenario: String, blind: Bool = false) throws -> XCUIApplication {
+    @MainActor private func newRealV2Draft(_ scenario: String, blind: Bool = false,
+                                             expectAdopt: Bool = true) throws -> XCUIApplication {
         let app = try launchEditableFixture(audit:true,composition:true,unifiedCompose:true,realSend:scenario)
         selectWorkspaceTab(app,"Mail")
         // iPad's system navigation toolbar can collapse its New action
@@ -3335,8 +3336,123 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["create-review"].tap()
         let confirm = app.buttons["create-confirm"]
         try revealNewDraft(app,confirm);confirm.tap()
-        XCTAssertTrue(app.staticTexts["dc-adopted"].waitForExistence(timeout:8))
+        if expectAdopt {
+            XCTAssertTrue(app.staticTexts["dc-adopted"].waitForExistence(timeout:8))
+        } else {
+            XCTAssertTrue(app.staticTexts["create-unknown"].waitForExistence(timeout:8))
+            XCTAssertFalse(app.staticTexts["dc-adopted"].exists || confirm.exists || app.buttons["rs-start"].exists)
+        }
         return app
+    }
+
+    @MainActor func testDurableCreationActiveRecordRequiresFreshDraftOpen() throws {
+        let app = try newRealV2Draft("--fixture-durable-create-active",expectAdopt:false)
+        // Two distinct actions; a deliberately unsuccessful original V1
+        // lookup must not automatically select durable correlation.
+        let original = app.buttons["create-check"]
+        try revealNewDraft(app,original);original.tap()
+        XCTAssertTrue(app.staticTexts["create-unknown"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["create-durable-active"].exists || app.staticTexts["dc-adopted"].exists)
+        let durable = app.buttons["create-durable-check"]
+        try revealNewDraft(app,durable);durable.tap()
+        let status = app.staticTexts["create-durable-active"]
+        XCTAssertTrue(status.waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists || app.buttons["create-confirm"].exists || app.buttons["rs-start"].exists)
+        XCTAssertFalse(app.buttons["Refresh senders"].exists)
+        let screenshot = XCTAttachment(screenshot:app.screenshot())
+        screenshot.name = "Durable creation confirmed — no automatic adoption"
+        screenshot.lifetime = .keepAlways;add(screenshot)
+        let close = app.navigationBars["New plain-text draft"].buttons["Close"]
+        _ = try XCTUnwrap(close.waitForExistence(timeout:8) && close.isHittable ? close : nil);close.tap()
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForNonExistence(timeout:8))
+        XCTAssertFalse(app.alerts["Discard local changes?"].exists)
+        // The recovered UUID alone cannot supply current sender/revision.
+        // Follow the actual current identity list and exact unique row.
+        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-drafts"] {
+            try compositionTap(app,id)
+        }
+        let row = app.staticTexts["probe real send"]
+        _ = try XCTUnwrap(row.waitForExistence(timeout:8) ? row : nil)
+        XCTAssertEqual(app.buttons.matching(identifier:"dc-open").count,1)
+        try compositionTap(app,"dc-open")
+        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists)
+        let subject = app.textFields["dc-subject"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject) ? subject : nil)
+        XCTAssertEqual(subject.value as? String,"probe real send")
+        let receiver = app.staticTexts["reader@example.test"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,receiver,towardBottom:false) ? receiver : nil)
+        XCTAssertTrue(app.buttons["rs-start"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["rs-confirm"].exists)
+        try compositionTap(app,"dc-close")
+    }
+
+    @MainActor func testDurableCreationNotActiveDoesNotRecreate() throws {
+        let app = try newRealV2Draft("--fixture-durable-create-inactive",expectAdopt:false)
+        let durable = app.buttons["create-durable-check"]
+        try revealNewDraft(app,durable);durable.tap()
+        let status = app.staticTexts["create-durable-inactive"]
+        XCTAssertTrue(status.waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists || app.buttons["create-confirm"].exists ||
+                       app.buttons["rs-start"].exists || app.buttons["Refresh senders"].exists)
+        let shot = XCTAttachment(screenshot:app.screenshot());shot.name = "Creation confirmed — original draft not active"
+        shot.lifetime = .keepAlways;add(shot)
+        let close = app.navigationBars["New plain-text draft"].buttons["Close"]
+        _ = try XCTUnwrap(close.waitForExistence(timeout:8) && close.isHittable ? close : nil);close.tap()
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForNonExistence(timeout:8))
+        XCTAssertFalse(app.alerts["Discard local changes?"].exists)
+    }
+
+    @MainActor func testDurableCreationUnavailableRetainsPending() throws {
+        let app = try newRealV2Draft("--fixture-durable-create-unavailable",expectAdopt:false)
+        let durable = app.buttons["create-durable-check"]
+        try revealNewDraft(app,durable);durable.tap()
+        XCTAssertTrue(app.staticTexts["create-durable-unavailable"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.staticTexts["create-unknown"].exists && app.buttons["create-check"].exists)
+        XCTAssertFalse(app.buttons["create-confirm"].exists || app.buttons["rs-start"].exists)
+        XCTAssertFalse(app.staticTexts["create-durable-active"].exists || app.staticTexts["create-durable-inactive"].exists)
+    }
+
+    @MainActor func testDurableSourceCreationRecoversWithoutAdoption() throws {
+        let app = try compositionApp("inbox",unifiedCompose:true,realSend:"--fixture-durable-create-active")
+        try compositionTap(app,"Forward")
+        let quote = app.switches["dc-quote"].switches.firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout:8));quote.tap();XCTAssertEqual(quote.value as? String,"1")
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        let create = app.buttons["dc-create"], bar = app.navigationBars["Draft preparation"]
+        for _ in 0..<6 {
+            if create.exists && create.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:330)).press(forDuration:0.08,thenDragTo:anchor.withOffset(CGVector(dx:0,dy:32)))
+        }
+        _ = try XCTUnwrap(create.exists && create.isHittable ? create : nil);create.tap();app.alerts.buttons["Create draft"].tap()
+        XCTAssertTrue(app.staticTexts["dc-create-unknown"].waitForExistence(timeout:8))
+        let durable = app.buttons["dc-durable-check"]
+        for _ in 0..<6 {
+            if durable.exists && durable.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:275)).press(forDuration:0.08,thenDragTo:anchor.withOffset(CGVector(dx:0,dy:36)))
+        }
+        _ = try XCTUnwrap(durable.exists && durable.isHittable ? durable : nil);durable.tap()
+        XCTAssertTrue(app.staticTexts["create-durable-active"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists || app.buttons["dc-create"].exists || app.buttons["rs-start"].exists)
+        try compositionTap(app,"dc-close")
+        XCTAssertTrue(bar.waitForNonExistence(timeout:8))
+        let counts = app.buttons["Back to counts"]
+        _ = try XCTUnwrap(counts.waitForExistence(timeout:8) && counts.isHittable ? counts : nil);counts.tap()
+        try compositionTap(app,"identity-drafts")
+        _ = try XCTUnwrap(app.staticTexts["Fwd: Field notes"].waitForExistence(timeout:8) ? true : nil)
+        XCTAssertEqual(app.buttons.matching(identifier:"dc-open").count,1)
+        try compositionTap(app,"dc-open")
+        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists)
+        let subject = app.textFields["dc-subject"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject) ? subject : nil)
+        XCTAssertEqual(subject.value as? String,"Fwd: Field notes")
+        XCTAssertTrue(app.buttons["rs-start"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["rs-start"].isEnabled || app.buttons["rs-confirm"].exists)
+        try compositionTap(app,"dc-close")
     }
 
     @MainActor func testRealV2NewBlindReviewCancelAndSubmit() throws {
