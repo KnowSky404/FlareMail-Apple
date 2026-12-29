@@ -3068,8 +3068,23 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func newRealV2Draft(_ scenario: String, blind: Bool = false) throws -> XCUIApplication {
         let app = try launchEditableFixture(audit:true,composition:true,unifiedCompose:true,realSend:scenario)
         selectWorkspaceTab(app,"Mail")
+        // iPad's system navigation toolbar can collapse its New action
+        // into More depending on adaptive width. Still invoke that exact
+        // toolbar action, not the unrelated Drafts entry point.
         let start = app.buttons["mail-new-message"]
-        XCTAssertTrue(start.waitForExistence(timeout:8));start.tap()
+        if start.waitForExistence(timeout:2) && start.isHittable { start.tap() }
+        else {
+            let more = app.buttons["TopOverflowBarButtonItem"]
+            _ = try XCTUnwrap(more.waitForExistence(timeout:8) && more.isHittable ? more : nil)
+            more.tap()
+            let action = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","mail-new-message","New message")).firstMatch
+            if action.waitForExistence(timeout:4) && action.isHittable { action.tap() }
+            else {
+                let item = app.menuItems["New message"]
+                _ = try XCTUnwrap(item.waitForExistence(timeout:4) && item.isHittable ? item : nil);item.tap()
+            }
+        }
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForExistence(timeout:8))
         let sender = app.buttons["create-from-addr"]
         XCTAssertTrue(sender.waitForExistence(timeout:8));sender.tap()
         let subject = app.textFields["create-subject"]
