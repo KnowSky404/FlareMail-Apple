@@ -2507,6 +2507,280 @@ public final class SelfHostedInbox {
         }
     }
 
+    // Forward-copy actions belong to the adopted editor. The original
+    // ordinary managed row is re-read; no attachment ID or URL comes from
+    // an editable field, and no source bytes are downloaded to the client.
+    private struct ForwardCopyContext {
+        let window, stamp, grant, connection: UUID
+        let source: Composition.Source
+        let draft: Composition.Selection
+        let original: Composition.AdoptedForwardOrigin
+        var owner: String { source.owner }
+    }
+
+    private func forwardCopyContext(window: UUID, requiringOriginal: Bool = true) throws -> ForwardCopyContext {
+        guard window == composition.windowID, composition.state == .editing,
+              !retired, status == .ready, mailboxEditsEnabled, !Task.isCancelled,
+              let source = composition.source, let draft = composition.selection,
+              source.createdBinding != nil, let original = composition.adoptedForwardOrigin,
+              original.window == window, original.generation == generation, original.grant == fixtureTriageScope,
+              original.destinationID == draft.reference, source.target == draft.target,
+              original.source.owner.utf8.elementsEqual(source.owner.utf8),
+              original.source.target.addressId == source.target.addressId,
+              original.source.target.domainId == source.target.domainId,
+              original.selection.from.email.utf8.elementsEqual(draft.from.email.utf8),
+              DraftAttachments.supported(draft), canManageFiles(source),
+              !requiringOriginal || compositionCurrent(original.source)
+        else { throw PREPasswordSession.Failure.denied }
+        return .init(window:window,stamp:composition.forwardCopy.stamp,grant:fixtureTriageScope,
+                     connection:generation,source:source,draft:draft,original:original)
+    }
+
+    private func requireForwardCopy(_ context: ForwardCopyContext, requiringOriginal: Bool = true) throws {
+        let active = try forwardCopyContext(window:context.window,requiringOriginal:requiringOriginal)
+        guard active.stamp == context.stamp, active.grant == context.grant, active.connection == context.connection,
+              active.source.token == context.source.token, active.source.page == context.source.page,
+              active.draft.exactDraftSnapshot(context.draft),
+              active.original.source.token == context.original.source.token,
+              active.original.source.page == context.original.source.page,
+              active.original.selection.revision == context.original.selection.revision,
+              let epoch = composition.forwardCopy.epoch, Self.fileEpochs[creationKey(context.owner)] == epoch
+        else { throw CancellationError() }
+    }
+
+    private func forwardDirectory(_ context: ForwardCopyContext, requiringOriginal: Bool) async throws -> (Data,VerifiedCollection.Directory) {
+        try requireForwardCopy(context,requiringOriginal:requiringOriginal)
+        let raw = try await session.organizationDirectory()
+        try requireForwardCopy(context,requiringOriginal:requiringOriginal)
+        _ = try strictWireObject(raw,limit:128*1024)
+        var validator = Organization()
+        try validator.checkDirectory(raw)
+        let dir = try VerifiedCollection.Directory(raw)
+        guard dir.owner.utf8.elementsEqual(context.source.owner.utf8),
+              dir.permits(context.source.option,receiving:false)
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        return (raw,dir)
+    }
+
+    private func selectForwardCopyDraft(_ context: ForwardCopyContext, source: Composition.Source,
+                                        requiringOriginal: Bool = true) async throws -> Composition.Selection {
+        try requireForwardCopy(context,requiringOriginal:requiringOriginal)
+        let response = try await session.compose(.selection(source.request()))
+        try requireForwardCopy(context,requiringOriginal:requiringOriginal)
+        guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        let (_,dir) = try await forwardDirectory(context,requiringOriginal:requiringOriginal)
+        let fresh = try Composition.Selection.parse(response.body,source:source,directory:dir,strictReply:true)
+        guard DraftAttachments.supported(fresh) else { throw PREPasswordSession.Failure.invalidResponse }
+        return fresh
+    }
+
+    private func freshOriginalChoices(_ context: ForwardCopyContext) async throws -> [OriginalFileChoice] {
+        try requireForwardCopy(context)
+        let original = context.original.source
+        guard let row = identityCounts.mail?.rows.first(where: { $0.token == original.token }) else {
+            throw PREPasswordSession.Failure.denied
+        }
+        func selection() async throws -> Data {
+            try requireForwardCopy(context)
+            let response = try await session.compose(.selection(original.request()))
+            try requireForwardCopy(context)
+            guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            return response.body
+        }
+        let first = try await selection()
+        let (raw,_) = try await forwardDirectory(context,requiringOriginal:true)
+        let reader = try ForwardOriginalReader(row:row,source:original,preserved:context.original.selection,
+                                               selectionReply:first,directoryReply:raw)
+        let choices = try await session.readForwardOriginalFiles(reader,expectedOrigin:origin)
+        try requireForwardCopy(context)
+        let last = try await selection()
+        let (current,_) = try await forwardDirectory(context,requiringOriginal:true)
+        try reader.requireCurrent(selectionReply:last,directoryReply:current)
+        try requireForwardCopy(context)
+        return choices
+    }
+
+    private func freshCopyPin(_ context: ForwardCopyContext, choice: OriginalFileChoice) async throws -> OriginalFilePin {
+        let choices = try await freshOriginalChoices(context)
+        guard choices.filter({ choice.sameCurrentFile($0) }).count == 1 else { throw PREPasswordSession.Failure.invalidResponse }
+        try requireForwardCopy(context)
+        let response = try await session.draftTransfer(.selectCopy(choice),expectedOrigin:origin)
+        try requireForwardCopy(context)
+        return try OriginalFilePin(choice,reply:response)
+    }
+
+    private func forwardCopyFailed(_ context: ForwardCopyContext, uncertain: Bool) async {
+        if !retired, !(await session.authenticated) { await signOut(); return }
+        guard composition.windowID == context.window, composition.forwardCopy.stamp == context.stamp,
+              generation == context.connection, fixtureTriageScope == context.grant, status == .ready, !retired
+        else { return }
+        composition.forwardCopy.rows = []
+        if !uncertain {
+            composition.forwardCopy.review = nil
+            composition.forwardCopy.chosen = nil
+        }
+        composition.forwardCopy.phase = uncertain ? .unknown : .unavailable
+    }
+
+    public func loadForwardOriginalFiles(window: UUID, edit: Composition.Edit) async {
+        guard window == composition.windowID, composition.forwardCopy.phase == .idle || composition.forwardCopy.phase == .unavailable,
+              let draft = composition.selection, !edit.hasChanges(from:draft) else { return }
+        guard let context = try? forwardCopyContext(window:window), draft.attachments.count < 10,
+              (try? fileLedger(context.owner).load() == nil) == true else {
+            composition.forwardCopy.phase = .unavailable
+            return
+        }
+        let key = creationKey(context.owner), epoch = Self.fileEpochs[key,default:UUID()]
+        Self.fileEpochs[key] = epoch
+        composition.forwardCopy = ForwardCopyFlow()
+        composition.forwardCopy.epoch = epoch
+        composition.forwardCopy.phase = .loading
+        guard let context = try? forwardCopyContext(window:window) else {
+            composition.forwardCopy.phase = .unavailable
+            return
+        }
+        do {
+            let choices = try await freshOriginalChoices(context)
+            let fresh = try await selectForwardCopyDraft(context,source:context.source)
+            try requireForwardCopy(context)
+            guard fresh.exactDraftSnapshot(context.draft),
+                  try fileLedger(context.owner).load() == nil else { throw PREPasswordSession.Failure.invalidResponse }
+            let remaining = 12*1024*1024 - fresh.attachments.reduce(0) { $0 + $1.size }
+            composition.forwardCopy.rows = choices.filter { $0.size <= remaining }.map(ForwardCopyFlow.Row.init)
+            composition.forwardCopy.phase = .choices
+        } catch { await forwardCopyFailed(context,uncertain:false) }
+    }
+
+    public func chooseForwardOriginalFile(_ id: UUID, window: UUID, edit: Composition.Edit) async {
+        guard window == composition.windowID, composition.forwardCopy.phase == .choices,
+              let row = composition.forwardCopy.rows.first(where:{ $0.id == id }),
+              let draft = composition.selection, !edit.hasChanges(from:draft) else { return }
+        guard let context = try? forwardCopyContext(window:window) else {
+            composition.forwardCopy = ForwardCopyFlow()
+            composition.forwardCopy.phase = .unavailable
+            return
+        }
+        composition.forwardCopy.phase = .loading
+        do {
+            try requireForwardCopy(context)
+            guard try fileLedger(context.owner).load() == nil else { throw PREPasswordSession.Failure.denied }
+            let pin = try await freshCopyPin(context,choice:row.choice)
+            let fresh = try await selectForwardCopyDraft(context,source:context.source)
+            try requireForwardCopy(context)
+            guard fresh.exactDraftSnapshot(context.draft), try fileLedger(context.owner).load() == nil
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+            composition.forwardCopy.review = try ForwardFileCopyReview(pin,destination:DraftFileSnapshot(fresh),
+                                                                       scope:creationKey(context.owner),operation:operation)
+            composition.forwardCopy.rows = []
+            composition.forwardCopy.chosen = row
+            composition.forwardCopy.phase = .review
+        } catch { await forwardCopyFailed(context,uncertain:false) }
+    }
+
+    public func cancelForwardCopy(window: UUID) {
+        guard window == composition.windowID,
+              [.loading,.choices,.review,.unavailable].contains(composition.forwardCopy.phase) else { return }
+        composition.forwardCopy = ForwardCopyFlow()
+    }
+
+    public func confirmForwardCopy(_ id: UUID, window: UUID, edit: Composition.Edit) async {
+        #if FLAREMAIL_DRAFT_SIMULATION
+        let simulationEpoch = simulationStore?.gate.epoch
+        #endif
+        guard window == composition.windowID, composition.forwardCopy.phase == .review,
+              let review = composition.forwardCopy.review, review.id == id,
+              let draft = composition.selection, !edit.hasChanges(from:draft) else { return }
+        guard let context = try? forwardCopyContext(window:window) else {
+            composition.forwardCopy = ForwardCopyFlow()
+            composition.forwardCopy.phase = .unavailable
+            return
+        }
+        composition.forwardCopy.phase = .loading
+        var uncertain = false
+        do {
+            try requireForwardCopy(context)
+            let ledger = try fileLedger(context.owner)
+            guard try ledger.load() == nil else { throw PREPasswordSession.Failure.denied }
+            let pin = try await freshCopyPin(context,choice:review.original.choice)
+            let fresh = try await selectForwardCopyDraft(context,source:context.source)
+            try requireForwardCopy(context)
+            guard fresh.exactDraftSnapshot(context.draft), try ledger.load() == nil,
+                  review.proof.scope == creationKey(context.owner),
+                  review.matches(pin,destination:try DraftFileSnapshot(fresh))
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            #if FLAREMAIL_DRAFT_SIMULATION
+            try authorizeSimulationEdit(context.owner,draft:review.proof.draftID,epoch:simulationEpoch)
+            #endif
+            try ledger.reserve(review.proof)
+            uncertain = true
+            let key = creationKey(context.owner), epoch = UUID()
+            Self.fileEpochs[key] = epoch
+            Self.draftDownloadOwners.invalidate(key)
+            composition.forwardCopy.epoch = epoch
+            composition.forwardCopy.phase = .submitting
+            try requireForwardCopy(context)
+            let result = try await session.draftTransfer(.copy(review),expectedOrigin:origin)
+            try await finishForwardCopy(context,review:review,result:result)
+        } catch { await forwardCopyFailed(context,uncertain:uncertain) }
+    }
+
+    /// No replay of an uncertain copy, even after a conflict, timeout or
+    /// malformed receipt. The exact shared operation/body digest GET is the
+    /// only allowed recovery; the separate draft-files ledger can also
+    /// recover it following a closed or backgrounded editor.
+    public func lookupForwardCopy(window: UUID) async {
+        guard composition.forwardCopy.phase == .unknown, let review = composition.forwardCopy.review,
+              let context = try? forwardCopyContext(window:window,requiringOriginal:false) else { return }
+        composition.forwardCopy.phase = .submitting
+        do {
+            try requireForwardCopy(context,requiringOriginal:false)
+            guard review.proof.current, review.proof.scope == creationKey(context.owner),
+                  try fileLedger(context.owner).load() == review.proof else { throw PREPasswordSession.Failure.denied }
+            _ = try await forwardDirectory(context,requiringOriginal:false)
+            try requireForwardCopy(context,requiringOriginal:false)
+            let result = try await session.compose(.fileLookup(review.proof))
+            try await finishForwardCopy(context,review:review,result:result)
+        } catch { await forwardCopyFailed(context,uncertain:true) }
+    }
+
+    private func finishForwardCopy(_ context: ForwardCopyContext, review: ForwardFileCopyReview,
+                                   result: PREPasswordSession.Reply) async throws {
+        try requireForwardCopy(context,requiringOriginal:false)
+        guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        let receipt = try review.proof.confirm(result.body,owner:context.owner)
+        _ = try await forwardDirectory(context,requiringOriginal:false)
+        try requireForwardCopy(context,requiringOriginal:false)
+        let ledger = try fileLedger(context.owner)
+        guard review.proof.current, try ledger.load() == review.proof else { throw PREPasswordSession.Failure.denied }
+        try ledger.finish(review.proof)
+        // The receipt is now authoritative, but not a new editing baseline.
+        // Fresh exact content + ordered file pins are required to continue.
+        do {
+            let source = Composition.Source(target:context.source.target,owner:context.owner,option:context.source.option,
+                subject:context.source.subject,date:receipt.updatedAt,archive:nil,messageID:nil,
+                token:context.source.token,page:context.source.page,createdBinding:context.source.createdBinding)
+            let fresh = try await selectForwardCopyDraft(context,source:source,requiringOriginal:false)
+            try requireForwardCopy(context,requiringOriginal:false)
+            guard context.draft.matchesCopiedFile(fresh,receipt:receipt,reviewed:review), try ledger.load() == nil
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            composition.source = source
+            composition.selection = fresh
+            composition.stamp = UUID()
+            composition.forwardCopy = ForwardCopyFlow()
+            composition.forwardCopy.didCopy = true
+            // Text was pinned unchanged. Keep the existing local edit value
+            // intact (including any late input), not a newly reset form.
+        } catch {
+            if !retired, !(await session.authenticated) { await signOut(); return }
+            guard composition.windowID == context.window, composition.forwardCopy.stamp == context.stamp,
+                  generation == context.connection, fixtureTriageScope == context.grant, !retired else { return }
+            composition.selection = nil
+            composition.forwardCopy = ForwardCopyFlow()
+            composition.state = .confirmed
+        }
+    }
+
     public private(set) var composition = Composition()
     var compositionRoot: URL?
 
@@ -2699,7 +2973,7 @@ public final class SelfHostedInbox {
     }
 
     public func reviewComposition(_ edit: Composition.Edit, stamp: UUID) -> Bool {
-        guard composition.stamp == stamp, composition.state == .editing,
+        guard composition.stamp == stamp, composition.state == .editing, !composition.forwardCopy.blocksEditing,
               let source = composition.source, compositionCurrent(source),
               let draft = composition.selection, draft.isDraft, filesAllowEdit(source.owner,source.target.id) else { return false }
         let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"

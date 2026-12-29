@@ -204,6 +204,42 @@ private func committed(_ proof: FileProof, changes: [String:Any] = [:]) throws -
     #expect(throws:(any Error).self) { try ForwardFileCopyReview(original,destination:over,scope:key,operation:operation) }
 }
 
+@Test func adoptedCopyReadbackKeepsOrderedExistingPinsAndExactContent() throws {
+    let existing = Composition.File(id:"old-text",filename:"existing.txt",contentType:"text/plain",sha256:pin,size:2)
+    let originalFile = Composition.File(id:"source-file",filename:"合成.pdf",contentType:"application/pdf",sha256:file.sha256,size:file.size)
+    let choice = try originalChoice(file:originalFile)
+    let original = try OriginalFilePin(choice,reply:originalReply(choice,file:originalFile))
+    let previous = try selection(files:[file,existing])
+    let operation = "\(Int(Date().timeIntervalSince1970)).12345678-1234-4abc-8def-123456789abc"
+    let review = try ForwardFileCopyReview(original,destination:DraftFileSnapshot(previous),
+                                           scope:String(repeating:"9",count:64),operation:operation)
+    let receipt = try review.proof.confirm(committed(review.proof),owner:"owner")
+    let copied = Composition.File(id:receipt.attachmentId,filename:originalFile.filename,
+                                  contentType:originalFile.contentType,sha256:originalFile.sha256,size:originalFile.size)
+    func fresh(_ files: [Composition.File], changed: [String:Any] = [:]) throws -> Composition.Selection {
+        let (wire,source,dir) = try selectionWire(files:files,revision:String(repeating:"b",count:64),counter:receipt.attachmentRevision)
+        var root = try strictWireObject(wire), draft = try #require(root["data"] as? [String:Any])
+        draft["updatedAt"] = receipt.updatedAt
+        for (key,value) in changed { draft[key] = value }
+        root["data"] = draft
+        let updated = Composition.Source(target:source.target,owner:source.owner,option:source.option,
+            subject:(draft["subject"] as? String) ?? source.subject,date:receipt.updatedAt,
+            archive:nil,messageID:nil,token:source.token,page:source.page)
+        return try Composition.Selection.parse(json(root),source:updated,directory:dir,strictReply:true)
+    }
+    let accepted = try fresh([file,existing,copied])
+    #expect(previous.matchesCopiedFile(accepted,receipt:receipt,reviewed:review))
+    let altered = Composition.File(id:copied.id,filename:copied.filename,contentType:copied.contentType,sha256:pin,size:copied.size)
+    let renamed = Composition.File(id:existing.id,filename:"renamed.txt",contentType:existing.contentType,sha256:existing.sha256,size:existing.size)
+    for files in [[existing,file,copied],[file,renamed,copied],[file,existing,altered],[file,copied],[file,existing]] {
+        #expect(!(try previous.matchesCopiedFile(fresh(files),receipt:receipt,reviewed:review)))
+    }
+    for (key,value) in ["subject":"Other","body":"Different","to":[["name":"Reader","email":"reader@example.test"]],
+                        "hasBcc":true,"bodyRevision":"other","attachmentRevision":receipt.attachmentRevision+1] as [String:Any] {
+        #expect(!(try previous.matchesCopiedFile(fresh([file,existing,copied],changed:[key:value]),receipt:receipt,reviewed:review)))
+    }
+}
+
 @Test @MainActor func draftFileTransferWindowDoesNotPublishAfterRevocation() async throws {
     let plan = try DraftFileExport(DraftFileSnapshot(selection()),fileID:file.id)
     var current = true
