@@ -2661,14 +2661,27 @@ final class SelfHostedInboxUITests: XCTestCase {
     /// Scroll only the Edit draft sheet, even if the target lazy cell is absent.
     @MainActor @discardableResult
     private func revealEditDraftControl(_ app: XCUIApplication, _ item: XCUIElement,
-                                        towardBottom: Bool = true) -> Bool {
-        if item.exists && item.isHittable { return true }
+                                        towardBottom: Bool = true,
+                                        requireVisibleCenter: Bool = false) -> Bool {
         let bar = app.navigationBars["Edit draft"]
+        func genuinelyVisible() -> Bool {
+            guard item.exists && item.isHittable else { return false }
+            guard requireVisibleCenter else { return true }
+            // On iPad, AX can report a scrolled text field as hittable even
+            // when its center is hidden behind the sheet's pinned title bar.
+            guard bar.exists else { return false }
+            let keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            let field = item.frame, title = bar.frame
+            return field.midY > title.maxY + 12 && field.midY < bottom - 12 &&
+                   field.midX > title.minX && field.midX < title.maxX
+        }
+        if genuinelyVisible() { return true }
         guard bar.waitForExistence(timeout:5) else { return false }
         let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.19,dy:1))
         for downward in [towardBottom,!towardBottom] {
             for _ in 0..<8 {
-                if item.exists && item.isHittable { return true }
+                if genuinelyVisible() { return true }
                 let keyboard = app.keyboards.firstMatch
                 let visibleBottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
                 // Pin a collection via controls unique to the current editor.
@@ -2693,7 +2706,7 @@ final class SelfHostedInboxUITests: XCTestCase {
                 (downward ? lower : upper).press(forDuration:0.08,thenDragTo:downward ? upper : lower)
             }
         }
-        return item.exists && item.isHittable
+        return genuinelyVisible()
     }
 
     @MainActor private func tapEditDraftReview(_ app: XCUIApplication) throws {
@@ -3034,9 +3047,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         let visible = XCTAttachment(screenshot:app.screenshot())
         visible.name = "Same draft — verified copied attachment"
         visible.lifetime = .keepAlways;add(visible)
-        try reveal(subject,towardBottom:false)
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject,towardBottom:false,
+                                                requireVisibleCenter:true) ? subject : nil,
+                          "Subject must be visible below the foreground title bar.")
         XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus")
         XCTAssertTrue(subject.isEnabled && subject.isHittable)
+        let fieldVisible = XCTAttachment(screenshot:app.screenshot())
+        fieldVisible.name = "Same draft — subject visible before second edit"
+        fieldVisible.lifetime = .keepAlways;add(fieldVisible)
         let focused = app.textFields.matching(NSPredicate(format:"identifier == %@ AND hasKeyboardFocus == 1","dc-subject")).firstMatch
         for _ in 0..<3 {
             if focused.exists { break }
