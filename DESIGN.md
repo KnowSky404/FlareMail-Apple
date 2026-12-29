@@ -11,8 +11,14 @@ management. Use a single authenticated session per workspace; returning to
 Connections clears that session and does not delete server mail. A card
 is never an online status indicator. In Mail, the compact inline title
 shows the current folder, the exact server and account remain accessible,
-and search is collapsed until requested. Subset and category are compact
-menus; existing explicit search and review semantics remain unchanged.
+and search is collapsed until requested. The normal-size scope toolbar is
+intrinsic-height and separate from the message list; the list uses the
+remaining viewport. In regular iPad's split workspace the folder and
+account share one content heading, avoiding a separate principal-title
+line below the system toolbar. At accessibility sizes scope controls
+and expanded search participate in the scrollable list, so long fields
+never pin a full-height panel above messages. Subset and category are compact menus;
+existing explicit search and review semantics remain unchanged.
 The default Home Screen icon is light, with a separate transparent dark
 variant of the approved mark selected by the OS. In-app appearance and
 language follow the system unless the user selects a local theme or
