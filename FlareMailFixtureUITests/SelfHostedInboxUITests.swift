@@ -3255,9 +3255,17 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout:8))
         try compositionTap(app,"dc-close")
         XCTAssertTrue(app.navigationBars["Edit draft"].waitForNonExistence(timeout:8))
-        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-drafts","dc-open"] {
-            try compositionTap(app,id)
-        }
+        // Closing the adopted editor returns to the existing identity
+        // mailbox, not the top-level Mail drawer. Reopen the actual saved
+        // row through its current identity's counts and Drafts projection.
+        let counts = app.buttons["Back to counts"]
+        _ = try XCTUnwrap(counts.waitForExistence(timeout:8) && counts.isHittable ? counts : nil);counts.tap()
+        try compositionTap(app,"identity-drafts")
+        let savedRow = app.staticTexts["Fwd: Field notes plus again"]
+        _ = try XCTUnwrap(savedRow.waitForExistence(timeout:8) ? savedRow : nil)
+        let opens = app.buttons.matching(identifier:"dc-open")
+        XCTAssertEqual(opens.count,1)
+        try compositionTap(app,"dc-open")
         XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout:8))
         XCTAssertFalse(app.staticTexts["dc-adopted"].exists)
         // Reopened current managed row must independently classify and pin
