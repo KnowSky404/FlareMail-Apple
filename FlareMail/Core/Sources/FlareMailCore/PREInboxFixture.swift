@@ -1600,7 +1600,7 @@ private actor CompositionFixture {
         return counter == 0 ? .init(status:503,body:Data()) : .init(status:200,body:bytes)
     }
 
-    private var creationReceipts: [String:(hash:String,json:String)] = [:]
+    private var creationReceipts: [String:(hash:String,json:String,kind:DraftLineageKind?)] = [:]
     private var unifiedInitial: Data?
     private var unifiedReceipt: Data?
     private var unifiedRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
@@ -1608,6 +1608,68 @@ private actor CompositionFixture {
     private var realExpectedConfirmation: Data?
     private var realSendReceipt: (proof:RealSendProof,bytes:Data)?
     private var unifiedKind: DraftLineageKind?
+    private var durableCreationFixture: Bool {
+        ["--fixture-durable-create-active","--fixture-durable-create-inactive","--fixture-durable-create-unavailable",
+         "--fixture-durable-create-prior"].contains(where: { ProcessInfo.processInfo.arguments.contains($0) })
+    }
+    private var durableSenderReads = 0
+    // Faithful synthetic competing-window reservation: while A is
+    // rechecking its sender before any create POST, B has already committed
+    // an entirely separate exact request and owns this isolated ledger.
+    private func seedPriorCreation() async -> Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--fixture-durable-create-prior"), creationReceipts.isEmpty,
+              let flag = arguments.firstIndex(of:"--fixture-real-send-v2"), arguments.indices.contains(flag+1),
+              let run = UUID(uuidString:arguments[flag+1]),
+              let origin = try? SelfHostedOrigin("https://draft-expiry.synthetic.example") else { return false }
+        let issued = Int(Date().timeIntervalSince1970), operation = String(issued)+"."+UUID().uuidString.lowercased()
+        let root = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
+        let fields: [String:Any] = ["ownerUserId":"owner","operationId":operation,
+            "from":["addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":String(repeating:"a",count:64)],
+            "subject":"Separate previous draft","body":"Separate previous message",
+            "to":[["name":"","email":"previous@example.test"]],"cc":[] as [[String:String]],"bcc":[] as [[String:String]]]
+        guard let bytes = try? JSONSerialization.data(withJSONObject:fields,options:[.sortedKeys,.withoutEscapingSlashes])
+        else { return false }
+        let proof = CreateProof(operation:operation,hash:CreateProof.sum(bytes))
+        let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+        let json: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":["version":1,"action":"create",
+            "outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+            "id":"c9f134cd-1329-4166-8819-1ca5a0b90560","operationId":proof.operation,"requestSha256":proof.hash,
+            "updatedAt":format.string(from:Date()),"bodyRevision":NSNull(),"attachmentRevision":0,"expiresAt":issued+86400]]]
+        guard let receipt = try? JSONSerialization.data(withJSONObject:json),
+              let text = String(data:receipt,encoding:.utf8) else { return false }
+        do {
+            try await MainActor.run {
+                let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+                guard try ledger.load() == nil else { throw PREPasswordSession.Failure.denied }
+                try ledger.reserve(proof)
+            }
+        } catch { return false }
+        creationReceipts[operation] = (proof.hash,text,.manual)
+        unifiedInitial = bytes; unifiedReceipt = receipt; unifiedKind = .manual
+        return true
+    }
+
+    private func realDurableCreationResponse(_ request: URLRequest) -> PREPasswordSession.Reply {
+        let invalid = PREPasswordSession.Reply(status:404,body:Data())
+        guard ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2"), durableCreationFixture,
+              !ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-unavailable"),
+              let origin = try? SelfHostedOrigin("https://draft-expiry.synthetic.example"),
+              let route = try? DraftLineageSessionTransport.inspect(request,origin:origin),
+              case .recovery(let proof) = route,
+              let record = creationReceipts[proof.operation], record.hash == proof.hash,
+              let kind = record.kind, kind != .unknown,
+              let raw = try? strictWireObject(Data(record.json.utf8)),
+              let operation = (raw["data"] as? [String:Any])?["operation"] as? [String:Any],
+              operation["ownerUserId"] as? String == "owner",
+              operation["operationId"] as? String == proof.operation,
+              operation["requestSha256"] as? String == proof.hash,
+              let id = operation["id"] as? String else { return invalid }
+        let availability = ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-inactive") ? "not-active" : "active"
+        return realFixtureJSON(["ok":true,"requestId":"ui","data":["version":1,"action":"draft-lineage-create",
+            "outcome":"committed","ownerUserId":"owner","id":id,"operationId":proof.operation,
+            "requestSha256":proof.hash,"kind":kind.rawValue,"draftAvailability":availability]])
+    }
     private var unifiedFilePins: [[String:Any]] {
         forwardCopyFixture ? forwardCopied : adoptedFilesFixture ? adoptedFilePins : []
     }
@@ -1637,6 +1699,7 @@ private actor CompositionFixture {
     // supplies the same exact current coordinates after closing the composer.
     private func realReopenedDraftList() -> PREPasswordSession.Reply? {
         guard ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2"),
+              !ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-inactive"),
               let receipt = unifiedReceipt, let raw = try? strictWireObject(receipt),
               let operation = (raw["data"] as? [String:Any])?["operation"] as? [String:Any],
               let initial = unifiedInitial, let draft = try? strictWireObject(initial),
@@ -1829,11 +1892,12 @@ private actor CompositionFixture {
     private let dcDirectory = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
     private let dcMetrics = #"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"address","id":"addr"}},"metrics":{"inboxCount":1,"unreadCount":1,"draftsCount":1,"archiveCount":0,"sentCount":1,"starredCount":0,"trashCount":0}}}"#
 
-    func respond(_ request: URLRequest) -> PREPasswordSession.Reply? {
+    func respond(_ request: URLRequest) async -> PREPasswordSession.Reply? {
         guard let url = request.url else { return nil }
         #if FLAREMAIL_REAL_V2
         if url.path.hasPrefix(RealSendWire.path) { return realSendResponse(request) }
         if url.path == "/api/workspace/composition/v2/draft-lineage" { return realLineageResponse(request) }
+        if url.path == "/api/workspace/composition/v2/create/operation" { return realDurableCreationResponse(request) }
         #endif
         func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
         #if FLAREMAIL_REAL_V2
@@ -1944,15 +2008,32 @@ private actor CompositionFixture {
                 return .init(status:200,body:data)
             }
         }
-        if url.path == path + "/create/senders", request.httpMethod == "GET" { return ok(newSenders) }
+        if url.path == path + "/create/senders", request.httpMethod == "GET" {
+            #if FLAREMAIL_REAL_V2
+            if ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-prior") {
+                durableSenderReads += 1
+                if durableSenderReads == 2, !(await seedPriorCreation()) { return .init(status:409,body:Data()) }
+            }
+            #endif
+            return ok(newSenders)
+        }
         let source = url.path == path + "/create/from-source"
         if source || url.path == path + "/create" {
             if !source, request.httpMethod == "GET",
                let key = request.value(forHTTPHeaderField:"X-Composition-Operation-Id"),
                let receipt = creationReceipts[key],
                request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == receipt.hash {
+                #if FLAREMAIL_REAL_V2
+                // A separate explicit V1 check can fail; the durable check
+                // is never an implicit client fallback from this route.
+                if durableCreationFixture { return .init(status:404,body:Data()) }
+                #endif
                 return ok(receipt.json)
             }
+            #if FLAREMAIL_REAL_V2
+            // The competing-window fixture must not accept A's create.
+            if ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-prior") { return invalid }
+            #endif
             guard request.httpMethod == "POST",
                   let bytes = request.httpBody, let input = try? checkedWireObject(bytes),
                   let operation = input["operationId"] as? String, creationReceipts[operation] == nil,
@@ -1991,13 +2072,17 @@ private actor CompositionFixture {
                 else { return invalid }
                 return .init(status:401,body:Data())
             }
-            creationReceipts[operation] = (hash,json)
+            let kind: DraftLineageKind? = source ? (input["mode"] as? String).flatMap(DraftLineageKind.init(rawValue:)) : .manual
+            creationReceipts[operation] = (hash,json,kind)
             if unified {
                 if !source { unifiedInitial = bytes }
                 guard unifiedReceipt == nil, unifiedInitial != nil else { return invalid }
                 unifiedReceipt = Data(json.utf8)
                 #if FLAREMAIL_REAL_V2
-                unifiedKind = source ? (input["mode"] as? String).flatMap(DraftLineageKind.init(rawValue:)) : .manual
+                unifiedKind = kind
+                // Lose only the response after the exact typed create was
+                // committed in this in-process synthetic fixture.
+                if durableCreationFixture { return .init(status:503,body:Data()) }
                 #endif
                 return ok(json)
             }

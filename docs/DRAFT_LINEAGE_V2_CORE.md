@@ -98,6 +98,51 @@ lineage or recovery never triggers a fallback or resubmission. The coordinator
 must never equate durable creation correlation with current classifier
 classification or provider acceptance/delivery.
 
+## Explicit durable creation recovery in the common composer
+
+Only the separate dormant real-v2 profile presents **Check durable creation
+record** alongside the original **Check creation receipt** action when a typed
+create is unconfirmed. Both actions are explicit and independent. A failed V1
+lookup never falls through to v2, and a failed durable lookup never invokes V1,
+creates, adopts, edits, sends or retries. The existing V1 24-hour limitation is
+unchanged. Historical proof files contain only the operation ID and request
+digest, not an issuing schema; v2 never claims an old proof came from schema 56.
+The server itself either verifies its committed durable record or the result
+remains unconfirmed.
+
+The coordinator reloads the exact same Owner/origin pending ledger proof,
+strictly checks the current authenticated directory, actual session epoch,
+editor/window/grant and source context before and after the single typed GET.
+A known still-active local creation kind is an additional consistency check,
+not a lineage inference. A replaced/stale/canceled reservation cannot finish
+another proof. Only a strict matching committed observation can finish the
+original local reservation. Failed/absent/foreign/malformed/unsupported
+responses leave it pending; a retired session cannot obtain the observation.
+
+Active and not-active are separate status results. The former instructs the
+user to open the current draft through its actual managed identity Drafts
+row; only a fresh typed selection can open an editable draft, and independent
+current classifier/capability/explicit review are still necessary for send.
+The latter does not open, recreate or resend anything. Original adoption
+snapshot/source candidate are discarded only after a matching current
+committed observation. The visible local compose input is cleared only if
+that same editor owns the original reservation and reconstruction of its
+actual request with the original operation matches the exact stored SHA,
+with unchanged local fields across the explicit lookup. A foreign prior
+reservation, even with identical-looking text, never owns another editor's
+unsaved subject, body or To/Cc/Bcc. The user can close with an explicit
+discard prompt or resume those fields and freshly review a separate new
+draft; no implicit create. No prior body, recipients or Bcc are restored
+or persisted. Receipt identifiers remain in their technical disclosures,
+not the primary UI.
+
+The synthetic fixture commits a known exact new or source create and loses its
+response. SwiftUI tests separately exercise explicit V1 failure, durable
+active/not-active/unavailable, reopening the current authoritative active
+row, and a separate synthetic B reservation while A rechecks its sender:
+A's unsent local fields remain intact, no A POST, explicit resume and
+discard prompt. No actual PRE, production, provider or distribution is enabled.
+
 ## Synthetic tests
 
 The new Core tests build exact request descriptors and strict response

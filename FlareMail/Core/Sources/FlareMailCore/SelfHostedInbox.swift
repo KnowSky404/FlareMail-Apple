@@ -1847,6 +1847,109 @@ public final class SelfHostedInbox {
         await creationStep(.lookup)
     }
 
+    #if FLAREMAIL_REAL_V2
+    /// Explicit read-only reconciliation of the original exact operation
+    /// and digest, even after a transient V1 receipt expires. Never infer
+    /// the issuing schema, fall back to another endpoint or create again.
+    @discardableResult public func lookupDurableCreation() async -> Bool {
+        guard creation.phase == .unknown, let proof = creation.pendingProof,
+              let owner = creation.owner, mailboxEditsEnabled, status == .ready,
+              !retired, !Task.isCancelled else { return false }
+        let token = creation.stamp, window = creation.windowID, connection = generation, grant = fixtureTriageScope
+        let sourceWindow = composition.sourceCreationWindow == window ? composition.windowID : nil
+        // This is an extra consistency pin only for a genuinely observed
+        // local reservation; a restored/older proof carries no kind.
+        let expectedKind: DraftLineageKind? = creation.reservedHere
+            ? (sourceWindow != nil ? composition.sourceCreationMode.flatMap { DraftLineageKind(rawValue:$0.rawValue) }
+                                   : creation.initialSnapshot != nil ? .manual : nil)
+            : nil
+        creation.phase = .busy
+        creation.review = nil
+        creation.durableRecord = nil
+
+        func stateCurrent() -> Bool {
+            token == creation.stamp && window == creation.windowID &&
+                generation == connection && fixtureTriageScope == grant && mailboxEditsEnabled &&
+                status == .ready && !retired && creation.phase == .busy &&
+                creation.owner.map({ RealSendWire.exact($0,owner) }) == true &&
+                creation.pendingProof == proof
+        }
+        func check() throws {
+            guard stateCurrent(), !Task.isCancelled else { throw CancellationError() }
+            if let sourceWindow {
+                guard composition.windowID == sourceWindow && composition.state == .creating &&
+                    composition.sourceCreationWindow == window && composition.source.map(compositionCurrent) == true
+                else { throw CancellationError() }
+            } else if composition.sourceCreationWindow == window { throw CancellationError() }
+        }
+        do {
+            let epoch = try await session.realSendSessionEpoch()
+            try check()
+            let raw = try await session.organizationDirectory()
+            try check()
+            let directoryEpoch = try await session.realSendSessionEpoch()
+            try check()
+            guard directoryEpoch == epoch else { throw PREPasswordSession.Failure.denied }
+            _ = try strictWireObject(raw,limit:128*1024)
+            var validation = Organization(); try validation.checkDirectory(raw)
+            let directory = try VerifiedCollection.Directory(raw)
+            guard RealSendWire.exact(directory.owner,owner),
+                  draftOwner.map({ RealSendWire.exact($0,owner) }) ?? true else { throw PREPasswordSession.Failure.denied }
+            let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:compositionRoot)
+            guard try ledger.load() == proof else { creation.phase = .blocked; return false }
+            let query = try DraftCreationRecoveryQuery(origin:origin,owner:owner,generation:epoch,proof:proof)
+            let evidence = try await session.readDraftCreationRecovery(query,currentProof:proof,owner:owner)
+            try check()
+            let observedEpoch = try await session.realSendSessionEpoch()
+            try check()
+            guard observedEpoch == epoch, query.matches(origin:origin,owner:owner,generation:epoch,proof:proof),
+                  expectedKind.map({ $0 == evidence.kind }) ?? true else { throw PREPasswordSession.Failure.denied }
+            // A different window may have reconciled this record, or created
+            // an unrelated new reservation. Never finish that other proof.
+            guard try ledger.load() == proof else { creation.phase = .blocked; return false }
+            let active = evidence.availability == .active
+            if active {
+                guard evidence.activeDraftID(origin:origin,owner:owner,generation:epoch,proof:proof)
+                    .map({ RealSendWire.exact($0,evidence.id) }) == true else { throw PREPasswordSession.Failure.denied }
+            }
+            try check()
+            try ledger.finish(proof)
+            creation.receiptID = evidence.id
+            creation.pendingProof = nil
+            // Durable correlation contains no current revision, sender or
+            // body pins. Discard stale local adoption snapshot. Opening the
+            // current draft always starts from a fresh authoritative row.
+            creation.initialSnapshot = nil
+            creation.original = nil
+            creation.originalSubject = ""
+            creation.savedAt = ""
+            creation.savedBody = nil
+            creation.senders = []
+            creation.reservedHere = false
+            creation.currentVersion = nil
+            if sourceWindow != nil {
+                composition.source = nil
+                composition.selection = nil
+                composition.candidate = nil
+                composition.sourceReview = nil
+                composition.sourceCreationMode = nil
+                composition.replyAvailability = nil
+                composition.adoptedForwardOrigin = nil
+                composition.owner = nil
+            }
+            creation.durableRecord = active ? .active : .notActive
+            creation.phase = .priorCommitted
+            return true
+        } catch {
+            if !(await session.authenticated), !retired { await signOut(); return false }
+            guard stateCurrent() else { return false }
+            creation.durableRecord = .unavailable
+            creation.phase = .unknown
+            return false
+        }
+    }
+    #endif
+
     private enum CreationStep { case open, submit(DraftCreation.Review), source(Composition.SourceReview), lookup }
 
     private func creationKey(_ owner: String) -> String {
@@ -1862,6 +1965,11 @@ public final class SelfHostedInbox {
         let sourceWindow = composition.sourceCreationWindow == creation.windowID ? composition.windowID : nil
         creation.phase = .busy
         creation.review = nil
+        #if FLAREMAIL_REAL_V2
+        // A deliberate legacy/transient lookup is independently selected;
+        // never invoked as a fallback from the durable lookup.
+        creation.durableRecord = nil
+        #endif
         var pending = false
         if case .lookup = step { pending = true }
         func check() throws {
