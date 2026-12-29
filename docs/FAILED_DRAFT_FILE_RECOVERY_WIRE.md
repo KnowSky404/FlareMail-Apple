@@ -119,7 +119,10 @@ automatic retry, fallback, physical object access or delete exists here.
 * In an explicitly opened ordinary managed-address Drafts row, a strict
   normal composition selection remains the first path. Only the exact
   documented COMPOSITION_CONFLICT response can initiate investigation.
-  Before showing a recovery choice, the authenticated owner-bound
+  The actual URLSession loader retains this one bounded (16 KiB) strict
+  same-origin draft selection POST 409 JSON response only with private,
+  no-store and no range; every other selection error stays status-only.
+  Malformed error bodies are discarded. Before showing a recovery choice, the authenticated owner-bound
   GET /api/workspace/send-mode must identify schema 53–56, the
   current managed directory must match, and the exact active detail
   GET /api/workspace/drafts/:id?active=1 must independently verify the
@@ -127,7 +130,10 @@ automatic retry, fallback, physical object access or delete exists here.
   attachment metadata and at least one genuinely failed or uploading row.
   The typed recovery selection must match that evidence (body generation,
   attachment counter, ready count, failed IDs/names/types/sizes and status).
-  Generic errors, missing/foreign/unsafe detail, or ready-only detail never
+  The existing exact active-detail GET now streams the same 512 KiB limit,
+  with the backend's private/no-store JSON contract, same URL and no range;
+  other legacy GET routes remain unchanged. Generic errors,
+  missing/foreign/unsafe detail, or ready-only detail never
   expose the recovery UI. No contents from the detail are retained.
 * One explicitly selected failed item opens an in-memory confirmation;
   cancelling consumes the selection and requires a fresh Drafts open. The
@@ -157,7 +163,9 @@ automatic retry, fallback, physical object access or delete exists here.
 * No physical R2 cleanup, upload cancellation, re-upload, actual mail,
   production/PRE, signature or TestFlight is included. Host tests and opt-in
   simulator fixture use synthetic data and an isolated temporary ledger.
-  Ordinary and real-v2 build flags remain unchanged.
+  An opt-in local TLS fixture (scripts/test_loopback_tls.py --failed-recovery)
+  tests the actual URLSession bounded loader with a dedicated loopback-only
+  certificate; no live service or trust settings are changed. Ordinary and real-v2 build flags remain unchanged.
 
 ## 简体中文
 

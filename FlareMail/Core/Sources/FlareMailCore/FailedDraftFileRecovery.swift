@@ -98,6 +98,66 @@ enum FailedDraftFileRecovery {
         CompositionProof.rejection(reply.body,status:reply.status) && reply.status == 409
     }
 
+    /// Only this exact ordinary draft selection conflict may preserve a
+    /// bounded response body in the actual URLSession loader. No other
+    /// error gains response retention or authority.
+    enum ConflictTransport {
+        static let path = "/api/workspace/composition/v1/selection"
+        static let limit = 16*1024
+        static func permits(_ request: URLRequest,response: HTTPURLResponse,origin: SelfHostedOrigin) -> Bool {
+            let names = (request.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() }
+            guard names.count == 3,Set(names) == ["origin","content-type","cache-control"],
+                  let url = request.url,origin.contains(url),
+                  URLComponents(url:url,resolvingAgainstBaseURL:false)?.percentEncodedPath == path,
+                  url.query == nil,request.httpMethod == "POST",request.httpBodyStream == nil,
+                  request.cachePolicy == .reloadIgnoringLocalCacheData,
+                  request.value(forHTTPHeaderField:"Origin") == origin.url.absoluteString,
+                  request.value(forHTTPHeaderField:"Content-Type") == "application/json",
+                  request.value(forHTTPHeaderField:"Cache-Control") == "no-store",
+                  let bytes = request.httpBody, let fields = try? strictWireObject(bytes,limit:8192),
+                  Set(fields.keys) == ["ownerUserId","target"],let owner = fields["ownerUserId"] as? String,W.identifier(owner),
+                  let target = fields["target"] as? W.Object,Set(target.keys) == ["entityKind","folder","id","addressId","domainId"],
+                  W.equal(target["entityKind"],"draft"),W.equal(target["folder"],"drafts"),
+                  ["id","addressId","domainId"].allSatisfy({ (target[$0] as? String).map(safeID) == true }),
+                  response.statusCode == 409,response.url == url,response.mimeType == "application/json",
+                  response.expectedContentLength <= limit,response.value(forHTTPHeaderField:"Content-Range") == nil
+            else { return false }
+            let cache = response.value(forHTTPHeaderField:"Cache-Control")?.split(separator:",").map {
+                $0.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            } ?? []
+            return cache.contains("private") && cache.contains("no-store") && !cache.contains("public")
+        }
+        static func checkedBody(_ data: Data) -> Data {
+            guard data.count <= limit,compositionConflict(.init(status:409,body:data)) else { return Data() }
+            return data
+        }
+    }
+
+    // Existing active detail endpoint (backend apiSuccess always supplies
+    // private/no-store). Stream the same 512 KiB client ceiling, instead of
+    // buffering uncontrolled bytes before the legacy post-read size check.
+    enum ActiveDetailTransport {
+        static let limit = 512*1024
+        private static func draftPath(_ path: String) -> Bool {
+            path.wholeMatch(of:#/\/api\/workspace\/drafts\/[A-Za-z0-9_-]{1,128}/#) != nil
+        }
+        static func handles(_ request: URLRequest) -> Bool {
+            guard let url = request.url,draftPath(url.path),
+                  let parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return false }
+            return parts.queryItems?.contains(where:{ $0.name == "active" }) == true
+        }
+        static func inspect(_ request: URLRequest,origin: SelfHostedOrigin) throws {
+            guard let url = request.url,origin.contains(url),let parts = URLComponents(url:url,resolvingAgainstBaseURL:false),
+                  draftPath(parts.percentEncodedPath),parts.percentEncodedPath == url.path,
+                  parts.percentEncodedQuery == "active=1",request.httpMethod == "GET",
+                  request.httpBody == nil,request.httpBodyStream == nil,
+                  (request.allHTTPHeaderFields ?? [:]).isEmpty else { throw W.denied }
+        }
+        static func validateSuccess(_ response: HTTPURLResponse,request: URLRequest) throws {
+            try Transport.validateSuccess(response,request:request,limit:limit)
+        }
+    }
+
     struct IncompleteDetail: Sendable {
         let scope: Scope
         private let body: String?, counter: Int, readyCount: Int, files: [File], status: Status
@@ -635,13 +695,13 @@ extension FailedDraftFileRecovery {
             default: throw W.denied
             }
         }
-        static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest) throws {
+        static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest,limit: Int = responseLimit) throws {
             let cache = response.value(forHTTPHeaderField:"Cache-Control")?.split(separator:",").map {
                 $0.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
             } ?? []
             guard response.statusCode == 200, response.url == request.url, response.mimeType == "application/json",
                   cache.contains("private"), cache.contains("no-store"), !cache.contains("public"),
-                  response.expectedContentLength <= responseLimit,
+                  response.expectedContentLength <= limit,
                   response.value(forHTTPHeaderField:"Content-Range") == nil else { throw W.invalid }
         }
     }

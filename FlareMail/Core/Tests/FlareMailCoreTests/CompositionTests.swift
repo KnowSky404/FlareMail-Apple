@@ -3323,7 +3323,7 @@ private actor FailedRecoveryComposerServer {
     var held: CheckedContinuation<Void,Never>?
     init(host: String,mode: String) throws {
         base = DCServer(host:host);origin = try SelfHostedOrigin("https://"+host);self.mode = mode
-        if mode == "single" || mode == "clearBadReady" { ids = ["failed-one"] }
+        if ["single","clearBadReady","lost"].contains(mode) { ids = ["failed-one"] }
     }
     func set(_ mode: String) { self.mode = mode }
     func changeSchema() { schema = 55 }
@@ -3343,7 +3343,7 @@ private actor FailedRecoveryComposerServer {
     private func recoveryMetadata() -> [String:Any] {
         let status = mode == "uploading" ? "uploading" : ids.isEmpty ? "clear" : "failed"
         return ["version":1,"ownerUserId":"owner","target":target.fields,"schemaVersion":schema,
-                "revision":"fr1."+String(repeating:mode == "changedRevision" || counter > 7 ? "b" : "a",count:64),
+                "revision":"fr1."+String(repeating:mode == "changedRevision" ? "f" : ["a","b","c"][min(2,counter-7)],count:64),
                 "updatedAt":date,"bodyRevision":NSNull(),"attachmentRevision":counter,"readyCount":1,
                 "failed":status == "uploading" ? [] : ids.map(summary),"status":status]
     }
@@ -3355,6 +3355,7 @@ private actor FailedRecoveryComposerServer {
         }
         if url.path == "/api/workspace/send-mode" {
             modeReads += 1
+            if mode == "authExpired" { return .init(status:401,body:Data()) }
             try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:origin)
             return try envelope(["version":1,"ownerUserId":mode == "foreignMode" ? "other" : "owner",
                                  "schemaVersion":mode == "oldSchema" ? 52 : schema,"mode":"real-v2"])
@@ -3431,7 +3432,7 @@ private actor FailedRecoveryComposerServer {
 }
 
 @Test @MainActor func failedRecoveryComposerPositiveEvidenceAndExplicitOneShot() async throws {
-    for scenario in ["multiple","single","cancel","lost","held","changedRevision","changedSchema","staleGrant","staleRow",
+    for scenario in ["multiple","single","cancel","lost","held","changedRevision","changedSchema","staleGrant","staleRow","authExpired",
                      "uploading","wrongOwner","wrongSender","wrongRow","badRole","staleDetail","readyOnly","oldSchema",
                      "foreignMode","foreignSelection","mismatchMetadata","wrongConflict","malformed","clearBadReady"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
@@ -3452,7 +3453,7 @@ private actor FailedRecoveryComposerServer {
             await model.openComposition(try #require(model.identityCounts.mail?.rows.first))
             return model
         }
-        if scenario == "changedRevision" || scenario == "changedSchema" { await server.set("multiple") }
+        if ["changedRevision","changedSchema","authExpired"].contains(scenario) { await server.set("multiple") }
         let model = try await open(), window = model.composition.windowID
         #expect(model.composition.state == .unavailable)
         #expect(model.composition.selection == nil)
@@ -3475,13 +3476,13 @@ private actor FailedRecoveryComposerServer {
             continue
         }
         try #require(model.failedRecovery.phase == .choose,"scenario \(scenario)")
-        #expect(model.failedRecovery.items.count == (["single","clearBadReady"].contains(scenario) ? 1 : 2))
+        #expect(model.failedRecovery.items.count == (["single","clearBadReady","lost"].contains(scenario) ? 1 : 2))
         model.selectFailedRecoveryFile("ready-one",window:window)
         #expect(model.failedRecovery.phase == .choose)
         model.selectFailedRecoveryFile("failed-one",window:window)
         try #require(model.failedRecovery.phase == .review)
         #expect(await server.tally()[0] == 0)
-            #expect(try store.pending() == nil)
+        #expect(try store.pending() == nil)
         switch scenario {
         case "cancel":
             model.cancelFailedRecoveryReview(window:window)
@@ -3501,6 +3502,10 @@ private actor FailedRecoveryComposerServer {
         case "staleRow":
             await model.showIdentityMail(.drafts)
             await model.confirmFailedRecovery(window:window)
+        case "authExpired":
+            await server.set("authExpired")
+            await model.confirmFailedRecovery(window:window)
+            #expect(model.status != .ready)
         case "held":
             let operation = Task { await model.confirmFailedRecovery(window:window) }
             for _ in 0..<250 {
@@ -3524,7 +3529,7 @@ private actor FailedRecoveryComposerServer {
         default:
             await model.confirmFailedRecovery(window:window)
         }
-        if ["cancel","changedRevision","changedSchema","staleGrant","staleRow"].contains(scenario) {
+        if ["cancel","changedRevision","changedSchema","staleGrant","staleRow","authExpired"].contains(scenario) {
             #expect(await server.tally()[0] == 0)
             #expect(try store.pending() == nil)
             continue
@@ -3537,10 +3542,22 @@ private actor FailedRecoveryComposerServer {
             let next = try await open()
             #expect(next.failedRecovery.phase == .unknown && next.composition.selection == nil)
             #expect(try store.pending() == proof)
+            // The server now reports a ready draft, but a locally ambiguous
+            // logical removal blocks both editor and other mutation paths.
+            await next.openCreation()
+            #expect(next.creation.phase == .blocked)
+            let files = next.draftFiles.id
+            await next.openDraftFiles(try #require(next.identityCounts.mail?.rows.first),window:files)
+            #expect(next.draftFiles.phase == .blocked)
+            next.closeDraftFiles(files)
+            #if FLAREMAIL_REAL_V2
+            await next.probeRealSend(window:next.composition.windowID)
+            #expect(next.realSend.phase == .idle)
+            #endif
             await next.confirmFailedRecovery(window:next.composition.windowID)
             #expect(await server.tally()[0] == 1)
             await next.lookupFailedRecovery(window:next.composition.windowID)
-            #expect(next.failedRecovery.phase == .finished && next.failedRecovery.remainingCount == 1)
+            #expect(next.failedRecovery.phase == .finished && next.failedRecovery.remainingCount == 0)
             #expect(await server.tally()[2] == 1)
         } else {
             #expect(model.failedRecovery.phase == .finished)

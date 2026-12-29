@@ -386,6 +386,44 @@ func actualInternalOutboundUsesExactReviewOnFakeWorker() async throws {
 }
 #endif
 
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && !FLAREMAIL_DRAFT_SIMULATION
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FLAREMAIL_FAILED_RECOVERY_LOOPBACK"] == "1"),.timeLimit(.minutes(1)))
+func loopbackFailedRecoveryActualBoundedTransport() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let origin = try SelfHostedOrigin(try #require(env["FLAREMAIL_LOOPBACK_TEST_ORIGIN"]))
+    try #require(origin.url.host == "localhost" && origin.url.port != nil)
+    let certificatePath = try #require(env["FLAREMAIL_LOOPBACK_TEST_CERT"])
+    let bytes = try Data(contentsOf:URL(fileURLWithPath:certificatePath))
+    let cert = try #require(SecCertificateCreateWithData(nil,bytes as CFData))
+    let session = try PREPasswordSession.loopbackFixture(origin:origin.url,delegate:TestAnchoredLoopback(cert))
+    try await session.signIn(username:"fixture",password:"synthetic-only")
+    let epoch = try await session.failedFileRecoverySessionEpoch()
+    #expect(try await session.failedFileRecoverySchema(owner:"fixture",sessionEpoch:epoch) == 56)
+    func selection(_ id: String,kind: String = "draft",folder: String = "drafts") async throws -> PREPasswordSession.Reply {
+        let data = try JSONSerialization.data(withJSONObject:["ownerUserId":"fixture","target":
+            ["entityKind":kind,"folder":folder,"id":id,"addressId":"addr","domainId":"domain"]])
+        return try await session.compose(.selection(data))
+    }
+    let valid = try await selection("conflict")
+    #expect(valid.status == 409 && FailedDraftFileRecovery.compositionConflict(valid))
+    for id in ["malformed","oversize","wrong-cache"] {
+        let reply = try await selection(id)
+        #expect(reply.status == 409 && reply.body.isEmpty)
+    }
+    let otherStatus = try await selection("unavailable")
+    #expect(otherStatus.status == 503 && otherStatus.body.isEmpty)
+    let sent = try await selection("conflict",kind:"message",folder:"sent")
+    #expect(sent.status == 409 && sent.body.isEmpty)
+    let detail = try await session.readServerDrafts(.active(id:"detail"))
+    #expect(try checkedWireObject(detail)["ok"] as? Bool == true)
+    for id in ["detail-large","detail-error","detail-cache"] {
+        await #expect(throws:(any Error).self) { try await session.readServerDrafts(.active(id:id)) }
+    }
+    try await session.signOut()
+}
+#endif
+
 private final class LoopbackRequestAudit: @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [String] = []

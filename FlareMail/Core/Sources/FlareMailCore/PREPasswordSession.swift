@@ -1093,6 +1093,24 @@ extension PREPasswordSession {
                     throw Failure.denied
                     #endif
                 }
+                #if !FLAREMAIL_DRAFT_SIMULATION
+                if FailedDraftFileRecovery.ActiveDetailTransport.handles(request) {
+                    try FailedDraftFileRecovery.ActiveDetailTransport.inspect(request,origin:accepted)
+                    let (stream,response) = try await session.bytes(for:request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse,http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    try FailedDraftFileRecovery.ActiveDetailTransport.validateSuccess(http,request:request)
+                    let limit = FailedDraftFileRecovery.ActiveDetailTransport.limit
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < limit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status:200,body:data)
+                }
+                #endif
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
                 let scopedSentBody = url.query == "entityKind=message&folder=sent" &&
@@ -1132,15 +1150,24 @@ extension PREPasswordSession {
                                     url.path == "/api/workspace/organization/v1") && http.statusCode == 409
                     let rejected = url.path == "/api/workspace/composition/v1" &&
                         request.httpMethod == "PATCH" && http.statusCode == 400
-                    guard http.statusCode == 200 || conflict || rejected else { return Reply(status: http.statusCode, body: Data()) }
-                    guard http.mimeType == "application/json", http.expectedContentLength <= maximum,
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    let recoveryConflict = FailedDraftFileRecovery.ConflictTransport.permits(request,response:http,origin:accepted)
+                    let responseLimit = recoveryConflict ? FailedDraftFileRecovery.ConflictTransport.limit : maximum
+                    #else
+                    let recoveryConflict = false, responseLimit = maximum
+                    #endif
+                    guard http.statusCode == 200 || conflict || rejected || recoveryConflict else { return Reply(status: http.statusCode, body: Data()) }
+                    guard http.mimeType == "application/json", http.expectedContentLength <= responseLimit,
                           http.value(forHTTPHeaderField: "Content-Range") == nil else { throw Failure.invalidResponse }
                     var data = Data()
                     for try await byte in stream {
                         try Task.checkCancellation()
-                        guard data.count < maximum else { throw Failure.invalidResponse }
+                        guard data.count < responseLimit else { throw Failure.invalidResponse }
                         data.append(byte)
                     }
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    if recoveryConflict { data = FailedDraftFileRecovery.ConflictTransport.checkedBody(data) }
+                    #endif
                     return Reply(status: http.statusCode, body: data)
                 }
                 if url.path.hasSuffix("/inline/v1") {

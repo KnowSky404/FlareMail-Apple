@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import ssl
+import sys
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
@@ -19,7 +20,7 @@ MAIL = {"id":"email:loopback","source":"inbound","folder":"inbox","fromName":"Fi
         "preview":"","sentAt":"2026-01-01","read":True}
 
 
-def run(tmp):
+def run(tmp, failed_recovery=False):
     cert, key, der = [tmp / name for name in ("fixture.pem", "fixture.key", "fixture.der")]
     config = tmp / "openssl.conf"
     config.write_text("""[req]
@@ -94,6 +95,41 @@ extendedKeyUsage = serverAuth
                                                          "authConfigured":True, "authMode":"local"}})
             if not active:
                 return self.reply(401, {})
+            if failed_recovery and path == "/api/workspace/send-mode":
+                if self.command != "GET" or urlsplit(self.path).query:
+                    return self.reply(400,{})
+                outcomes["mode"] += 1
+                return self.reply(200,{"ok":True,"requestId":"fixture","data":{
+                    "version":1,"ownerUserId":"fixture","schemaVersion":56,"mode":"real-v2"}},
+                    [("Cache-Control","private, no-store")])
+            if failed_recovery and path == "/api/workspace/composition/v1/selection":
+                length = int(self.headers.get("Content-Length","0"))
+                if self.command != "POST" or not 0 < length <= 8192 or urlsplit(self.path).query:
+                    return self.reply(400,{})
+                content = json.loads(self.rfile.read(length))
+                target = content.get("target",{})
+                id = target.get("id")
+                if content.get("ownerUserId") != "fixture" or target.get("addressId") != "addr" or target.get("domainId") != "domain":
+                    return self.reply(400,{})
+                outcomes["selection"] += 1
+                error = {"ok":False,"requestId":"fixture","error":{"code":"COMPOSITION_CONFLICT",
+                    "message":"邮件、身份、附件或草稿版本不可用，请重新核对。"}}
+                if id == "malformed": error["error"]["code"] = "OTHER"
+                if id == "oversize": error["padding"] = "a" * 16385
+                return self.reply(503 if id == "unavailable" else 409,error,
+                    [("Cache-Control","public, no-store" if id == "wrong-cache" else "private, no-store")])
+            if failed_recovery and path.startswith("/api/workspace/drafts/detail"):
+                if self.command != "GET" or urlsplit(self.path).query != "active=1":
+                    return self.reply(400,{})
+                outcomes["active_detail"] += 1
+                data = {"ok":True,"requestId":"fixture","data":{}}
+                if path.endswith("-large"): data["data"]["padding"] = "a" * 524289
+                try:
+                    return self.reply(409 if path.endswith("-error") else 200,data,
+                        [("Cache-Control","public, no-store" if path.endswith("-cache") else "private, no-store")])
+                except (BrokenPipeError,ConnectionResetError,ssl.SSLError):
+                    # A bounded client may close before reading oversized bytes.
+                    return
             if path == "/api/workspace/mailbox/metrics":
                 if self.command != "GET" or urlsplit(self.path).query:
                     return self.reply(400, {})
@@ -124,18 +160,30 @@ extendedKeyUsage = serverAuth
         try:
             repo = Path(__file__).resolve().parent.parent
             env = dict(os.environ, FLAREMAIL_LOOPBACK_TEST_ORIGIN=origin, FLAREMAIL_LOOPBACK_TEST_CERT=str(der))
-            subprocess.run(["swift", "test", "--package-path", str(repo / "FlareMail/Core"),
-                            "-Xswiftc", "-DFLAREMAIL_LOOPBACK_TLS_TEST",
-                            "--filter", "loopbackTLSVerifiesFreshCookieJarsSessionReadbackAndRevocation"],
-                           env=env, cwd=repo, check=True, timeout=120)
+            command = ["swift", "test", "--package-path", str(repo / "FlareMail/Core"),
+                       "-Xswiftc", "-DFLAREMAIL_LOOPBACK_TLS_TEST"]
+            if failed_recovery:
+                env["FLAREMAIL_FAILED_RECOVERY_LOOPBACK"] = "1"
+                command += ["--scratch-path",str(tmp / "build"),"-j","1",
+                            "-Xswiftc","-DFLAREMAIL_SELF_HOSTED","-Xswiftc","-DFLAREMAIL_INTERNAL_FEATURE",
+                            "--filter","loopbackFailedRecoveryActualBoundedTransport"]
+            else:
+                command += ["--filter","loopbackTLSVerifiesFreshCookieJarsSessionReadbackAndRevocation"]
+            subprocess.run(command,env=env,cwd=repo,check=True,timeout=300 if failed_recovery else 120)
         finally:
             server.shutdown()
             thread.join()
-    assert outcomes == Counter(fresh=3, signed_in=2, verified=2, mailbox=2, metrics=2, detail=2, revoked=2, redirect_offer=1), outcomes
+    if failed_recovery:
+        assert outcomes == Counter(fresh=1,signed_in=1,verified=1,mode=1,selection=6,active_detail=4,revoked=1), outcomes
+        print("Loopback HTTPS: exact bounded selection conflict, active-detail stream, schema discovery; no business writes.")
+    else:
+        assert outcomes == Counter(fresh=3, signed_in=2, verified=2, mailbox=2, metrics=2, detail=2, revoked=2, redirect_offer=1), outcomes
+        print("Loopback HTTPS: cookie readback, jar separation, no redirects, scoped logout, no retained tokens.")
     assert not issued
-    print("Loopback HTTPS: cookie readback, jar separation, no redirects, scoped logout, no retained tokens.")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([],["--failed-recovery"]):
+        raise SystemExit("usage: test_loopback_tls.py [--failed-recovery]")
     with tempfile.TemporaryDirectory(prefix="flaremail-loopback-tls-") as folder:
-        run(Path(folder))
+        run(Path(folder),failed_recovery=bool(sys.argv[1:]))

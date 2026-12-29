@@ -2020,6 +2020,9 @@ public final class SelfHostedInbox {
                 route = .createLookup(existing)
             } else {
                 guard !pending && creation.pendingProof == nil else { creation.phase = .blocked; return }
+                #if !FLAREMAIL_DRAFT_SIMULATION
+                guard failedRecoveryAllowsEdit(dir.owner,nil) else { creation.phase = .blocked; return }
+                #endif
                 let response = try await session.compose(.createSenders)
                 try check()
                 guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
