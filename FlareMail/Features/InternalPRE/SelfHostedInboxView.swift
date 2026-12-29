@@ -823,7 +823,8 @@ struct SelfHostedInboxView: View {
         let name = baseName(profile)
         guard profiles.filter({ baseName($0) == name }).count > 1,
               let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return name }
-        return name + " · " + String(localized: "Connection") + " " + String(index + 1)
+        // Prefix the distinction so tail truncation never hides it.
+        return String(localized: "Connection") + " " + String(index + 1) + " · " + name
     }
 
     private func connectionCard(_ profile: InstanceProfile) -> some View {
