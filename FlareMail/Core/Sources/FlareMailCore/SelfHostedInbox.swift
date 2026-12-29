@@ -1800,6 +1800,10 @@ public final class SelfHostedInbox {
     }
 
     public func suspendCreation() {
+        if composition.source?.createdBinding != nil { closeComposition() }
+        // Do not adopt a historical receipt or revive a backgrounded local
+        // expected snapshot. The existing receipt lookup remains available.
+        creation.initialSnapshot = nil
         switch creation.phase {
         case .committed, .priorCommitted:
             creation.stamp = UUID()
@@ -1918,6 +1922,7 @@ public final class SelfHostedInbox {
                 }
                 let original: DraftCreation.Sender
                 let subject: String
+                let initial: DraftCreation.InitialSnapshot
                 switch step {
                 case .open:
                     creation.senders = choices
@@ -1932,6 +1937,8 @@ public final class SelfHostedInbox {
                     proof = review.proof
                     original = review.sender
                     subject = review.fields.subject
+                    initial = .init(subject:subject,body:review.fields.body,to:review.fields.to,cc:review.fields.cc,
+                                    hasBcc:!review.fields.bcc.isEmpty)
                     route = .create(review)
                 case .source(let review):
                     guard sourceWindow != nil, epoch == review.epoch,
@@ -1948,6 +1955,7 @@ public final class SelfHostedInbox {
                     proof = review.proof
                     original = sender
                     subject = candidate.subject
+                    initial = .init(subject:subject,body:candidate.body,to:candidate.to,cc:candidate.cc,hasBcc:false)
                     route = .createSource(review)
                 }
                 #if FLAREMAIL_DRAFT_SIMULATION
@@ -1957,6 +1965,7 @@ public final class SelfHostedInbox {
                 creation.pendingProof = proof
                 creation.reservedHere = true
                 creation.original = original
+                creation.initialSnapshot = initial
                 creation.originalSubject = subject
                 Self.creationEpochs[key] = UUID()
                 pending = true
@@ -1979,6 +1988,96 @@ public final class SelfHostedInbox {
             if await !session.authenticated { await signOut(); return }
             guard token == creation.stamp, sessionStamp == generation else { return }
             creation.phase = pending ? .unknown : .unavailable
+        }
+    }
+
+    /// Called only after the user's explicit create or receipt-check action
+    /// in the still-active composer. This is a fresh read, never a second
+    /// create or a save. The same normal draft editor owns subsequent edits.
+    public func adoptCreatedDraft(creationWindowID: UUID, editorWindowID: UUID) async -> Bool {
+        guard creation.windowID == creationWindowID, composition.windowID == editorWindowID,
+              creation.phase == .committed, creation.reservedHere, !creation.checking,
+              mailboxEditsEnabled, status == .ready, !retired, !Task.isCancelled,
+              let expected = creation.initialSnapshot, let id = creation.receiptID,
+              let owner = creation.owner, let sender = creation.original else { return false }
+        let sourceHandoff = composition.state == .creating && composition.sourceCreationWindow == creationWindowID
+        let originalSource = sourceHandoff ? composition.source : nil
+        guard sourceHandoff ? originalSource.map(compositionCurrent) == true : composition.state == .idle else { return false }
+        let token = creation.stamp, connection = generation, grant = fixtureTriageScope
+        let savedAt = creation.savedAt, savedBody = creation.savedBody
+        creation.checking = true
+        creation.currentVersion = nil
+        defer { if token == creation.stamp { creation.checking = false } }
+        func check() throws {
+            guard creation.windowID == creationWindowID, creation.stamp == token, creation.phase == .committed,
+                  creation.reservedHere, creation.initialSnapshot != nil, creation.receiptID == id,
+                  composition.windowID == editorWindowID, generation == connection, fixtureTriageScope == grant,
+                  mailboxEditsEnabled, status == .ready, !retired, !Task.isCancelled,
+                  sourceHandoff ? (composition.state == .creating && composition.sourceCreationWindow == creationWindowID &&
+                                     originalSource.map(compositionCurrent) == true) : composition.state == .idle
+            else { throw CancellationError() }
+        }
+        func directory() async throws -> VerifiedCollection.Directory {
+            try check()
+            let raw = try await session.organizationDirectory()
+            try check()
+            _ = try strictWireObject(raw,limit:128*1024)
+            var validator = Organization()
+            try validator.checkDirectory(raw)
+            let directory = try VerifiedCollection.Directory(raw)
+            guard directory.owner.utf8.elementsEqual(owner.utf8) else { throw PREPasswordSession.Failure.invalidResponse }
+            return directory
+        }
+        do {
+            let dir = try await directory()
+            let choices = dir.options.filter { $0.kind == .address && $0.key.utf8.elementsEqual(sender.id.utf8) }
+            guard choices.count == 1, let address = choices.first,
+                  address.domainID.utf8.elementsEqual(sender.domainId.utf8),
+                  address.name.utf8.elementsEqual(sender.email.utf8), dir.permits(address,receiving:false)
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            let title = expected.subject.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
+            let target = Organization.Target(entityKind:"draft",id:id,folder:"drafts",addressId:sender.id,domainId:sender.domainId)
+            let source = Composition.Source(target:target,owner:owner,option:address,
+                subject:title.isEmpty ? "未命名草稿" : title,date:savedAt,archive:nil,messageID:nil,token:UUID(),page:editorWindowID,
+                createdBinding:.init(window:editorWindowID,generation:connection,grant:grant,receiptID:id))
+            let reply = try await session.compose(.selection(source.request()))
+            try check()
+            guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            let fresh = try await directory()
+            try check()
+            let selected = try Composition.Selection.parse(reply.body,source:source,directory:fresh,strictReply:true)
+            guard expected.matches(selected,sender:sender), selected.bodyRevision == savedBody,
+                  selected.attachmentRevision == 0, selected.attachments.isEmpty,
+                  noPendingFiling(owner), filesAllowEdit(owner,id),
+                  try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:compositionRoot).load() == nil,
+                  try OperationLedger<CompositionProof>(origin:origin.url,owner:owner,root:compositionRoot).load() == nil
+            else { throw PREPasswordSession.Failure.invalidResponse }
+            try check()
+            // Transfer an exact current draft into the existing editor. Its
+            // source lifetime is now the adopted editor rather than the old
+            // reader/identity list. No automatic change or send is made.
+            if sourceHandoff, composition.sourceCreationMode == .forward,
+               let prior = originalSource, let priorSelection = composition.selection, !priorSelection.isDraft {
+                composition.adoptedForwardOrigin = .init(source:prior,selection:priorSelection,destinationID:id,
+                    window:editorWindowID,generation:connection,grant:grant)
+            } else { composition.adoptedForwardOrigin = nil }
+            composition.sourceCreationMode = nil
+            composition.sourceCreationWindow = nil
+            composition.source = source
+            composition.owner = owner
+            composition.selection = selected
+            composition.candidate = nil
+            composition.replyAvailability = nil
+            composition.sourceReview = nil
+            composition.review = nil
+            composition.stamp = UUID()
+            composition.state = .editing
+            closeCreation()
+            return true
+        } catch {
+            if !retired, !(await session.authenticated) { await signOut() }
+            if creation.stamp == token { creation.currentVersion = false }
+            return false
         }
     }
 
@@ -2435,6 +2534,7 @@ public final class SelfHostedInbox {
               creation.phase == .idle, !Task.isCancelled else { return }
         composition.sourceReview = nil
         composition.sourceCreationWindow = creation.windowID
+        composition.sourceCreationMode = review.mode
         composition.state = .creating
         creation.owner = source.owner
         await creationStep(.source(review))
@@ -2520,6 +2620,14 @@ public final class SelfHostedInbox {
     }
 
     private func compositionCurrent(_ source: Composition.Source) -> Bool {
+        if let binding = source.createdBinding {
+            guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+                  binding.window == composition.windowID, binding.generation == generation,
+                  binding.grant == fixtureTriageScope, source.target.entityKind == "draft", source.target.folder == "drafts",
+                  source.target.id.utf8.elementsEqual(binding.receiptID.utf8), source.archive == nil else { return false }
+            if let record = textOperations[source.target.id], [.unknown,.expired,.pending].contains(record.status) { return false }
+            return true
+        }
         if let binding = source.readerBinding {
             return readerReplyEvidence(rowID:source.target.id,page:source.page,grant:binding.grant) == binding.evidence
         }
@@ -2665,7 +2773,7 @@ public final class SelfHostedInbox {
             let data = try await session.organizationDirectory()
             try check()
             var verified = Organization()
-            if source?.readerBinding != nil { _ = try strictWireObject(data,limit:128*1024) }
+            if source?.readerBinding != nil || source?.createdBinding != nil { _ = try strictWireObject(data,limit:128*1024) }
             try verified.checkDirectory(data)
             let directory = try VerifiedCollection.Directory(data)
             guard composition.owner == nil || composition.owner == directory.owner else {
@@ -2685,8 +2793,8 @@ public final class SelfHostedInbox {
             try check()
             guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
             let (dir,_) = try await directory()
-            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:source.readerBinding != nil)
-            guard previous == nil || previous == observed else { throw PREPasswordSession.Failure.invalidResponse }
+            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:source.readerBinding != nil || source.createdBinding != nil)
+            guard previous.map({ source.createdBinding == nil ? $0 == observed : $0.exactDraftSnapshot(observed) }) ?? true else { throw PREPasswordSession.Failure.invalidResponse }
             let needsReplyCheck: Bool
             switch step {
             case .open: needsReplyCheck = mailboxEditsEnabled

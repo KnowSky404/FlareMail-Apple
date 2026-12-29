@@ -56,6 +56,14 @@ public struct Composition: Sendable {
         }
     }
     struct ReaderBinding: Sendable { let evidence: ReaderEvidence; let grant: UUID }
+    // A just-created draft is not a fabricated identity-list row. Its source
+    // comes from the acknowledged receipt and a strict current selection in
+    // the same active editor. The binding is volatile and cannot be restored
+    // from a historical receipt alone.
+    struct CreatedBinding: Sendable {
+        let window, generation, grant: UUID
+        let receiptID: String
+    }
 
     struct Source: Sendable {
         let target: Organization.Target
@@ -65,6 +73,7 @@ public struct Composition: Sendable {
         let archive, messageID: String?
         let token, page: UUID
         var readerBinding: ReaderBinding? = nil
+        var createdBinding: CreatedBinding? = nil
 
         func request() throws -> Data {
             guard target.valid, identifier(owner), target.addressId == option.key, target.domainId == option.domainID,
@@ -145,6 +154,27 @@ public struct Composition: Sendable {
                 return trimmed.isEmpty ? "未命名草稿" : trimmed
             }
             return target.entityKind == "inbound" && subject.isEmpty ? "(no subject)" : subject
+        }
+        // Swift String equality deliberately treats canonically equivalent
+        // Unicode as equal; an adopted editor instead pins exact wire text
+        // and visible recipient/identity names at each explicit save.
+        func exactDraftSnapshot(_ other: Selection) -> Bool {
+            func strings(_ a: String?, _ b: String?) -> Bool {
+                a.map { Array($0.utf8) } == b.map { Array($0.utf8) }
+            }
+            func persons(_ a: [Person]?, _ b: [Person]?) -> Bool {
+                if a == nil || b == nil { return a == nil && b == nil }
+                guard let a, let b, a.count == b.count else { return false }
+                return zip(a,b).allSatisfy { exact($0.0.name,$0.1.name) && exact($0.0.email,$0.1.email) }
+            }
+            func identities(_ a: Identity, _ b: Identity) -> Bool {
+                exact(a.name,b.name) && exact(a.email,b.email) && exact(a.id,b.id) && exact(a.domainId,b.domainId)
+            }
+            guard self == other, isDraft, exact(subject,other.subject), strings(body,other.body),
+                  identities(from,other.from), persons(to,other.to), persons(cc,other.cc), persons(replyTo,other.replyTo),
+                  let options, let fresh = other.options, options.count == fresh.count,
+                  zip(options,fresh).allSatisfy({ identities($0.0,$0.1) }) else { return false }
+            return zip(attachments,other.attachments).allSatisfy { exact($0.0.filename,$0.1.filename) }
         }
         public var isDraft: Bool { target.entityKind == "draft" }
         public var reference: String { target.id }
@@ -235,6 +265,12 @@ public struct Composition: Sendable {
         public init(_ draft: Selection) {
             subject = draft.subject
             body = draft.body ?? ""
+        }
+
+        public func hasChanges(from draft: Selection) -> Bool {
+            !exact(subject,draft.subject) || !exact(body,draft.body ?? "") ||
+                to != nil || cc != nil || bcc != nil || reply != nil ||
+                (sender.map { !exact($0,draft.from.id) } ?? false)
         }
 
         func patch(_ draft: Selection) throws -> [String:Any] {
@@ -551,7 +587,19 @@ public struct Composition: Sendable {
 
     public let windowID = UUID()
     var sourceReview: SourceReview?
+    // Optional, non-authoritative metadata seam for later selected-file
+    // forwarding. Nothing is downloaded or copied by retaining this source.
+    // A future copy must strictly reselect both exact source and destination.
+    struct AdoptedForwardOrigin: Sendable {
+        let source: Source
+        let selection: Selection
+        let destinationID: String
+        let window, generation, grant: UUID
+    }
+    var adoptedForwardOrigin: AdoptedForwardOrigin?
+    var sourceCreationMode: Mode?
     public var sourceReviewID: UUID? { sourceReview?.id }
+    public var isAdoptedDraft: Bool { source?.createdBinding != nil }
     public internal(set) var sourceCreationWindow: UUID?
 
     public enum State: Sendable {
@@ -600,11 +648,15 @@ struct CompositionProof: LedgerProof {
             let outcome, ownerUserId, entityKind, folder, id, operationId, requestSha256, updatedAt: String
             let bodyRevision: String?
         }
-        guard valid, now >= issued-60, now < expires, let fields = try? content(bytes), fields.count == 1,
+        struct Result: Decodable { let operation: Receipt }
+        guard valid, now >= issued-60, now < expires, let fields = try? content(bytes,strict:true,limit:16*1024), fields.count == 1,
               let row = fields["operation"] as? Object,
               Set(row.keys) == ["version","outcome","ownerUserId","entityKind","folder","id","operationId",
                                 "requestSha256","updatedAt","bodyRevision","attachmentRevision","expiresAt"],
-              let r: Receipt = try? decode(row), r.version == 1, r.outcome == "committed",
+              let envelope = try? JSONDecoder().decode(StrictEnvelope<Result>.self,from:bytes),
+              envelope.ok, identifier(envelope.requestId) else { return false }
+        let r = envelope.data.operation
+        guard r.version == 1, r.outcome == "committed",
               exact(r.ownerUserId,owner), r.entityKind == "draft", r.folder == "drafts", exact(r.id,draftID),
               r.operationId == operation, r.requestSha256 == hash, r.expiresAt == expires,
               r.attachmentRevision == attachmentRevision, r.bodyRevision.map(identifier) ?? true,
@@ -614,7 +666,7 @@ struct CompositionProof: LedgerProof {
     }
 
     static func rejection(_ data: Data, status: Int) -> Bool {
-        guard let root = try? checkedWireObject(data), Set(root.keys) == ["ok","error","requestId"],
+        guard let root = try? strictWireObject(data,limit:16*1024), Set(root.keys) == ["ok","error","requestId"],
               identifier(root["requestId"] as? String ?? ""),
               let ok = root["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), !ok.boolValue,
               let error = root["error"] as? [String:String], Set(error.keys) == ["code","message"] else { return false }
@@ -660,6 +712,25 @@ public struct DraftCreation: Sendable {
     var pendingProof: CreateProof?
     public internal(set) var reservedHere = false
     var original: Sender?
+    // Never retain blind addresses in the adoption proof. The user may
+    // explicitly replace Bcc later; presence alone is exposed by selection.
+    struct InitialSnapshot: Sendable {
+        let subject, body: String
+        let to, cc: [Composition.Person]
+        let hasBcc: Bool
+        func matches(_ selection: Composition.Selection, sender: Sender) -> Bool {
+            func people(_ actual: [Composition.Person]?, _ expected: [Composition.Person]) -> Bool {
+                guard let actual, actual.count == expected.count else { return false }
+                return zip(actual,expected).allSatisfy { exact($0.0.email,$0.1.email) && exact($0.0.name,$0.1.name) }
+            }
+            return selection.isDraft && exact(selection.subject,subject) &&
+                selection.body.map { exact($0,body) } == true &&
+                people(selection.to,to) && people(selection.cc,cc) && selection.hasBcc == hasBcc &&
+                exact(selection.from.id,sender.id) && exact(selection.from.domainId,sender.domainId) &&
+                exact(selection.from.name,sender.name) && exact(selection.from.email,sender.email) && selection.from.canSend
+        }
+    }
+    var initialSnapshot: InitialSnapshot?
     var originalSubject = ""
     var savedAt = ""
     var savedBody: String?

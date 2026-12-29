@@ -24,6 +24,19 @@ variant of the approved mark selected by the OS. In-app appearance and
 language follow the system unless the user selects a local theme or
 per-app language. This is not a new provider integration.
 
+## Native composition continuity (2026-12-29)
+
+The Mail toolbar uses a native compose affordance when the current session
+permits changes. New mail and verified reply/forward preparation flow into
+the same editable draft once the exact explicitly created draft is verified.
+The user keeps context rather than finding the draft in a separate diagnostic
+browser. Actual edits still require review and explicit save. Show meaningful
+recipient, subject/body and saved/unsent state; put technical source and receipt
+identifiers behind disclosure. Do not reveal stored blind recipients, create a
+second draft on adoption or send automatically. If fresh verification fails,
+retain a clear receipt and allow manual selection from Drafts. See the
+[unified editable draft contract](docs/DRAFT_CREATE.md#unified-editable-draft-after-creation--b9-3).
+
 ## 1. Quiet Precision
 
 FlareMail is a personal self-hosted mail workspace, not a dashboard or Web wrapper. Its promise is *find it, understand it, act on it, move on*. Premium through restraint: strong typography, purposeful whitespace, stable alignment, crisp dividers, one primary action per view. No decorative dashboard cards, gratuitous gradients, nested chrome or competing shadows. Elegant through hierarchy: content first; progressive disclosure for advanced controls. Smooth through continuity: preserve the user's place during refresh, pagination, navigation, resizing and tab switching. Native first: SwiftUI controls and platform conventions, FlareMail's own brand, not an Apple Mail/Gmail clone. Web parity means semantics, not identical layout. Trust is part of design: explicit identity, actionable state and safe confirmation.

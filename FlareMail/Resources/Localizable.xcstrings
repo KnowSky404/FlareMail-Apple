@@ -103,6 +103,8 @@
     "Review" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "核对" } } } },
     "Body" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正文" } } } },
     "Create draft without sending" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅创建草稿，不发送" } } } },
+    "New message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "写邮件" } } } },
+    "Draft saved. No mail sent." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿已保存，邮件尚未发送。" } } } },
     "Sending identity" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "发件身份" } } } },
     "Thread details" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "会话详情" } } } },
     "Receipt details" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回执详情" } } } },
