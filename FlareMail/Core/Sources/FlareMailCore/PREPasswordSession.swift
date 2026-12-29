@@ -1015,7 +1015,9 @@ extension PREPasswordSession {
                 #endif
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
-                if simulation || url.path == "/api/workspace/composition/v1/attachments" ||
+                let scopedSentBody = url.query == "entityKind=message&folder=sent" &&
+                    url.path.wholeMatch(of:#/\/api\/workspace\/messages\/[A-Za-z0-9_-]{1,128}\/body/#) != nil
+                if simulation || scopedSentBody || url.path == "/api/workspace/composition/v1/attachments" ||
                     url.path == "/api/workspace/composition/v1/attachments/copy/selection" ||
                     url.path == "/api/workspace/composition/v1/attachments/copy" ||
                     url.path == "/api/workspace/composition/v1/create" ||
@@ -1484,6 +1486,20 @@ extension PREPasswordSession {
             guard response.body.count <= 16*1024 else { throw Failure.invalidResponse }
         }
         return response
+    }
+
+    /// The caller must retain the live original row/editor and edit scope
+    /// across this bounded read, then strictly reselect before publishing
+    /// candidates. The reader contains only a current fixed source target.
+    func readForwardOriginalFiles(_ reader: ForwardOriginalReader,expectedOrigin: SelfHostedOrigin) async throws -> [OriginalFileChoice] {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        guard expectedOrigin.url == serviceOrigin.url else { throw Failure.invalidOrigin }
+        let url = try reader.url(origin:serviceOrigin)
+        let response = try await authenticatedGET(url,retireUnauthorizedEvenIfCancelled:true)
+        guard response.status == 200, authenticated, !closed else { throw Failure.invalidResponse }
+        try Task.checkCancellation()
+        return try reader.choices(response.data)
     }
 
     // Only after explicit file selection. The v3 opt-in detail supplies the
