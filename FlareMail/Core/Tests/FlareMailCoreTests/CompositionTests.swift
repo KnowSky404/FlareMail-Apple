@@ -1277,6 +1277,52 @@ private actor UnifiedServer {
     }
 }
 
+@Test func adoptedReadbackUsesExplicitManagedSenderAndReplyAddress() throws {
+    let address = #"{"id":"second","email":"second@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}"#
+    let directory = dcDirectory.replacingOccurrences(of:#""addresses":["#,with:"\"addresses\":[\(address),")
+    let dir = try VerifiedCollection.Directory(bytes(directory))
+    let second = #"{"addressId":"second","domainId":"domain","name":"Second","email":"second@example.test","canSend":true,"canReceive":true}"#
+    let initialWire = draftSelectionDC.replacingOccurrences(of:#""options":["#,with:"\"options\":[\(second),")
+    let initialTarget = Organization.Target(entityKind:"draft",id:"draft-1",folder:"drafts",addressId:"addr",domainId:"domain")
+    let initialOption = try #require(dir.options.first { $0.kind == .address && $0.key == "addr" })
+    let initialSource = Composition.Source(target:initialTarget,owner:"owner",option:initialOption,
+        subject:"Draft",date:"2026-08-19T00:00:00Z",archive:nil,messageID:nil,token:UUID(),page:UUID())
+    let previous = try Composition.Selection.parse(bytes(initialWire),source:initialSource,directory:dir,strictReply:true)
+    var edit = Composition.Edit(previous)
+    edit.sender = "second"; edit.reply = "addr";edit.subject = "Changed";edit.body = "Changed text"
+    // Never infer stored blind addresses; keep the presence bit unchanged.
+    #expect(edit.bcc == nil && previous.hasBcc == true)
+    let target = Organization.Target(entityKind:"draft",id:"draft-1",folder:"drafts",addressId:"second",domainId:"domain")
+    let option = try #require(dir.options.first { $0.kind == .address && $0.key == "second" })
+    var root = try checkedWireObject(bytes(initialWire))
+    var data = try #require(root["data"] as? [String:Any])
+    data["target"] = target.fields;data["from"] = try checkedWireObject(bytes(second))
+    data["subject"] = edit.subject;data["body"] = edit.body
+    data["replyTo"] = [["name":"Owner","email":"owner@example.test"]]
+    data["updatedAt"] = "2026-08-19T00:01:00Z";data["revision"] = String(repeating:"b",count:64)
+    data["bodyRevision"] = "body-next"
+    func parse(_ fields: [String:Any], title: String, date: String) throws -> Composition.Selection {
+        root["data"] = fields
+        let source = Composition.Source(target:target,owner:"owner",option:option,subject:title,date:date,
+                                         archive:nil,messageID:nil,token:UUID(),page:UUID())
+        return try Composition.Selection.parse(JSONSerialization.data(withJSONObject:root),source:source,directory:dir,strictReply:true)
+    }
+    let saved = try parse(data,title:"Changed",date:"2026-08-19T00:01:00Z")
+    #expect(edit.matchesSaved(saved,previous:previous))
+    var wrong = data;wrong["replyTo"] = [["name":"Wrong","email":"owner@example.test"]]
+    #expect(!(try edit.matchesSaved(parse(wrong,title:"Changed",date:"2026-08-19T00:01:00Z"),previous:previous)))
+    wrong = data;wrong["hasBcc"] = false
+    #expect(!(try edit.matchesSaved(parse(wrong,title:"Changed",date:"2026-08-19T00:01:00Z"),previous:previous)))
+    var clear = Composition.Edit(saved);clear.reply = "";clear.subject = "Again"
+    var next = data;next["subject"] = "Again";next["replyTo"] = [] as [[String:String]]
+    next["updatedAt"] = "2026-08-19T00:02:00Z";next["revision"] = String(repeating:"c",count:64)
+    let cleared = try parse(next,title:"Again",date:"2026-08-19T00:02:00Z")
+    #expect(clear.matchesSaved(cleared,previous:saved))
+    next["replyTo"] = [["name":"Owner","email":"owner@example.test"]]
+    #expect(!(try clear.matchesSaved(parse(next,title:"Again",date:"2026-08-19T00:02:00Z"),previous:saved)))
+}
+
+
 @Test @MainActor func unifiedCreatedDraftAdoptionAndExplicitEdit() async throws {
     for scenario in ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","bodyChanged","toChanged","ccChanged","bccChanged","subjectChanged","ownerBOM","dateChanged","attachmentChanged","senderChanged","unavailable","trailingComma","offOn","background","holdSelection","badPatchReceipt","normalizedBeforeSave","badReadback","badReadbackRevision"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)

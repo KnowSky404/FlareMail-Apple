@@ -290,7 +290,7 @@ public struct Composition: Sendable {
                 if reply.isEmpty { return saved.replyTo?.isEmpty == true }
                 guard let expected = previous.options?.first(where:{ exact($0.id,reply) && $0.canReceive }),
                       let addresses = saved.replyTo, addresses.count == 1 else { return false }
-                return exact(addresses[0].email,expected.email)
+                return exact(addresses[0].email,expected.email) && exact(addresses[0].name,expected.name)
             }
             return persons(saved.replyTo,previous.replyTo)
         }
