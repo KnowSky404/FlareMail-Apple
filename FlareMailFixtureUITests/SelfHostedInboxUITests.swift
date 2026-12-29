@@ -3384,14 +3384,18 @@ final class SelfHostedInboxUITests: XCTestCase {
             guard revealFormElement(app, connect) else { return }
             XCTAssertTrue(connect.isHittable)
             connect.tap()
-            XCTAssertTrue(app.staticTexts["mailbox-origin"].waitForExistence(timeout: 12))
-            XCTAssertEqual(app.staticTexts["mailbox-origin"].label, origin)
+            XCTAssertTrue(app.staticTexts["mailbox-account"].waitForExistence(timeout: 12))
+            XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, origin)
+            if origin.contains("second") {
+                XCTAssertEqual(app.staticTexts["mailbox-account"].label, "fixture · Connection 2")
+            }
+            XCTAssertFalse(app.staticTexts[origin].exists)
         }
         func logout() {
             selectWorkspaceTab(app, "Settings")
             app.buttons["Change server or sign out"].tap()
             XCTAssertTrue(app.buttons["add-connection"].waitForExistence(timeout: 12))
-            XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
+            XCTAssertFalse(app.staticTexts["mailbox-account"].exists)
         }
         login("https://first.synthetic.example", remember: true)
         keepSyntheticScreenshot(app, name: "Compact mailbox")
@@ -3404,7 +3408,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["add-connection"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.buttons.matching(identifier: "connection-card").count, 2)
-        XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
+        XCTAssertFalse(app.staticTexts["mailbox-account"].exists)
         let cards = app.buttons.matching(identifier: "connection-card")
         let first = cards.matching(NSPredicate(format: "label CONTAINS %@", "first.synthetic.example")).firstMatch
         XCTAssertTrue(first.exists)
@@ -3412,10 +3416,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://first.synthetic.example")
         XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Connect"].isEnabled, "Only the explicitly remembered password is loaded")
-        XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
+        XCTAssertFalse(app.staticTexts["mailbox-account"].exists)
         app.buttons["Connect"].tap()
-        XCTAssertTrue(app.staticTexts["mailbox-origin"].waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+        XCTAssertTrue(app.staticTexts["mailbox-account"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://first.synthetic.example")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].label, "fixture · Connection 1")
+        app.buttons["open-mailbox-drawer"].tap()
+        XCTAssertEqual(app.staticTexts["drawer-server-origin"].label, "https://first.synthetic.example")
+        app.buttons["close-mailbox-drawer"].tap()
         logout()
         let second = cards.matching(NSPredicate(format: "label CONTAINS %@", "second.synthetic.example")).firstMatch
         second.tap()
@@ -3475,11 +3483,23 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 12))
         XCTAssertTrue(first.isHittable)
         XCTAssertFalse(app.textFields["Search this mailbox"].exists)
-        let origin = app.staticTexts["mailbox-origin"]
-        XCTAssertTrue(origin.exists)
-        let initialHeader = first.frame.minY - origin.frame.minY
-        XCTAssertLessThan(initialHeader, 140, "Compact header should fit within 140 points after the origin")
-        keepSyntheticScreenshot(app, name: "Compact default mailbox")
+        let account = app.staticTexts["mailbox-account"]
+        XCTAssertTrue(account.exists)
+        XCTAssertEqual(account.label, "fixture")
+        XCTAssertEqual(account.value as? String, "https://first.synthetic.example")
+        // The exact origin is announced as the account accessibility value,
+        // not rendered as a visible URL row in the mailbox.
+        XCTAssertFalse(app.staticTexts["https://first.synthetic.example"].exists)
+        let initialHeader = first.frame.minY - account.frame.minY
+        XCTAssertLessThan(initialHeader, 140, "Compact header should fit within 140 points after the account")
+        keepSyntheticScreenshot(app, name: "Account-only compact mailbox")
+        app.buttons["open-mailbox-drawer"].tap()
+        let drawerOrigin = app.staticTexts["drawer-server-origin"]
+        XCTAssertTrue(drawerOrigin.waitForExistence(timeout: 8))
+        XCTAssertEqual(drawerOrigin.label, "https://first.synthetic.example")
+        app.buttons["close-mailbox-drawer"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(drawerOrigin.exists)
         revealMailboxSearch(app)
         let search = app.textFields["Search this mailbox"]
         search.tap(); search.typeText("Second test")
@@ -3518,7 +3538,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue((row.value as? String ?? "").contains("Read"))
         XCTAssertTrue((row.value as? String ?? "").contains("Juniper Library"))
         XCTAssertTrue((row.value as? String ?? "").contains("Starred"))
-        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://first.synthetic.example")
         keepSyntheticScreenshot(app, name: "Quiet Precision mailbox")
         selectWorkspaceTab(app, "Drafts")
         keepSyntheticScreenshot(app, name: "Quiet Precision drafts")
@@ -3666,7 +3686,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         password.typeText("synthetic-only")
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.buttons["Your library hold is ready"].waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://second.synthetic.example")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://second.synthetic.example")
     }
 
     /// Dedicated simulator must use the light system appearance. This
@@ -3938,7 +3958,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         keepSyntheticLandingScreenshot(app, name: "Synthetic draft landing")
         selectWorkspaceTab(app, "Mail")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://first.synthetic.example")
     }
 
     @MainActor func testSettingsDoesNotClaimSignedInAfterDelayedReadExpiry() {
@@ -4026,9 +4046,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         let previousYear = app.buttons["Synthetic message 002"]
         XCTAssertTrue(previousYear.waitForExistence(timeout: 8))
         XCTAssertTrue((previousYear.value as? String ?? "").contains("2025"))
-        let origin = app.staticTexts["mailbox-origin"]
+        let account = app.staticTexts["mailbox-account"]
         let visible = (1...15).filter { app.buttons[String(format: "Synthetic message %03d", $0)].isHittable }
-        print("CANDIDATE_MAILBOX firstY=\(first.frame.minY) originY=\(origin.frame.minY) visible=\(visible)")
+        print("CANDIDATE_MAILBOX firstY=\(first.frame.minY) accountY=\(account.frame.minY) visible=\(visible)")
         keepSyntheticScreenshot(app, name: "Large mailbox initial")
 
         let target = app.buttons["Synthetic message 020"]
@@ -4180,7 +4200,7 @@ final class SelfHostedInboxUITests: XCTestCase {
 
         let first = app.buttons["Synthetic message 001"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://large-list.synthetic.example")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://large-list.synthetic.example")
         assertWorkspaceTabPlacement(app, top: isPad)
         let placeholder = app.descendants(matching: .any)["mail-reader-placeholder"].firstMatch
         XCTAssertEqual(placeholder.exists, isPad)
@@ -4666,7 +4686,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Practice drafting"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["close-mailbox-drawer"].exists)
         selectWorkspaceTab(app, "Mail")
-        XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://first.synthetic.example")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(second.exists)
     }
@@ -4800,11 +4820,11 @@ final class SelfHostedInboxUITests: XCTestCase {
         // screen to avoid the rotated-window crop in XCTest app screenshots.
         let screenshot: XCUIScreenshot
         if UIDevice.current.userInterfaceIdiom == .pad {
-            let listOrigin = app.staticTexts["mailbox-origin"]
+            let listAccount = app.staticTexts["mailbox-account"]
             let readerOrigin = app.staticTexts["reader-origin"]
-            let visibleOrigin = readerOrigin.exists ? readerOrigin : listOrigin
-            guard visibleOrigin.exists,
-                  ["https://first.synthetic.example", "https://large-list.synthetic.example"].contains(visibleOrigin.label)
+            let visibleOrigin = readerOrigin.exists ? readerOrigin.label : listAccount.value as? String
+            guard let visibleOrigin,
+                  ["https://first.synthetic.example", "https://large-list.synthetic.example"].contains(visibleOrigin)
             else { return }
             screenshot = XCUIScreen.main.screenshot()
         } else {

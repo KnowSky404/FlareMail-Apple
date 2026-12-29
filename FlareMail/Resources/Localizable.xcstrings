@@ -9,6 +9,7 @@
     "Saved connections do not sign in automatically. Passwords are kept in the device Keychain." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已保存的连接不会自动登录。密码保存在此设备的钥匙串中。" } } } },
     "Back to connections" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "返回连接列表" } } } },
     "Rename connection" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "重命名连接" } } } },
+    "Connection" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "连接" } } } },
     "Connection name" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "连接名称" } } } },
     "Remove saved connection?" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "移除已保存的连接？" } } } },
     "Only the saved connection and password on this device are removed. Server mail is unchanged." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅移除此设备上保存的连接及密码，不会删除服务器邮件。" } } } },
