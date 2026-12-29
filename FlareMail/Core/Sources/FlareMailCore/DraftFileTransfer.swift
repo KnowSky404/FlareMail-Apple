@@ -64,7 +64,7 @@ struct DraftFileSnapshot: Sendable {
          "bodyRevision":body as Any? ?? NSNull(),"attachmentRevision":counter,"attachments":files.map(\.transferFields)]
     }
 
-    fileprivate var fields: FileObject {
+    var fields: [String:Any] {
         Self.wire(owner:owner,target:target,revision:revision,updated:updatedAt,body:bodyRevision,
                   counter:attachmentRevision,files:files)
     }
