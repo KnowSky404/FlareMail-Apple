@@ -5,9 +5,10 @@ including merged #121 and #123. The actual routes and storage contract are
 [`draft-lineage-v2.md`](https://github.com/KnowSky404/FlareMail/blob/9d0d3737d2593b3dd1e77d870f815a85ca6f52fc/docs/specs/draft-lineage-v2.md),
 `src/lib/server/workspace/draft-lineage.ts`, `src/lib/server/db/draft-lineage.ts`,
 and the two v2 route handlers. These describe source, not a deployed schema.
-No project configuration, password-session transport or editor was changed.
-The existing V1 create request/receipt, 24h recovery, and schema 53–55
-compatibility remain unchanged. The new code is pure and has no network call.
+The original #120 tranche added pure descriptors; the following dormant
+REAL_V2 session tranche wires their two exact read routes without changing
+project configuration or the editor. The existing V1 create request/receipt,
+24h recovery, and schema 53–55 compatibility remain unchanged.
 
 ## Classifier: explicit current active typed draft only
 
@@ -61,12 +62,41 @@ not prove the create was uncommitted, and does not grant any retry or a V1
 fallback. Retain only the existing scoped original operation/digest as
 appropriate. The evidence is volatile.
 
-The future native transport must make these two exact routes read-only at the
-business layer, enforce same origin and session, bounded private JSON and
-status-only errors, and keep the existing v2 no-fallback fence; neither the
-legacy generic loader nor the actual send transport is extended by this
-tranche. The coordinator must never equate durable creation correlation with
-current classifier evidence or provider acceptance/delivery.
+## Dormant dedicated session reads
+
+The two read routes were rechecked against actual backend main
+[`8079c7d2`](https://github.com/KnowSky404/FlareMail/tree/8079c7d2d7b10e618d8cf683bde2ae6e4f0e9d92);
+the route and workspace functions are unchanged. The source transport is only
+compiled under the already separate `FLAREMAIL_REAL_V2` flag. It does not
+activate that flag, any UI, or actual deployed capability. The synthetic UI
+profile can use its injected exchange only; real v2 URLSession access remains
+denied in that fixture configuration.
+
+- `session.readDraftLineage(query,currentSelection:owner:)` takes the current
+  session epoch embedded in the query, exact Owner/origin/typed selection,
+  checks that context before a single read-only classifier exchange, and
+  returns the strictly parsed `DraftLineageEvidence` only if the current auth
+  epoch still matches. The coordinator must independently recheck its current
+  editor window, selection and grant after awaiting.
+- `session.readDraftCreationRecovery(query,currentProof:owner:)` accepts only
+  the exact original proof from the current scoped ledger; it is separately
+  typed and uses GET only, not the real-send lookup or any new create action.
+  It returns only the durable response described above. A fresh authenticated
+  session may build a fresh query from the same original proof. The coordinator
+  must recheck its actual current ledger before accepting that observation.
+
+At both the actor and ephemeral session boundary the exact descriptor is
+revalidated: no alternate paths, query override, noncanonical encoded path,
+request body stream, legacy idempotency, cookie/authorization override, content
+encoding, incorrect method or extra fields. The same private JSON response
+fence as the real-send routes enforces an 8KiB streaming cap, same URL, no
+range, private/no-store, and status-only error replies. These two business
+reads are unavailable during the actor's in-flight real confirmation; they
+never submit or retry it. A current 401 retires auth even through cancellation;
+a superseded session cannot return evidence. Unknown/absent/failed/disabled
+lineage or recovery never triggers a fallback or resubmission. The coordinator
+must never equate durable creation correlation with current classifier
+classification or provider acceptance/delivery.
 
 ## Synthetic tests
 
@@ -74,13 +104,15 @@ The new Core tests build exact request descriptors and strict response
 parsers, including all classifications, eligibility, historical receipts,
 active/not-active, stale/foreign scopes and malformed/bounded JSON. Synthetic
 fixtures are constructed in memory, with no credentials, source content read,
-network egress, production or PRE operation. Device and actual endpoint
-acceptance remain separate. To exercise under the existing internal flags:
+network egress, production or PRE operation. The paired session tests inject
+only synthetic actor responses and separately exercise the exact request and
+response boundary. Device and actual endpoint acceptance remain separate. To
+exercise both tranches under the separate dormant flag:
 
 ```sh
 scratch=$(mktemp -d /tmp/flaremail-lineage.XXXXXXXX)
 swift test --package-path FlareMail/Core --scratch-path "$scratch" \
   --disable-sandbox --manifest-cache none --jobs 2 \
   -Xswiftc -DFLAREMAIL_INTERNAL_FEATURE -Xswiftc -DFLAREMAIL_SELF_HOSTED \
-  --filter draftLineage
+  -Xswiftc -DFLAREMAIL_REAL_V2 --filter draftLineage
 ```

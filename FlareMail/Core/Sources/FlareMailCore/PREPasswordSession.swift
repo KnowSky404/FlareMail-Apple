@@ -1014,16 +1014,22 @@ extension PREPasswordSession {
                 let v2 = "/api/workspace/composition/v2"
                 if path == v2 || path.hasPrefix(v2 + "/") || url.path == v2 || url.path.hasPrefix(v2 + "/") {
                     #if FLAREMAIL_REAL_V2 && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
-                    let scope = try RealSendTransport.inspect(request,origin:accepted)
+                    let limit: Int
+                    if DraftLineageSessionTransport.handlesPath(path) {
+                        _ = try DraftLineageSessionTransport.inspect(request,origin:accepted)
+                        limit = DraftLineageSessionTransport.limit
+                    } else {
+                        limit = try RealSendTransport.inspect(request,origin:accepted).kind.limit
+                    }
                     let (stream,response) = try await session.bytes(for:request)
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
                     guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
-                    try RealSendTransport.validateSuccess(http,request:request,kind:scope.kind)
+                    try RealSendTransport.validateSuccess(http,request:request,limit:limit)
                     var data = Data()
                     for try await byte in stream {
                         try Task.checkCancellation()
-                        guard data.count < scope.kind.limit else { throw Failure.invalidResponse }
+                        guard data.count < limit else { throw Failure.invalidResponse }
                         data.append(byte)
                     }
                     return Reply(status:200,body:data)
@@ -1516,8 +1522,13 @@ extension PREPasswordSession {
         case .confirmation, .lookup:
             guard let proof, scope.matches(proof,origin:serviceOrigin,owner:owner) else { throw Failure.denied }
         }
-        // Exactly one app-level exchange. There is deliberately no retry,
-        // alternate route, provider call or recovery POST in this method.
+        return try await exchangePrivateV2(request,limit:kind.limit,owner:owner,epoch:epoch)
+    }
+
+    // All callers pin the exact typed operation before this shared context
+    // fence. Exactly one app-level exchange, no alternate route or retry.
+    private func exchangePrivateV2(_ request: URLRequest, limit: Int, owner: String, epoch: UUID) async throws -> Reply {
+        try verifyRealSendContext(owner:owner,epoch:epoch)
         let response = try await exchange(request)
         guard generation == epoch, authenticated, !closed else { throw Failure.superseded }
         // Retire a current 401 even if the initiating task was cancelled
@@ -1532,8 +1543,37 @@ extension PREPasswordSession {
         try Task.checkCancellation()
         guard (100...599).contains(response.status) else { throw Failure.invalidResponse }
         guard response.status == 200 else { return Reply(status:response.status,body:Data()) }
-        guard response.body.count <= kind.limit else { throw Failure.invalidResponse }
+        guard response.body.count <= limit else { throw Failure.invalidResponse }
         return response
+    }
+
+    /// Explicit read-only classification of the exact current typed active
+    /// selection. The caller must also check its current editor/window grant
+    /// after awaiting; a returned lineage is never authority to dispatch.
+    func readDraftLineage(_ query: DraftLineageQuery, currentSelection: Composition.Selection, owner: String) async throws -> DraftLineageEvidence {
+        let stamp = generation
+        guard !realSendInFlight, query.matches(origin:serviceOrigin,owner:owner,generation:stamp,selection:currentSelection) else { throw Failure.denied }
+        try verifyRealSendContext(owner:owner,epoch:stamp)
+        let request = try query.request()
+        guard try DraftLineageSessionTransport.inspect(request,origin:serviceOrigin) ==
+            .classification(owner:owner,target:currentSelection.target,revision:currentSelection.revision) else { throw Failure.denied }
+        let reply = try await exchangePrivateV2(request,limit:DraftLineageSessionTransport.limit,owner:owner,epoch:stamp)
+        guard !realSendInFlight else { throw Failure.superseded }
+        return try query.checked(reply,currentOrigin:serviceOrigin,currentOwner:owner,currentGeneration:generation,currentSelection:currentSelection)
+    }
+
+    /// Read the exact original typed-create operation, even after V1 receipt
+    /// expiry. No mutation, alternate lookup, new operation or retry; a
+    /// matching active result still requires a fresh typed draft selection.
+    func readDraftCreationRecovery(_ query: DraftCreationRecoveryQuery, currentProof: CreateProof, owner: String) async throws -> DraftCreationRecoveryEvidence {
+        let stamp = generation
+        guard !realSendInFlight, query.matches(origin:serviceOrigin,owner:owner,generation:stamp,proof:currentProof) else { throw Failure.denied }
+        try verifyRealSendContext(owner:owner,epoch:stamp)
+        let request = try query.request()
+        guard try DraftLineageSessionTransport.inspect(request,origin:serviceOrigin) == .recovery(currentProof) else { throw Failure.denied }
+        let reply = try await exchangePrivateV2(request,limit:DraftLineageSessionTransport.limit,owner:owner,epoch:stamp)
+        guard !realSendInFlight else { throw Failure.superseded }
+        return try query.checked(reply,currentOrigin:serviceOrigin,currentOwner:owner,currentGeneration:generation,currentProof:currentProof)
     }
 
     func realSendCapability(_ probe: RealSendCapability.Probe, owner: String) async throws -> RealSendCapability {

@@ -13,7 +13,7 @@ enum DraftLineageKind: String, Sendable {
     }
 }
 
-private enum DraftLineageWire {
+enum DraftLineageWire {
     typealias W = RealSendWire
     static let classifyPath = "/api/workspace/composition/v2/draft-lineage"
     static let recoveryPath = "/api/workspace/composition/v2/create/operation"
