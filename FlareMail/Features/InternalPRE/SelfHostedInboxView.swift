@@ -997,55 +997,82 @@ struct SelfHostedInboxView: View {
 
     private func mailListStack(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-                List {
-                    mailboxSection(model, reader: reader)
-                    #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                    if readerRoute == nil, replyFailureIsVisible(model) {
-                        Text("Could not verify this reply’s sender, recipient and thread.")
-                    }
-                    #endif
-                    status(model.status)
+            VStack(spacing: 0) {
+                // A normal-size toolbar is outside the self-sizing list; its
+                // intrinsic height cannot claim the list's remaining space.
+                // Larger accessibility text and expanded search stay in the
+                // scrollable list so they cannot squeeze mail off-screen.
+                if !dynamicTypeSize.isAccessibilitySize {
+                    mailboxControls(model)
+                        .padding(.horizontal, FlareMailDesign.Spacing.lg)
+                        .padding(.vertical, FlareMailDesign.Spacing.xs)
+                        .background(FlareMailDesign.canvas)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .background(FlareMailDesign.canvas)
-                .accessibilityIdentifier("mail-list")
-                .onChange(of: mailAvailableWidth) { previous, width in
-                    guard previous > 0, splitsMail, let route = readerRoute,
-                          scopedSummary(route) != nil else { return }
-                    // Keep the actual selected row visible after a width change;
-                    // this is purely a scroll operation, never a message open.
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard splitsMail, workspaceTab == .mail, mailAvailableWidth == width,
-                              readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
-                        proxy.scrollTo(route.rowID, anchor: .center)
+                ScrollViewReader { proxy in
+                    List {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Section {
+                                mailboxControls(model)
+                                    .listRowBackground(FlareMailDesign.canvas)
+                                    .listRowSeparator(.hidden)
+                            }
+                        }
+                        if searchExpanded || !model.activeSearch.isEmpty {
+                            mailboxSearchSection(model)
+                        }
+                        mailboxSection(model, reader: reader)
+                        #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                        if readerRoute == nil, replyFailureIsVisible(model) {
+                            Text("Could not verify this reply’s sender, recipient and thread.")
+                        }
+                        #endif
+                        status(model.status)
                     }
-                }
-                .onChange(of: dynamicTypeSize) { _, size in
-                    // Reflowing from accessibility single-pane to regular
-                    // split preserves the same root reader and list anchor.
-                    guard !size.isAccessibilitySize, let route = readerRoute,
-                          scopedSummary(route) != nil else { return }
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard splitsMail, workspaceTab == .mail, dynamicTypeSize == size,
-                              readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
-                        proxy.scrollTo(route.rowID, anchor: .center)
+                    .scrollDismissesKeyboard(.interactively)
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(FlareMailDesign.canvas)
+                    .accessibilityIdentifier("mail-list")
+                    .onChange(of: mailAvailableWidth) { previous, width in
+                        guard previous > 0, splitsMail, let route = readerRoute,
+                              scopedSummary(route) != nil else { return }
+                        // Keep the actual selected row visible after a width change;
+                        // this is purely a scroll operation, never a message open.
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard splitsMail, workspaceTab == .mail, mailAvailableWidth == width,
+                                  readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
+                            proxy.scrollTo(route.rowID, anchor: .center)
+                        }
+                    }
+                    .onChange(of: dynamicTypeSize) { _, size in
+                        // Reflowing from accessibility single-pane to regular
+                        // split preserves the same root reader and list anchor.
+                        guard !size.isAccessibilitySize, let route = readerRoute,
+                              scopedSummary(route) != nil else { return }
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard splitsMail, workspaceTab == .mail, dynamicTypeSize == size,
+                                  readerRoute?.id == route.id, scopedSummary(route) != nil else { return }
+                            proxy.scrollTo(route.rowID, anchor: .center)
+                        }
                     }
                 }
             }
-            .navigationTitle("Mail")
+            // In regular split iPad the custom principal title occupies a
+            // separate system navigation line. Keep the native toolbar but
+            // present the folder beside the account in the compact list header.
+            .navigationTitle(splitsMail ? Text(verbatim: "") : Text("Mail"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: compactReaderRoute) { route in
                 readerWorkspace(route)
             }
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text(folderLabel(model.folder)).font(.headline)
-                        .accessibilityIdentifier("active-mailbox")
+                if !splitsMail {
+                    ToolbarItem(placement: .principal) {
+                        Text(folderLabel(model.folder)).font(.headline)
+                            .accessibilityIdentifier("active-mailbox")
+                    }
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -1438,23 +1465,60 @@ struct SelfHostedInboxView: View {
         }
     }
 
-    @ViewBuilder
-    private func mailboxSection(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
-                // The account is enough for routine reading. Keep the exact
-                // server available to VoiceOver and in the connection drawer.
+    private func mailboxControls(_ model: SelfHostedInbox) -> some View {
+        // Keep the account name and current filters available, not the raw
+        // server URL. The exact origin remains in accessibility and the drawer.
+        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+            if splitsMail {
+                HStack(alignment: .firstTextBaseline, spacing: FlareMailDesign.Spacing.sm) {
+                    Text(folderLabel(model.folder))
+                        .font(.headline)
+                        .layoutPriority(1)
+                        .accessibilityIdentifier("active-mailbox")
+                    Spacer(minLength: FlareMailDesign.Spacing.sm)
+                    mailboxAccount(model)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
                 mailboxAccount(model)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    filterPicker(model)
+                    contextualMailboxFilter(model)
+                }
+            } else {
+                // Both candidates report intrinsic vertical size. This avoids
+                // an unbounded vertical menu proposal from measuring as a
+                // near-full-screen List row on a physical device.
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 12) {
                         filterPicker(model)
+                        Spacer(minLength: 0)
                         contextualMailboxFilter(model)
                     }
+                    .fixedSize(horizontal: true, vertical: true)
                     VStack(alignment: .leading, spacing: 2) {
                         filterPicker(model)
                         contextualMailboxFilter(model)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mailbox-controls")
+    }
+
+    @ViewBuilder
+    private func mailboxSearchSection(_ model: SelfHostedInbox) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
                 if searchExpanded {
                     if searchFieldChoice == .advanced {
                         VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
@@ -1481,6 +1545,7 @@ struct SelfHostedInboxView: View {
                                 searchField(model).frame(minWidth: 126)
                                 searchActions(model)
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
                                 searchFieldPicker
                                 HStack(spacing: FlareMailDesign.Spacing.sm) {
@@ -1488,7 +1553,9 @@ struct SelfHostedInboxView: View {
                                     searchActions(model)
                                 }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     if searchFieldChoice == .advanced && criteria.invalidDates {
                         Text("Choose a valid UTC day or an end date later than the start.")
@@ -1527,10 +1594,15 @@ struct SelfHostedInboxView: View {
                     }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, FlareMailDesign.Spacing.xs)
             .listRowBackground(FlareMailDesign.canvas)
             .listRowSeparator(.hidden)
         }
+    }
+
+    @ViewBuilder
+    private func mailboxSection(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
         Section {
             if reader.page == nil {
                 if case .loading = reader.state {
@@ -1698,9 +1770,13 @@ struct SelfHostedInboxView: View {
                 }
             } label: {
                 Label(categoryTitle(model.filter.category), systemImage: "line.3.horizontal.decrease.circle")
-                    .frame(minHeight: 44)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .labelStyle(.titleAndIcon)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("Category")
+            .accessibilityValue(Text(categoryTitle(model.filter.category)))
             .accessibilityIdentifier("inbox-category")
         } else if model.folder == .archive && model.activeSearch.isEmpty && model.filter == .all {
             Button {
@@ -1914,8 +1990,37 @@ struct SelfHostedInboxView: View {
                 Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
             }
         }
-        picker.pickerStyle(.menu)
-            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+        // A native menu with an explicitly sized label avoids the shorter
+        // Picker button's measured touch region without sacrificing its
+        // system selection/checkmark semantics.
+        Menu {
+            picker.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(mailboxFilterTitle(model.filter.subset))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .frame(minWidth: 44, minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+            .fixedSize(horizontal: false, vertical: true)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Message filter")
+        .accessibilityValue(Text(mailboxFilterTitle(model.filter.subset)))
+        .accessibilityIdentifier("mailbox-filter")
+    }
+
+    private func mailboxFilterTitle(_ subset: ReadOnlyClient.MailboxFilter) -> LocalizedStringKey {
+        if subset == .unread { return "Unread" }
+        if subset == .starred { return "Starred" }
+        if subset == .attention { return "Needs attention" }
+        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        if let status = SentMetadata.Status(rawValue: subset.rawValue) {
+            return sentDeliveryStatusLabel(status)
+        }
+        #endif
+        return "All messages"
     }
 
     private var searchFieldPicker: some View {

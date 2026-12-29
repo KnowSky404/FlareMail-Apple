@@ -210,6 +210,58 @@ private actor FixtureService {
         return .init(status: 200, body: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["result": result]]))
     }
 
+    // Exercise the production-profile mailbox hierarchy with a full 40-row
+    // page, including its contextual category menu. This is a local synthetic
+    // transport, not a simulation of search proofs or upstream mutations.
+    private func denseMailboxResponse(_ url: URL) throws -> ReadOnlyClient.Response? {
+        if url.path == "/api/workspace/mailbox", let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            let items = components.queryItems ?? []
+            func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
+            guard value("folder") == "inbox" else { return nil }
+            guard value("cursor") == nil, value("status") == nil,
+                  let category = IdentityMail.Category(rawValue: value("category") ?? "all"),
+                  ["all", "unread", "starred"].contains(value("filter") ?? "all") else {
+                return .init(status: 400, data: Data())
+            }
+            let filter = value("filter") ?? "all"
+            let query = value("q") ?? ""
+            let rows: [[String: Any]] = (1...40).compactMap { index in
+                let number = String(format: "%03d", index)
+                let rowCategory: IdentityMail.Category = index.isMultiple(of: 2) ? .updates : .primary
+                // Keep the first row unread as in the reported screenshot.
+                let read = index.isMultiple(of: 2)
+                let starred = index.isMultiple(of: 7)
+                let subject = "Synthetic message \(number)"
+                guard (category == .all || category == rowCategory),
+                      (filter == "all" || filter == "unread" && !read || filter == "starred" && starred),
+                      (query.isEmpty || subject.localizedCaseInsensitiveContains(query)) else { return nil }
+                return [
+                    "id": "email:dense-mail-\(number)", "folder": "inbox", "source": "inbound",
+                    "inboxCategory": rowCategory.rawValue, "fromName": "Synthetic Sender \(number)",
+                    "fromEmail": "sender-\(number)@mailbox.example", "toEmail": "reader@demo.example",
+                    "subject": subject, "preview": "A synthetic preview for message \(number). No real mail.",
+                    "body": "", "sentAt": "2026-01-01T10:00:00Z", "read": read, "starred": starred,
+                    "archivedAt": NSNull()
+                ]
+            }
+            let page: [String: Any] = [
+                "folder": "inbox", "section": "inbox", "category": category.rawValue, "filter": filter, "query": query,
+                "identityFilter": NSNull(), "deliveryStatus": NSNull(), "labelId": NSNull(), "limit": 40,
+                "nextCursor": NSNull(), "hasMore": false, "messages": rows
+            ]
+            return .init(status: 200, data: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["page": page]]))
+        }
+        let prefix = "/api/workspace/messages/email:dense-mail-"
+        let suffix = "/detail"
+        if url.path.hasPrefix(prefix), url.path.hasSuffix(suffix), url.query == nil {
+            let number = String(url.path.dropFirst(prefix.count).dropLast(suffix.count))
+            guard let index = Int(number), (1...40).contains(index), number == String(format: "%03d", index) else { return nil }
+            let detail = ["body": "Synthetic body for message \(number).", "envelopeRecipient": "reader@demo.example"]
+            return .init(status: 200, data: try JSONSerialization.data(withJSONObject: ["ok": true, "data": ["detail": detail]]))
+        }
+        return nil
+    }
+
     private var secondRead = false
     func setSecondRead(_ read: Bool) { secondRead = read }
     #endif
@@ -252,6 +304,8 @@ private actor FixtureService {
     func get(_ url: URL) async throws -> ReadOnlyClient.Response {
         guard active, acceptsOrigin(url) else { return .init(status: 401, data: Data()) }
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--fixture-dense-mailbox"),
+           let response = try denseMailboxResponse(url) { return response }
         if url.path == "/api/workspace/mailbox/metrics", url.query == nil {
             statisticsReads += 1
             return .init(status: 200, data: Data("""

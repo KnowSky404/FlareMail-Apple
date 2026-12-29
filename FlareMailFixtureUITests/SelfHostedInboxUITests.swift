@@ -86,8 +86,9 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func launchReadOnlyFixture(messageLabels: Bool = false, typedSent: Bool = false, versionedDraft: Bool = false, unavailableSearch: Bool = false, identityProof: Bool = false,
                                                  inboundFile: Bool = false, tamper: Bool = false,
                                                  unavailableFile: Bool = false, layoutAudit: Bool = false, restore: Bool = false,
-                                                 binary: Bool = false, structured: Bool = false, inlineReading: Bool = false) -> XCUIApplication {
+                                                 binary: Bool = false, structured: Bool = false, inlineReading: Bool = false, denseMailbox: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        if denseMailbox { app.launchArguments.append("--fixture-dense-mailbox") }
         if structured { app.launchArguments.append("--fixture-structured-reading") }
         if inlineReading { app.launchArguments.append("--fixture-inline-reading") }
         if restore { app.launchArguments.append("--fixture-trash-restore") }
@@ -104,19 +105,170 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let address = app.textFields["HTTPS service address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        if denseMailbox {
+            XCTAssertTrue(revealFormElement(app, address))
+        } else {
+            XCTAssertTrue(address.waitForExistence(timeout: 8))
+        }
         address.tap()
         address.typeText("https://draft-expiry.synthetic.example")
-        app.buttons["Review server address"].tap()
+        let review = app.buttons["Review server address"]
+        if denseMailbox { _ = revealFormElement(app, review) }
+        review.tap()
         let username = app.textFields["Username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 8))
+        if denseMailbox {
+            XCTAssertTrue(revealFormElement(app, username))
+        } else {
+            XCTAssertTrue(username.waitForExistence(timeout: 8))
+        }
         username.tap()
         username.typeText("fixture")
-        app.secureTextFields["Password"].tap()
-        app.secureTextFields["Password"].typeText("synthetic-only")
-        app.buttons["Connect"].tap()
+        let password = app.secureTextFields["Password"]
+        if denseMailbox { _ = revealFormElement(app, password) }
+        password.tap()
+        password.typeText("synthetic-only")
+        let connect = app.buttons["Connect"]
+        if denseMailbox {
+            let done = app.buttons["connection-keyboard-done"]
+            if done.isHittable { done.tap() }
+            _ = revealFormElement(app, connect)
+        }
+        connect.tap()
         return app
     }
+
+    #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && DEBUG && targetEnvironment(simulator)
+    @MainActor func testInternalFeatureDenseMailboxHeaderUsesIntrinsicHeight() throws {
+        try XCTSkipIf(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
+                      "Default text-size geometry regression; use the accessibility test for larger type")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchReadOnlyFixture(denseMailbox: true)
+        let first = app.buttons["Synthetic message 001"]
+        XCTAssertTrue(app.buttons["inbox-category"].waitForExistence(timeout: 12),
+                      "Requires InternalFeatureDraftUITest, not the read-only UI fixture")
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        let account = app.staticTexts["mailbox-account"]
+        XCTAssertEqual(account.value as? String, "https://draft-expiry.synthetic.example")
+        let filter = app.buttons["mailbox-filter"]
+        let category = app.buttons["inbox-category"]
+        let tab = workspaceTab(app, "Mail")
+        func verify(_ row: XCUIElement, _ phase: String, filterValue: String = "All messages", categoryValue: String = "All categories") {
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            XCTAssertTrue(row.isHittable && account.isHittable && filter.isHittable && category.isHittable)
+            XCTAssertEqual(filter.label, "Message filter")
+            XCTAssertEqual(filter.value as? String, filterValue)
+            XCTAssertEqual(category.label, "Category")
+            XCTAssertEqual(category.value as? String, categoryValue)
+            XCTAssertGreaterThanOrEqual(filter.frame.height + 0.01, 44)
+            XCTAssertGreaterThanOrEqual(filter.frame.width + 0.01, 44)
+            XCTAssertGreaterThanOrEqual(category.frame.height + 0.01, 44)
+            XCTAssertGreaterThanOrEqual(category.frame.width + 0.01, 44)
+            let lower = max(account.frame.maxY, filter.frame.maxY, category.frame.maxY)
+            let top = row.frame.minY
+            let visible = (1...20).compactMap { index -> Int? in
+                let element = app.buttons[String(format: "Synthetic message %03d", index)]
+                return element.exists && element.isHittable && element.frame.minY >= top
+                    && element.frame.maxY <= (UIDevice.current.userInterfaceIdiom == .pad ? app.frame.maxY : tab.frame.minY)
+                    ? index : nil
+            }
+            print("DENSE_HEADER \(phase): screen=\(app.frame) account=\(account.frame) filter=\(filter.frame) category=\(category.frame) first=\(row.frame) fullRows=\(visible)")
+            #if targetEnvironment(simulator)
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "Dense Interior " + phase
+            shot.lifetime = .keepAlways
+            add(shot)
+            #endif
+            let tablet = UIDevice.current.userInterfaceIdiom == .pad
+            // Bound application-controlled chrome independently of the
+            // native top tab bar and navigation bar. Only short tablet
+            // windows receive a proportional allowance for system chrome.
+            let maximumRatio = tablet && app.frame.height < 800 ? 0.35 : 0.30
+            XCTAssertLessThanOrEqual(top - app.frame.minY, app.frame.height * maximumRatio)
+            XCTAssertLessThanOrEqual(top - account.frame.minY, 100, "Application header must remain intrinsically compact")
+            XCTAssertLessThanOrEqual(top - lower, 24, "No unexplained blank area between native controls and mail")
+            XCTAssertLessThanOrEqual(filter.frame.minY - account.frame.maxY, 24, "No unexplained blank area inside the header")
+            if tablet {
+                XCTAssertGreaterThanOrEqual(visible.count, app.frame.width > app.frame.height ? 5 : 7,
+                                            "Regular iPad must retain mail space in both orientations")
+            } else if app.frame.height >= 800 {
+                XCTAssertGreaterThanOrEqual(visible.count, 5, "A default-size iPhone should show at least five complete synthetic rows")
+            }
+        }
+        verify(first, "initial")
+        first.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
+        if app.buttons["close-split-reader"].exists {
+            XCTAssertTrue((first.value as? String ?? "").contains("Selected"))
+            verify(first, "selected")
+        }
+        returnToMail(app)
+        verify(first, "returned")
+        category.tap()
+        app.buttons["Primary"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        chooseMailOption(app, prefix: "Message filter,", option: "Unread")
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        verify(first, "filtered", filterValue: "Unread", categoryValue: "Primary")
+        revealMailboxSearch(app)
+        XCTAssertTrue(app.textFields["Search this mailbox"].waitForExistence(timeout: 8))
+        app.buttons["toggle-mail-search"].tap()
+        XCTAssertFalse(app.textFields["Search this mailbox"].exists)
+        verify(first, "search-collapsed", filterValue: "Unread", categoryValue: "Primary")
+        category.tap()
+        app.buttons["All categories"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "All messages")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let landscape = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: nil)
+            wait(for: [landscape], timeout: 10)
+            verify(first, "landscape")
+        }
+    }
+
+    @MainActor func testInternalFeatureDenseMailboxAccessibilityHeaderScrolls() throws {
+        try XCTSkipUnless(UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory,
+                          "Requires a dedicated simulator at an accessibility text size")
+        let app = launchReadOnlyFixture(denseMailbox: true)
+        let account = app.staticTexts["mailbox-account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 12))
+        XCTAssertEqual(account.value as? String, "https://draft-expiry.synthetic.example")
+        let filter = app.buttons["mailbox-filter"]
+        let category = app.buttons["inbox-category"]
+        XCTAssertTrue(revealFormElement(app, filter))
+        XCTAssertEqual(filter.label, "Message filter")
+        XCTAssertEqual(filter.value as? String, "All messages")
+        XCTAssertGreaterThanOrEqual(filter.frame.height + 0.01, 44)
+        XCTAssertGreaterThanOrEqual(filter.frame.width + 0.01, 44)
+        XCTAssertTrue(revealFormElement(app, category))
+        XCTAssertEqual(category.label, "Category")
+        XCTAssertEqual(category.value as? String, "All categories")
+        XCTAssertGreaterThanOrEqual(category.frame.height + 0.01, 44)
+        XCTAssertGreaterThanOrEqual(category.frame.width + 0.01, 44)
+        let first = app.buttons["Synthetic message 001"]
+        XCTAssertTrue(revealFormElement(app, first), "Even maximum text can scroll to the first mail")
+        let list = app.descendants(matching: .any)["mail-list"].firstMatch
+        XCTAssertTrue(list.exists && list.frame.height > app.frame.height * 0.45)
+        print("DENSE_HEADER accessibility: screen=\(app.frame) list=\(list.frame) first=\(first.frame)")
+        #if targetEnvironment(simulator)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Dense Accessibility Maximum"
+        shot.lifetime = .keepAlways
+        add(shot)
+        #endif
+        first.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout: 8))
+        returnToMail(app)
+        XCTAssertTrue(revealFormElement(app, first))
+        app.buttons["toggle-mail-search"].tap()
+        let searchField = app.textFields["Search this mailbox"]
+        XCTAssertTrue(revealFormElement(app, searchField))
+        app.buttons["toggle-mail-search"].tap()
+        XCTAssertTrue(searchField.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(revealFormElement(app, first), "Closing contextual search restores mail access")
+    }
+
+    #endif
 
     @MainActor func testLoadedConversationsExpandIndividualRowsAndRestoreOrder() {
         let app = launchReadOnlyFixture()
@@ -2899,7 +3051,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         menu.tap()
         XCTAssertTrue(app.alerts.buttons["Mark as unread"].waitForExistence(timeout: 8))
         app.alerts.buttons["Mark as unread"].tap()
-        XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["active-mailbox"].waitForExistence(timeout: 8))
         app.buttons["Load more messages"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue((row.value as? String ?? "").contains("Unread"))
@@ -3135,7 +3287,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
         readerMenu.tap()
         app.alerts.buttons["Mark test message unread"].tap()
-        XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["active-mailbox"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["mail-reader-body"].exists)
         XCTAssertTrue(app.staticTexts["Test message updated."].waitForExistence(timeout: 8))
         menu.tap()
@@ -4143,7 +4295,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["reader-origin"].label, "https://large-list.synthetic.example")
         if startsSplit {
             XCTAssertTrue(target.isHittable, "Regular iPad keeps the list available with the reader")
-            XCTAssertTrue(app.navigationBars["Mail"].exists)
+            XCTAssertTrue(app.staticTexts["active-mailbox"].exists)
             XCTAssertTrue(app.buttons["close-split-reader"].isHittable)
             XCTAssertLessThan(target.frame.maxX, body.frame.minX)
             target.tap()
@@ -4775,6 +4927,7 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor private func chooseMailOption(_ app: XCUIApplication, prefix: String, option: String) {
         let menu = prefix == "Mailbox," ? app.buttons["open-mailbox-drawer"] :
+            prefix == "Message filter," ? app.buttons["mailbox-filter"] :
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
         if menu.exists, menu.isHittable { menu.tap() }
         let choice = app.buttons[option]
@@ -4796,7 +4949,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         let back = titledBack.exists ? titledBack : bar.buttons["Back"]
         XCTAssertTrue(back.waitForExistence(timeout: 8), "Native reader back button must be available")
         back.tap()
-        XCTAssertTrue(app.navigationBars["Mail"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["active-mailbox"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Message"].exists)
     }
 
