@@ -2650,17 +2650,64 @@ final class SelfHostedInboxUITests: XCTestCase {
         try compositionTap(app,"df-close")
     }
 
+    /// An iPad split reader keeps the background mailbox List in the AX tree.
+    /// Scroll only the Edit draft sheet, even if the target lazy cell is absent.
+    @MainActor @discardableResult
+    private func revealEditDraftControl(_ app: XCUIApplication, _ item: XCUIElement,
+                                        towardBottom: Bool = true) -> Bool {
+        if item.exists && item.isHittable { return true }
+        let bar = app.navigationBars["Edit draft"]
+        guard bar.waitForExistence(timeout:5) else { return false }
+        let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.19,dy:1))
+        for downward in [towardBottom,!towardBottom] {
+            for _ in 0..<8 {
+                if item.exists && item.isHittable { return true }
+                let keyboard = app.keyboards.firstMatch
+                let visibleBottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+                // Pin a collection via controls unique to the current editor.
+                // Without a realized lazy control, the sheet navigation bar
+                // is still an exact foreground anchor, never the mailbox list.
+                let lists = app.collectionViews.containing(NSPredicate(format:
+                    "identifier IN %@", ["dc-current-sender","dc-subject","dc-replace-to","dc-email-to","dc-review"]))
+                let lower: XCUICoordinate, upper: XCUICoordinate
+                if lists.count == 1, !lists.element.frame.isEmpty {
+                    let list = lists.element, frame = list.frame
+                    let top = max(frame.minY + 24,bar.frame.maxY + 18)
+                    let bottom = min(frame.maxY - 22,visibleBottom - 22,top + 300)
+                    if bottom > top + 40 {
+                        lower = list.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:(bottom-frame.minY)/frame.height))
+                        upper = list.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:(top-frame.minY)/frame.height))
+                    } else { return false }
+                } else {
+                    let travel = min(275,max(78,visibleBottom-bar.frame.maxY-30))
+                    lower = anchor.withOffset(CGVector(dx:0,dy:travel))
+                    upper = anchor.withOffset(CGVector(dx:0,dy:36))
+                }
+                (downward ? lower : upper).press(forDuration:0.08,thenDragTo:downward ? upper : lower)
+            }
+        }
+        return item.exists && item.isHittable
+    }
+
+    @MainActor private func tapEditDraftReview(_ app: XCUIApplication) throws {
+        let button = app.buttons["dc-review"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,button) ? button : nil)
+        XCTAssertTrue(button.isEnabled)
+        button.tap()
+    }
+
     @MainActor func testCompositionEditReviewAndSave() throws {
         let app = try compositionApp("drafts")
         let subject = app.textFields["dc-subject"]
-        _ = try XCTUnwrap(revealFormElement(app,subject) ? subject : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject) ? subject : nil)
         subject.tap()
         subject.typeText("plus")
-        try compositionTap(app,"dc-review")
+        try tapEditDraftReview(app)
         XCTAssertTrue(app.staticTexts["dc-bcc-kept"].waitForExistence(timeout: 6))
         try compositionTap(app,"dc-back")
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject) ? subject : nil)
         XCTAssertTrue((subject.value as? String)?.contains("plus") == true)
-        try compositionTap(app,"dc-review")
+        try tapEditDraftReview(app)
         try compositionTap(app,"dc-confirm")
         XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout: 8))
         try compositionTap(app,"dc-close")
@@ -2840,7 +2887,8 @@ final class SelfHostedInboxUITests: XCTestCase {
             _ = try XCTUnwrap(revealFormElement(app,email) ? email : nil)
             email.tap();email.typeText("forward@example.test")
         }
-        try compositionTap(app,"dc-review")
+        if forward { try tapEditDraftReview(app) }
+        else { try compositionTap(app,"dc-review") }
         XCTAssertTrue(app.staticTexts["dc-bcc-kept"].waitForExistence(timeout:8))
         XCTAssertFalse(app.staticTexts["dc-saved"].exists)
         try compositionTap(app,"dc-confirm")
