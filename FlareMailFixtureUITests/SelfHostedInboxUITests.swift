@@ -4444,6 +4444,16 @@ final class SelfHostedInboxUITests: XCTestCase {
         let connect = app.buttons["Connect"]
         guard revealFormElement(app, connect) else { return }
         connect.tap()
+        let account = app.staticTexts["mailbox-account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        XCTAssertEqual(account.label, "fixture")
+        XCTAssertEqual(account.value as? String, "https://large-list.synthetic.example")
+        XCTAssertFalse(app.staticTexts["https://large-list.synthetic.example"].exists)
+        app.buttons["open-mailbox-drawer"].tap()
+        let origin = app.staticTexts["drawer-server-origin"]
+        XCTAssertTrue(origin.waitForExistence(timeout: 8))
+        XCTAssertEqual(origin.label, "https://large-list.synthetic.example")
+        app.buttons["close-mailbox-drawer"].tap()
         let first = app.buttons["Synthetic message 001"]
         for _ in 0..<8 {
             if first.isHittable { break }
