@@ -3449,6 +3449,68 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.textFields["HTTPS service address"].waitForExistence(timeout: 8))
     }
 
+    @MainActor func testDuplicateConnectionNamesKeepExactIdentityWhenSwitching() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--fixture-instance-workspace"]
+        app.launch()
+        func connectForm(_ origin: String, add: Bool) {
+            if add {
+                if app.buttons["add-connection"].exists { app.buttons["add-connection"].tap() }
+                let address = app.textFields["HTTPS service address"]
+                guard revealFormElement(app, address) else { return }
+                address.tap(); address.typeText(origin)
+                app.buttons["Review server address"].tap()
+                let username = app.textFields["Username"]
+                guard revealFormElement(app, username) else { return }
+                username.tap(); username.typeText("fixture")
+            }
+            let password = app.secureTextFields["Password"]
+            guard revealFormElement(app, password) else { return }
+            password.tap(); password.typeText("synthetic-only")
+            let done = app.buttons["connection-keyboard-done"]
+            if done.isHittable { done.tap() }
+            let connect = app.buttons["Connect"]
+            guard revealFormElement(app, connect) else { return }
+            connect.tap()
+        }
+        func verify(_ name: String, origin: String) {
+            let account = app.staticTexts["mailbox-account"]
+            XCTAssertTrue(account.waitForExistence(timeout: 12))
+            XCTAssertEqual(account.label, name)
+            XCTAssertEqual(account.value as? String, origin)
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label == %@", origin)).firstMatch.exists)
+            keepSyntheticScreenshot(app, name: "Account-only " + name)
+            app.buttons["open-mailbox-drawer"].tap()
+            let drawerOrigin = app.staticTexts["drawer-server-origin"]
+            XCTAssertTrue(drawerOrigin.waitForExistence(timeout: 8))
+            XCTAssertEqual(drawerOrigin.label, origin)
+            app.buttons["close-mailbox-drawer"].tap()
+        }
+        func logout() {
+            selectWorkspaceTab(app, "Settings")
+            app.buttons["Change server or sign out"].tap()
+            XCTAssertTrue(app.buttons["add-connection"].waitForExistence(timeout: 12))
+            XCTAssertFalse(app.staticTexts["mailbox-account"].exists)
+        }
+        let first = "https://first.synthetic.example"
+        let second = "https://second.synthetic.example"
+        connectForm(first, add: true)
+        verify("fixture", origin: first)
+        logout()
+        connectForm(second, add: true)
+        verify("Connection 2 · fixture", origin: second)
+        logout()
+        let cards = app.buttons.matching(identifier: "connection-card")
+        let firstCard = cards.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Connection 1 · fixture", first)).firstMatch
+        let secondCard = cards.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Connection 2 · fixture", second)).firstMatch
+        XCTAssertTrue(firstCard.exists && secondCard.exists)
+        firstCard.tap()
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, first)
+        connectForm(first, add: false)
+        verify("Connection 1 · fixture", origin: first)
+        logout()
+    }
+
     @MainActor func testConnectionLibraryUsesSimplifiedChinese() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -4429,7 +4491,9 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let address = app.textFields["HTTPS service address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        // At the largest iPhone text size the introductory section may
+        // occupy the viewport; reveal the actual server field by scrolling.
+        guard revealFormElement(app, address) else { return }
         address.tap()
         address.typeText("https://large-list.synthetic.example")
         app.buttons["Review server address"].tap()
