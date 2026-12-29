@@ -154,6 +154,7 @@ enum RealSendWire {
         guard let url = parts?.url, origin.contains(url) else { throw denied }
         var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
         request.setValue("application/json",forHTTPHeaderField:"Accept")
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
         if let body {
             request.httpMethod = "POST"
             request.httpBody = body
@@ -195,6 +196,7 @@ struct RealSendCapability: Sendable {
             var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
             request.httpMethod = "GET"
             request.setValue("application/json",forHTTPHeaderField:"Accept")
+            request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
             return request
         }
         func checked(_ reply: PREPasswordSession.Reply, currentGeneration: UUID) throws -> RealSendCapability {
@@ -266,6 +268,11 @@ struct RealSendCommand: Sendable {
     }
 
     func request() throws -> URLRequest { try RealSendWire.request(origin:origin,preflight:true,body:preflight) }
+    #if FLAREMAIL_REAL_V2
+    func matchesContext(origin: SelfHostedOrigin, owner: String, generation: UUID) -> Bool {
+        self.origin == origin && self.generation == generation && RealSendWire.exact(selection.ownerUserId,owner)
+    }
+    #endif
 
     func review(_ bytes: Data) throws -> RealSendReview {
         typealias W = RealSendWire
@@ -330,7 +337,7 @@ struct RealSendReview: Sendable, Identifiable {
 /// receipt pin. Burn before exposing bytes, including on cancellation or drift.
 @MainActor final class RealSendHandoff {
     private let store: RealSendStore
-    let proof: RealSendProof
+    nonisolated let proof: RealSendProof
     private let generation: UUID
     private var live: (URLRequest,RealSendReview)?
 
@@ -345,7 +352,20 @@ struct RealSendReview: Sendable, Identifiable {
               try store.pending() == proof else { throw RealSendWire.denied }
         return request
     }
+    #if FLAREMAIL_REAL_V2
+    /// Burn the in-memory handoff if authorization/editor context is lost
+    /// even before `take`. The write-ahead proof stays for lookup only.
+    func discard() { live = nil }
+    #endif
 }
+
+#if FLAREMAIL_REAL_V2
+extension RealSendProof {
+    func lookupRequest(origin: SelfHostedOrigin) throws -> URLRequest {
+        try RealSendWire.request(origin:origin,proof:self)
+    }
+}
+#endif
 
 @MainActor struct RealSendStore {
     let origin: SelfHostedOrigin
