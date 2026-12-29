@@ -5410,7 +5410,10 @@ private struct CompositionPanel: View {
                     case .editing:
                         if let draft = page.selection, let binding = Binding($edit) {
                             if page.isAdoptedDraft {
-                                if page.adoptedSaveCount > 0 {
+                                if dirty {
+                                    Text("Unsaved changes. Nothing has been sent.").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("dc-unsaved-edit")
+                                } else if page.adoptedSaveCount > 0 {
                                     Text("Draft changes saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
                                         .accessibilityIdentifier("dc-saved")
                                 } else {

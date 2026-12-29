@@ -104,6 +104,7 @@
     "Body" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正文" } } } },
     "Create draft without sending" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅创建草稿，不发送" } } } },
     "New message" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "写邮件" } } } },
+    "Unsaved changes. Nothing has been sent." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "有未保存的更改，邮件尚未发送。" } } } },
     "Draft changes saved. No mail sent." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "草稿更改已保存，邮件尚未发送。" } } } },
     "Draft change confirmed. Open Drafts to continue." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已确认更改，请打开草稿箱继续。" } } } },
     "Replace To recipients" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "替换收件人" } } } },
