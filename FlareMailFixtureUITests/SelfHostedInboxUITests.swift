@@ -2598,8 +2598,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         try stageAndCancel()
         XCTAssertFalse(text.exists)
         try tapPreview(1)
-        XCTAssertTrue(image.waitForExistence(timeout:8))
+        // The inline preview row may be lazily loaded below the sheet fold.
+        // Reveal it before requiring the actual rendered accessibility node.
         XCTAssertTrue(revealFormElement(app,image,requireHittable:false))
+        XCTAssertTrue(image.exists)
         XCTAssertFalse(text.exists || app.buttons["Send"].exists || app.webViews.firstMatch.exists)
         try stageAndCancel()
         XCTAssertFalse(image.exists)
