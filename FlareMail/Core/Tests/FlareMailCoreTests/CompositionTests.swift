@@ -2323,6 +2323,403 @@ private actor ForwardCopyModelServer {
     #expect(await server.lookups == 0)
 }
 
+/// Synthetic current adopted draft with the existing binary file mutation
+/// protocol and receipt GET. Actual mail/provider paths are never allowed.
+private actor AdoptedLocalFilesServer {
+    let base: UnifiedServer
+    private let path = "/api/workspace/composition/v1"
+    private let id = "fd912079-fa8c-4877-ba65-342ad97a7c28"
+    private let payload = Data("Synthetic selected text.".utf8)
+    private var draft: Data?
+    private var fileName: String?
+    private var fileReceipt: Data?
+    private var fileOperation: String?
+    private var fileHash: String?
+    var posts = 0, lookups = 0, exports = 0, textSaves = 0, capabilityReads = 0
+    var mutation = ""
+    var hold: CheckedContinuation<Void,Never>?
+    init(host: String) { base = UnifiedServer(host:host) }
+    func set(_ value: String) { mutation = value }
+    func release() { hold?.resume();hold = nil }
+    private var pins: [[String:Any]] {
+        fileName.map { [["id":id,"filename":$0,"contentType":"text/plain","size":payload.count,"sha256":CreateProof.sum(payload)]] } ?? []
+    }
+    private func wire(_ object: [String:Any]) throws -> PREPasswordSession.Reply {
+        .init(status:200,body:try JSONSerialization.data(withJSONObject:object,options:[.sortedKeys,.withoutEscapingSlashes]))
+    }
+    private func version() throws -> ([String:Any],[String:Any]) {
+        let envelope = try strictWireObject(try #require(draft))
+        return (envelope,try #require(envelope["data"] as? [String:Any]))
+    }
+
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        #expect(url.host == base.host)
+        if url.path == path + "/selection",let body = request.httpBody,
+           let target = try strictWireObject(body)["target"] as? [String:String],target["entityKind"] == "draft" {
+            if posts != 0 || textSaves != 0 {
+                var (root,current) = try version()
+                if mutation == "badReadback" { current["body"] = "Unexpected change" }
+                if mutation == "badPin" {
+                    var wrong = pins;wrong[0]["sha256"] = String(repeating:"f",count:64)
+                    current["attachments"] = wrong
+                }
+                root["data"] = current
+                return try wire(root)
+            }
+            let response = try await base.reply(request)
+            draft = response.body
+            if mutation == "staleBeforeConfirm" {
+                var (root,current) = try version();current["body"] = "Unexpected change";root["data"] = current
+                return try wire(root)
+            }
+            if mutation == "heldSelection" { await withCheckedContinuation { hold = $0 } }
+            return response
+        }
+        if url.path == path + "/attachments",request.httpMethod == "POST" {
+            posts += 1
+            #expect(url.query == nil)
+            #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/octet-stream")
+            let frame = try #require(request.httpBody)
+            try #require(frame.count >= 4)
+            let n = frame.prefix(4).reduce(0) { $0*256+Int($1) }
+            try #require(n > 0 && frame.count >= n+4)
+            let fields = try strictWireObject(frame.subdata(in:4..<(4+n)))
+            let bytes = Data(frame.dropFirst(4+n))
+            var (root,current) = try version()
+            #expect(Set(fields.keys) == ["ownerUserId","target","operationId","revision","expectedUpdatedAt",
+                                         "bodyRevision","attachmentRevision","attachments","change"])
+            #expect(fields["target"] as? [String:String] == current["target"] as? [String:String])
+            #expect(fields["ownerUserId"] as? String == "owner")
+            #expect(fields["revision"] as? String == current["revision"] as? String)
+            #expect(fields["expectedUpdatedAt"] as? String == current["updatedAt"] as? String)
+            #expect(fields["bodyRevision"] as? NSObject == current["bodyRevision"] as? NSObject)
+            #expect(fields["attachmentRevision"] as? Int == current["attachmentRevision"] as? Int)
+            let samePins = fields["attachments"] as? NSArray == pins as NSArray
+            #expect(samePins)
+            let change = try #require(fields["change"] as? [String:Any]),action = try #require(change["action"] as? String)
+            switch action {
+            case "add":
+                #expect(fileName == nil)
+                #expect(Set(change.keys) == ["action","filename","contentType","size","sha256"])
+                #expect(change["filename"] as? String == "picked.txt")
+                #expect(change["contentType"] as? String == "text/plain")
+                #expect(change["size"] as? Int == payload.count)
+                #expect(bytes == payload)
+                #expect(change["sha256"] as? String == CreateProof.sum(payload))
+                fileName = "picked.txt"
+            case "rename":
+                #expect(fileName == "picked.txt")
+                #expect(Set(change.keys) == ["action","attachmentId","filename"])
+                #expect(change["attachmentId"] as? String == id)
+                #expect(change["filename"] as? String == "renamed.txt")
+                #expect(bytes.isEmpty);fileName = "renamed.txt"
+            case "remove":
+                #expect(fileName == "renamed.txt")
+                #expect(Set(change.keys) == ["action","attachmentId"])
+                #expect(change["attachmentId"] as? String == id)
+                #expect(bytes.isEmpty);fileName = nil
+            default: Issue.record("Unexpected attachment action");return .init(status:400,body:Data())
+            }
+            let op = try #require(fields["operationId"] as? String),issued = try #require(Int(op.prefix(10)))
+            let prior = try #require(current["updatedAt"] as? String),date = try #require(MailSummaryTimestamp.parse(prior))
+            let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+            let updated = format.string(from:date.addingTimeInterval(1)),counter = try #require(current["attachmentRevision"] as? Int)+1
+            let digest = CreateProof.sum(frame)
+            current["revision"] = digest;current["updatedAt"] = updated;current["attachmentRevision"] = counter
+            current["attachments"] = pins;root["data"] = current
+            draft = try wire(root).body
+            let target = try #require(current["target"] as? [String:String])
+            let receipt = try wire(["ok":true,"requestId":"fixture","data":["operation":[
+                "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+                "id":target["id"]!,"operationId":op,"requestSha256":digest,"updatedAt":updated,
+                "bodyRevision":current["bodyRevision"]!,"attachmentRevision":counter,"expiresAt":issued+86400,
+                "action":action,"attachmentId":id
+            ]]])
+            fileReceipt = receipt.body;fileOperation = op;fileHash = digest
+            if mutation == "lost" || mutation == "closeUnknown" { return .init(status:503,body:Data()) }
+            if mutation == "badReceipt" {
+                return .init(status:200,body:Data(String(decoding:receipt.body,as:UTF8.self)
+                    .replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#).utf8))
+            }
+            if mutation == "heldReceipt" { await withCheckedContinuation { hold = $0 } }
+            return receipt
+        }
+        if url.path == path + "/attachments",request.httpMethod == "GET" {
+            lookups += 1
+            #expect(url.query == "entityKind=draft&folder=drafts&id=c9f134cd-1329-4166-8819-1ca5a0b90560")
+            #expect(request.httpBody == nil)
+            #expect(request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == fileOperation)
+            #expect(request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == fileHash)
+            return .init(status:200,body:try #require(fileReceipt))
+        }
+        if url.path == path + "/attachments/export" {
+            exports += 1
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField:"Range") == nil)
+            let requestBody = try #require(request.httpBody)
+            let fields = try strictWireObject(requestBody),(_,current) = try version()
+            #expect(Set(fields.keys) == ["ownerUserId","target","revision","expectedUpdatedAt","bodyRevision","attachmentRevision","attachments","attachmentId"])
+            #expect(fields["ownerUserId"] as? String == "owner")
+            #expect(fields["target"] as? [String:String] == current["target"] as? [String:String])
+            #expect(fields["revision"] as? String == current["revision"] as? String)
+            #expect(fields["expectedUpdatedAt"] as? String == current["updatedAt"] as? String)
+            #expect(fields["bodyRevision"] as? NSObject == current["bodyRevision"] as? NSObject)
+            #expect(fields["attachmentRevision"] as? Int == current["attachmentRevision"] as? Int)
+            let samePins = fields["attachments"] as? NSArray == pins as NSArray
+            #expect(samePins)
+            #expect(fields["attachmentId"] as? String == id)
+            let name = try #require(fileName),disposition = try #require(DraftFileExport.disposition(name))
+            return .init(status:200,body:payload,fileHeaders:[
+                "content-type":"application/octet-stream","content-length":String(payload.count),
+                "content-disposition":disposition,"content-digest":"sha-256=:\(Data(SHA256.hash(data:payload)).base64EncodedString()):",
+                "x-attachment-id":id,"x-attachment-revision":"d1."+(try #require(current["revision"] as? String)),
+                "cache-control":"private, no-store","x-content-type-options":"nosniff",
+                "content-security-policy":"default-src 'none'; sandbox","referrer-policy":"no-referrer"
+            ])
+        }
+        if url.path == path,request.httpMethod == "PATCH",posts > 0 {
+            textSaves += 1
+            let frame = try #require(request.httpBody),fields = try strictWireObject(frame)
+            var (root,current) = try version()
+            #expect(fields["revision"] as? String == current["revision"] as? String)
+            #expect(fields["expectedUpdatedAt"] as? String == current["updatedAt"] as? String)
+            #expect(fields["attachmentRevision"] as? Int == current["attachmentRevision"] as? Int)
+            #expect(fields["attachmentIds"] as? [String] == pins.compactMap { $0["id"] as? String })
+            let patch = try #require(fields["patch"] as? [String:Any])
+            #expect(Set(patch.keys) == ["subject"])
+            current["subject"] = patch["subject"]
+            let op = try #require(fields["operationId"] as? String),issued = try #require(Int(op.prefix(10)))
+            let prior = try #require(current["updatedAt"] as? String),date = try #require(MailSummaryTimestamp.parse(prior))
+            let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+            let updated = format.string(from:date.addingTimeInterval(1)),digest = CreateProof.sum(frame)
+            current["revision"] = digest;current["updatedAt"] = updated;root["data"] = current
+            draft = try wire(root).body
+            let target = try #require(current["target"] as? [String:String])
+            return try wire(["ok":true,"requestId":"fixture","data":["operation":[
+                "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+                "id":target["id"]!,"operationId":op,"requestSha256":digest,"updatedAt":updated,
+                "bodyRevision":current["bodyRevision"]!,"attachmentRevision":current["attachmentRevision"]!,
+                "expiresAt":issued+86400
+            ]]])
+        }
+        if url.path == "/api/workspace/composition/v2/send/preflight",request.httpMethod == "GET" {
+            capabilityReads += 1
+            #expect(request.httpBody == nil)
+            return try wire(["ok":true,"requestId":"fixture","data":["version":2,"action":"real-send","simulation":false,"available":true]])
+        }
+        if url.path.contains("/send/") || url.path.hasSuffix("/send") {
+            Issue.record("Attachment management cannot submit a send request")
+            return .init(status:404,body:Data())
+        }
+        #expect(!url.path.contains("/attachments/"))
+        return try await base.reply(request)
+    }
+}
+
+@Test @MainActor func adoptedLocalFilesSameEditorAndOneShotRecovery() async throws {
+    for scenario in ["new","reply","forward","lost","badReceipt","badReadback","badPin","closeUnknown",
+                     "heldReceipt","heldSelection","staleBeforeConfirm","revoke","cancel"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let host = "local-file-\(UUID().uuidString.lowercased()).synthetic.example"
+        let server = AdoptedLocalFilesServer(host:host),origin = try SelfHostedOrigin("https://"+host)
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        let editor = model.composition.windowID
+        if ["reply","forward"].contains(scenario) {
+            await server.base.configureSource()
+            await model.showCountIdentities()
+            await model.showCounts(for:try #require(model.identityCounts.options.first { $0.kind == .address }))
+            await model.showIdentityMail(.inbox)
+            await model.openComposition(try #require(model.identityCounts.mail?.rows.first))
+            await model.previewComposition(scenario == "reply" ? .reply : .forward,quote:true,files:[],stamp:model.composition.stamp)
+            await model.confirmSourceDraft(try #require(model.composition.sourceReviewID))
+        } else {
+            await model.openCreation()
+            var new = DraftCreation.Fields();new.senderID = "addr";new.subject = "Sample title";new.body = "Original body"
+            new.to = [.init(email:"reader@example.test")]
+            try #require(model.reviewCreation(new));await model.confirmCreation(try #require(model.creation.review?.id))
+        }
+        try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:editor))
+        let initial = try #require(model.composition.selection), clean = Composition.Edit(initial)
+        var dirty = clean;dirty.subject += " unsaved"
+        #expect(model.beginAdoptedDraftFiles(editor:editor,edit:dirty) == nil)
+        #expect(!model.adoptedDraftFilesActive)
+        let window = try #require(model.beginAdoptedDraftFiles(editor:editor,edit:clean))
+        #expect(model.adoptedDraftFilesActive)
+        #expect(model.beginAdoptedDraftFiles(editor:editor,edit:clean) == nil)
+        #expect(!model.reviewComposition(dirty,stamp:model.composition.stamp))
+        #if FLAREMAIL_REAL_V2
+        await model.probeRealSend(window:editor)
+        #expect(model.realSend.phase == .idle)
+        #expect(await server.capabilityReads == 0)
+        #endif
+        if scenario == "forward" {
+            await model.loadForwardOriginalFiles(window:editor,edit:clean)
+            #expect(model.composition.forwardCopy.phase == .idle)
+            // A denied source-copy attempt leaves the active file sheet untouched.
+        }
+        if scenario == "heldSelection" {
+            await server.set("heldSelection")
+            let open = Task { await model.loadAdoptedDraftFiles(window:window) }
+            for _ in 0..<200 where await server.hold == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.hold != nil)
+            model.closeDraftFiles(window)
+            await server.release();await open.value
+            #expect(!model.adoptedDraftFilesActive)
+            #expect(model.composition.state == .editing)
+            #expect(await server.posts == 0)
+            continue
+        }
+        await model.loadAdoptedDraftFiles(window:window)
+        try #require(model.draftFiles.phase == .ready)
+        #expect(model.draftFiles.files.isEmpty)
+        let file = root.appending(path:"picked.txt")
+        try Data("Synthetic selected text.".utf8).write(to:file)
+        // Real scope handling stays in the existing picker; inject only an
+        // app-owned synthetic file snapshot into the same review action.
+        model.prepareFileReview(.add("picked.txt","text/plain",try DraftFileImport.snapshot(file)),window:window)
+        let review = try #require(model.draftFiles.review)
+        #expect(await server.posts == 0)
+        if scenario == "cancel" {
+            model.cancelDraftFileReview(window:window);model.closeDraftFiles(window)
+            #expect(model.composition.state == .editing)
+            #expect(model.reviewComposition(dirty,stamp:model.composition.stamp))
+            #expect(await server.posts == 0)
+            continue
+        }
+        if scenario == "revoke" {
+            model.setMailboxEditsEnabled(false)
+            await model.confirmDraftFile(review.id,window:window)
+            #expect(await server.posts == 0)
+            #expect(!model.adoptedDraftFilesActive)
+            continue
+        }
+        await server.set(scenario)
+        let ledger = try OperationLedger<FileProof>(origin:origin.url,owner:"owner",root:root)
+        if scenario == "heldReceipt" {
+            let writing = Task { await model.confirmDraftFile(review.id,window:window) }
+            for _ in 0..<200 where await server.hold == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.hold != nil)
+            model.closeDraftFiles(window)
+            #expect(model.composition.attachmentRecoveryRequired)
+            #expect(model.composition.selection == nil)
+            await server.release();await writing.value
+            #expect(try ledger.load() == review.proof)
+            await model.lookupDraftFileReceipt(window:model.draftFiles.id)
+            #expect(await server.lookups == 1)
+            #expect(try ledger.load() == nil)
+            #expect(model.composition.selection == nil)
+            continue
+        }
+        await model.confirmDraftFile(review.id,window:window)
+        if scenario == "staleBeforeConfirm" {
+            #expect(model.draftFiles.phase == .blocked)
+            #expect(await server.posts == 0)
+            #expect(try ledger.load() == nil)
+            continue
+        }
+        #expect(await server.posts == 1)
+        if ["lost","badReceipt","closeUnknown"].contains(scenario) {
+            #expect(model.draftFiles.phase == .unknown)
+            #expect(try ledger.load() == review.proof)
+            #expect(model.adoptedDraftFilesActive)
+            #expect(!model.reviewComposition(dirty,stamp:model.composition.stamp))
+            await model.confirmDraftFile(review.id,window:window)
+            #expect(await server.posts == 1)
+            if scenario == "closeUnknown" {
+                model.closeDraftFiles(window)
+                #expect(model.composition.attachmentRecoveryRequired)
+                #expect(model.composition.state == .unavailable)
+                #expect(model.composition.selection == nil)
+                await server.set("");await model.lookupDraftFileReceipt(window:model.draftFiles.id)
+                #expect(await server.lookups == 1)
+                #expect(try ledger.load() == nil)
+                #expect(model.composition.selection == nil)
+                continue
+            }
+            await server.set("");await model.lookupDraftFileReceipt(window:window)
+            #expect(await server.lookups == 1)
+        }
+        #expect(try ledger.load() == nil)
+        if ["badReadback","badPin"].contains(scenario) {
+            #expect(model.composition.state == .confirmed)
+            #expect(model.composition.selection == nil)
+            #expect(model.draftFiles.phase == .confirmed)
+            #expect(!model.draftFiles.mayReselect)
+            continue
+        }
+        try #require(model.draftFiles.phase == .ready)
+        #expect(model.draftFiles.adoptedDidChange)
+        #expect(model.composition.windowID == editor)
+        let added = try #require(model.composition.selection),picked = try #require(added.attachments.first)
+        #expect(added.reference == initial.reference)
+        #expect(added.body == initial.body)
+        #expect(added.to == initial.to)
+        #expect(picked.filename == "picked.txt")
+        #expect(!clean.hasChanges(from:added))
+        await model.previewDraftFile(picked.id,window:window)
+        #expect(model.draftFilePresentation == .text("Synthetic selected text."))
+        await model.prepareDraftFileCopy(window:window)
+        let staged = try #require(model.draftFileCopyURL(window:window))
+        #expect(try Data(contentsOf:staged) == Data("Synthetic selected text.".utf8))
+        model.dismissDraftPreview(window:window)
+        #expect(!FileManager.default.fileExists(atPath:staged.path))
+        #expect(await server.exports == 1)
+        model.renameDraftFile(picked.id,to:"renamed.txt",window:window)
+        await model.confirmDraftFile(try #require(model.draftFiles.review?.id),window:window)
+        #expect(model.draftFiles.phase == .ready)
+        #expect(model.composition.selection?.attachments.first?.filename == "renamed.txt")
+        let priorStamp = model.composition.stamp
+        model.closeDraftFiles(window)
+        #expect(!model.adoptedDraftFilesActive)
+        #expect(model.composition.state == .editing)
+        #expect(model.composition.stamp != priorStamp)
+        #if FLAREMAIL_REAL_V2
+        if scenario == "new" {
+            await model.probeRealSend(window:editor)
+            #expect(model.realSend.offersSend)
+            #expect(model.realSend.requirement == nil)
+            #expect(await server.capabilityReads == 1)
+        }
+        #endif
+        #expect(model.reviewComposition(dirty,stamp:model.composition.stamp))
+        await model.confirmComposition(try #require(model.composition.review?.id))
+        #expect(model.composition.state == .editing)
+        #expect(await server.textSaves == 1)
+        let changed = try #require(model.composition.selection)
+        #expect(changed.subject == dirty.subject)
+        #expect(changed.attachments.first?.filename == "renamed.txt")
+        let reopened = try #require(model.beginAdoptedDraftFiles(editor:editor,edit:.init(changed)))
+        await model.loadAdoptedDraftFiles(window:reopened)
+        model.removeDraftFile(picked.id,window:reopened)
+        await model.confirmDraftFile(try #require(model.draftFiles.review?.id),window:reopened)
+        #expect(model.draftFiles.phase == .ready)
+        #expect(model.composition.selection?.attachments.isEmpty == true)
+        #expect(model.composition.selection?.subject == dirty.subject)
+        model.closeDraftFiles(reopened)
+        #expect(model.composition.state == .editing)
+        #expect(model.composition.windowID == editor)
+        #expect(await server.posts == 3)
+        #if FLAREMAIL_REAL_V2
+        if scenario == "new" {
+            await model.probeRealSend(window:editor)
+            #expect(model.realSend.offersSend)
+            #expect(model.realSend.requirement == nil)
+            #expect(await server.capabilityReads == 2)
+        } else {
+            #expect(await server.capabilityReads == 0)
+        }
+        #else
+        #expect(await server.capabilityReads == 0)
+        #endif
+        #expect(try ledger.load() == nil)
+    }
+}
+
 #if FLAREMAIL_REAL_V2
 private actor ComposerRealServer {
     let upstream: UnifiedServer
