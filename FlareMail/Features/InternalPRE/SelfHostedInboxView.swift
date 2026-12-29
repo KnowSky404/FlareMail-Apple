@@ -5422,7 +5422,8 @@ private struct CompositionPanel: View {
                                 }
                             }
                             if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
-                            editor(draft,binding)
+                            editor(draft,binding).disabled(page.forwardCopy.blocksEditing)
+                            if page.hasForwardOrigin { originalFiles(draft,binding.wrappedValue) }
                         }
                     case .review:
                         if let draft = page.selection, let review = page.review { confirmation(draft, review) }
@@ -5663,6 +5664,95 @@ private struct CompositionPanel: View {
         attachments(draft.attachments)
     }
 
+    @ViewBuilder private func originalFiles(_ draft: Composition.Selection, _ localEdit: Composition.Edit) -> some View {
+        let flow = page.forwardCopy
+        Section("Original attachments") {
+            switch flow.phase {
+            case .idle, .unavailable:
+                if flow.didCopy {
+                    Label("Attachment added to draft. Nothing sent.",systemImage:"checkmark.circle")
+                        .foregroundStyle(.secondary).accessibilityIdentifier("dc-original-copied")
+                }
+                if flow.phase == .unavailable {
+                    Text("Could not verify the original attachment or this draft. No new copy was confirmed.")
+                        .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("dc-original-unavailable")
+                }
+                Button {
+                    guard current, phase == .active, !dirty else { return }
+                    task = Task { await model.loadForwardOriginalFiles(window:opening.id,edit:localEdit) }
+                } label: {
+                    Label("Choose original attachment",systemImage:"paperclip")
+                }
+                .disabled(dirty || draft.attachments.count >= 10)
+                .accessibilityIdentifier("dc-original-choose")
+                if dirty {
+                    Text("Save your draft changes before adding an original attachment.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("dc-original-dirty")
+                }
+            case .loading:
+                ProgressView()
+                Button("Cancel",role:.cancel) { cancelOriginalCopy() }
+                    .accessibilityIdentifier("dc-original-cancel")
+            case .choices:
+                if flow.rows.isEmpty { Text("No eligible original attachments.").foregroundStyle(.secondary) }
+                ForEach(Array(flow.rows.enumerated()),id:\.element.id) { index,row in
+                    Button {
+                        guard current, phase == .active, !dirty else { return }
+                        task = Task { await model.chooseForwardOriginalFile(row.id,window:opening.id,edit:localEdit) }
+                    } label: {
+                        Label {
+                            VStack(alignment:.leading) {
+                                Text(verbatim:row.filename)
+                                Text(verbatim:ByteCountFormatter.string(fromByteCount:Int64(row.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName:"doc") }
+                    }
+                    .disabled(dirty)
+                    .accessibilityIdentifier("dc-original-file-\(index)")
+                }
+                Button("Cancel",role:.cancel) { cancelOriginalCopy() }
+                    .accessibilityIdentifier("dc-original-cancel")
+            case .review:
+                if let row = flow.selected, let review = flow.reviewID {
+                    LabeledContent("Attachment") {
+                        VStack(alignment:.trailing) {
+                            Text(verbatim:row.filename)
+                            Text(verbatim:ByteCountFormatter.string(fromByteCount:Int64(row.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("Copy only this attachment to this draft. Nothing is sent.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Add to draft") {
+                        guard current, phase == .active, !dirty else { return }
+                        task = Task { await model.confirmForwardCopy(review,window:opening.id,edit:localEdit) }
+                    }.disabled(dirty).accessibilityIdentifier("dc-original-confirm")
+                    if dirty {
+                        Text("Cancel and save your draft changes before continuing.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Button("Cancel",role:.cancel) { cancelOriginalCopy() }
+                    .accessibilityIdentifier("dc-original-cancel")
+            case .submitting:
+                ProgressView("Checking attachment copy…")
+            case .unknown:
+                Text("The result is unknown. Do not repeat this operation.")
+                    .accessibilityIdentifier("dc-original-unknown")
+                Button("Check receipt") {
+                    guard current, phase == .active else { return }
+                    task = Task { await model.lookupForwardCopy(window:opening.id) }
+                }.accessibilityIdentifier("dc-original-lookup")
+            }
+        }
+    }
+
+    private func cancelOriginalCopy() {
+        task?.cancel()
+        task = nil
+        model.cancelForwardCopy(window:opening.id)
+    }
+
     private func fileInfo(_ file: Composition.File) -> some View {
         VStack(alignment:.leading) {
             Text(verbatim:file.filename)
@@ -5673,7 +5763,18 @@ private struct CompositionPanel: View {
 
     @ViewBuilder private func attachments(_ files: [Composition.File]) -> some View {
         if !files.isEmpty {
-            Section("Attachment references only") { ForEach(files) { fileInfo($0) } }
+            if page.isAdoptedDraft {
+                Section("Draft attachments") {
+                    ForEach(files) { file in
+                        Label {
+                            VStack(alignment:.leading) {
+                                Text(verbatim:file.filename)
+                                Text(verbatim:ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName:"paperclip") }
+                    }
+                }
+            } else { Section("Attachment references only") { ForEach(files) { fileInfo($0) } } }
         }
     }
 
@@ -5735,7 +5836,7 @@ private struct CompositionPanel: View {
             #if FLAREMAIL_DRAFT_SIMULATION
             Text("A simulated forward starts without recipients. Include plain text only. Add sample files after saving.")
             #else
-            Text("Forward starts without recipients. Choose text or up to three file references.")
+            Text("Forward starts without recipients. Save verified text as a draft to choose original attachments there. File references below stay preview-only.")
             if source.supportsFiles {
                 ForEach(source.attachments.filter(\.canReference)) { file in
                     Button {

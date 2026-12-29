@@ -625,6 +625,8 @@ public struct Composition: Sendable {
         let window, generation, grant: UUID
     }
     var adoptedForwardOrigin: AdoptedForwardOrigin?
+    public internal(set) var forwardCopy = ForwardCopyFlow()
+    public var hasForwardOrigin: Bool { adoptedForwardOrigin != nil }
     var sourceCreationMode: Mode?
     public var sourceReviewID: UUID? { sourceReview?.id }
     public var isAdoptedDraft: Bool { source?.createdBinding != nil }

@@ -1924,4 +1924,403 @@ private actor FileServer {
         #expect(try Data(contentsOf:provider) == filePayload)
     }
 }
+
+/// Actual adopted-editor integration drives the authenticated actor using a
+/// local synthetic server only. No source file bytes or fallback routes.
+private actor ForwardCopyModelServer {
+    let base: UnifiedServer
+    let path = "/api/workspace/composition/v1"
+    let pin: [String:Any] = ["id":"original-image","filename":"diagram.png","contentType":"image/png","size":128,
+                            "sha256":String(repeating:"b",count:64)]
+    let copiedID = "d9f134cd-1329-4166-8819-1ca5a0b90560"
+    let sent: Bool
+    let sourceRevision: String
+    var reads = 0, pins = 0, copies = 0, lookups = 0, sentCreates = 0
+    var mutation = ""
+    var draft: Data?
+    var receipt: Data?
+    var copyCommand: Data?
+    var waiting: CheckedContinuation<Void,Never>?
+    init(host: String, sent: Bool = false) {
+        base = UnifiedServer(host:host)
+        self.sent = sent
+        sourceRevision = sent ? "dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77" :
+            "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6"
+    }
+    func set(_ value: String) { mutation = value }
+    func resume() { waiting?.resume();waiting = nil }
+    private func ok(_ value: [String:Any]) throws -> PREPasswordSession.Reply {
+        .init(status:200,body:try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys,.withoutEscapingSlashes]))
+    }
+
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        #expect(url.host == base.host)
+        let source: [String:String] = ["entityKind":sent ? "message" : "inbound","id":sent ? "sent-1" : "email:mail-1",
+            "folder":sent ? "sent" : "inbox","addressId":"addr","domainId":"domain"]
+        if url.path == "/api/workspace/mailbox",url.query?.contains("identity=address") == true {
+            let wire = sent ? sentDC.replacingOccurrences(of:"sent.1",with:"sent-1") : inboxDC
+            return .init(status:200,body:bytes(wire.replacingOccurrences(of:#""hasAttachments":false"#,with:#""hasAttachments":true"#)))
+        }
+        if sent, url.path == "/api/workspace/messages/sent-1/body" {
+            #expect(request.httpMethod == "GET")
+            #expect(url.query == "entityKind=message&folder=sent")
+            #expect(request.httpBody == nil)
+            reads += 1
+            var file = pin
+            file["inline"] = false;file["contentId"] = NSNull();file["state"] = "ready";file["disposition"] = "attachment"
+            file["downloadUrl"] = "/api/workspace/messages/sent-1/attachments/original-image"
+            return try ok(["ok":true,"requestId":"fixture","data":["id":"sent-1","ownerUserId":"owner",
+                "entityKind":"message","folder":"sent","body":"Synthetic sent body","bodyState":"text","attachments":[file]]])
+        }
+        if sent, url.path == path + "/reply/availability" { return .init(status:404,body:Data()) }
+        if sent, [path+"/preview",path+"/create/from-source"].contains(url.path) {
+            let body = try #require(request.httpBody), input = try strictWireObject(body)
+            #expect(request.httpMethod == "POST")
+            #expect(input["ownerUserId"] as? String == "owner")
+            #expect(input["target"] as? [String:String] == source)
+            #expect(input["revision"] as? String == sourceRevision)
+            #expect(input["mode"] as? String == "forward")
+            #expect(input["includeText"] as? Bool == true)
+            #expect((input["attachments"] as? [Any])?.isEmpty == true)
+            let preview = bytes(sentforwardDC.replacingOccurrences(of:"sent.1",with:"sent-1"))
+            if url.path == path + "/preview" {
+                return .init(status:200,body:preview)
+            }
+            sentCreates += 1
+            #expect(sentCreates == 1)
+            // Independent UTF-8 length-framing vector with the exact typed Sent ID.
+            #expect(input["candidateDigest"] as? String == "3ebedc9973ac4bfa5134185a822da904a93bedb7879b6de1841248a34be12cf8")
+            let op = try #require(input["operationId"] as? String), issued = try #require(Int(op.prefix(10)))
+            let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+            let updated = format.string(from:Date()), id = "c9f134cd-1329-4166-8819-1ca5a0b90560"
+            let previewValues = try checkedWireObject(preview)
+            let candidate = try #require((previewValues["data"] as? [String:Any])?["draft"] as? [String:Any])
+            var current = try checkedWireObject(bytes(draftSelectionDC)), fields = try #require(current["data"] as? [String:Any])
+            fields["target"] = ["entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain"]
+            fields["updatedAt"] = updated;fields["bodyRevision"] = NSNull();fields["attachmentRevision"] = 0
+            fields["hasBcc"] = false
+            for key in ["subject","body","to","cc"] { fields[key] = candidate[key] }
+            current["data"] = fields
+            draft = try ok(current).body
+            return try ok(["ok":true,"requestId":"fixture","data":["operation":["version":1,"action":"create",
+                "outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":id,
+                "operationId":op,"requestSha256":CreateProof.sum(body),"updatedAt":updated,"bodyRevision":NSNull(),
+                "attachmentRevision":0,"expiresAt":issued+86400]]])
+        }
+        if url.path == "/api/workspace/messages/email:mail-1/detail" {
+            #expect(request.httpMethod == "GET")
+            #expect(url.query == "attachmentScope=inbox-v3")
+            #expect(request.httpBody == nil)
+            reads += 1
+            if mutation == "heldReader" { await withCheckedContinuation { waiting = $0 } }
+            let scope: [String:Any] = ["version":3,"ownerUserId":"owner","id":"email:mail-1","entityKind":"inbound",
+                "folder":"inbox","status":"active","recipientAddressId":"addr","domainId":"domain",
+                "envelopeRecipient":"owner@example.test","sentAt":"2026-08-20T00:00:00Z","messageRevision":String(repeating:"a",count:64)]
+            var image: [String:Any] = pin
+            image.removeValue(forKey:"sha256")
+            image["inline"] = false;image["contentId"] = NSNull();image["inboxRevision"] = NSNull()
+            image["downloadUrl"] = "/api/workspace/messages/email%3Amail-1/attachments/original-image"
+            if mutation == "readerDrift" { image["filename"] = "other.png" }
+            return try ok(["ok":true,"requestId":"fixture","data":["detail":[
+                "inboxScope":scope,"date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>",
+                "envelopeRecipient":"owner@example.test","recipientAddressId":"addr","attachments":[image]
+            ]]])
+        }
+        if url.path == path + "/selection",let bytes = request.httpBody,
+           let values = try checkedWireObject(bytes)["target"] as? [String:String] {
+            if values == source, mutation == "sourceDrift" {
+                return .init(status:200,body:Data(inboxSelectionDC.replacingOccurrences(of:sourceRevision,with:String(repeating:"c",count:64)).utf8))
+            }
+            if values == source, sent {
+                return .init(status:200,body:Data(sentSelectionDC.replacingOccurrences(of:"sent.1",with:"sent-1").utf8))
+            }
+            if values["entityKind"] == "draft" {
+                if let draft, receipt != nil || sent {
+                    var root = try checkedWireObject(draft), data = try #require(root["data"] as? [String:Any])
+                    if mutation == "badReadback" { data["body"] = "Changed after copy" }
+                    if mutation == "badFileReadback" {
+                        var files = try #require(data["attachments"] as? [[String:Any]])
+                        files[0]["sha256"] = String(repeating:"f",count:64);data["attachments"] = files
+                    }
+                    root["data"] = data
+                    return try ok(root)
+                }
+                let response = try await base.reply(request)
+                draft = response.body
+                if mutation == "draftDrift" {
+                    var root = try checkedWireObject(response.body),data = try #require(root["data"] as? [String:Any])
+                    data["body"] = "Other unsaved body";root["data"] = data
+                    return try ok(root)
+                }
+                return response
+            }
+        }
+        if url.path == path + "/attachments/copy/selection" {
+            pins += 1
+            #expect(request.httpMethod == "POST")
+            #expect(url.query == nil)
+            let wire = try #require(request.httpBody), data = try strictWireObject(wire)
+            #expect(Set(data.keys) == ["ownerUserId","target","revision","attachmentId"])
+            #expect(data["ownerUserId"] as? String == "owner")
+            #expect(data["target"] as? [String:String] == source)
+            #expect(data["revision"] as? String == sourceRevision)
+            #expect(data["attachmentId"] as? String == "original-image")
+            let rev = "fc1." + String(repeating:mutation == "pinDrift" ? "d" : "c",count:64)
+            if mutation == "heldPin" { await withCheckedContinuation { waiting = $0 } }
+            return try ok(["ok":true,"requestId":"fixture","data":["version":1,"ownerUserId":"owner",
+                "target":source,"revision":sourceRevision,"attachment":pin,"copyRevision":rev]])
+        }
+        if url.path == path + "/attachments/copy" {
+            copies += 1
+            #expect(request.httpMethod == "POST")
+            #expect(url.query == nil)
+            #expect(copies == 1)
+            let wire = try #require(request.httpBody), data = try strictWireObject(wire)
+            #expect(Set(data.keys) == ["ownerUserId","target","revision","expectedUpdatedAt","bodyRevision",
+                "attachmentRevision","attachments","source","operationId","confirm"])
+            var root = try checkedWireObject(try #require(draft)), current = try #require(root["data"] as? [String:Any])
+            #expect(data["ownerUserId"] as? String == "owner")
+            #expect(data["target"] as? [String:String] == current["target"] as? [String:String])
+            #expect(data["revision"] as? String == current["revision"] as? String)
+            #expect(data["expectedUpdatedAt"] as? String == current["updatedAt"] as? String)
+            #expect(data["bodyRevision"] as? NSObject == current["bodyRevision"] as? NSObject)
+            #expect(data["attachmentRevision"] as? Int == current["attachmentRevision"] as? Int)
+            #expect(data["attachments"] as? NSArray == current["attachments"] as? NSArray)
+            #expect(data["confirm"] as? Bool == true)
+            let sourceBody = try #require(data["source"] as? [String:Any])
+            #expect(Set(sourceBody.keys) == ["target","revision","attachment","copyRevision"])
+            #expect(sourceBody["target"] as? [String:String] == source)
+            #expect(sourceBody["revision"] as? String == sourceRevision)
+            let sameSourcePin = sourceBody["attachment"] as? NSDictionary == pin as NSDictionary
+            #expect(sameSourcePin)
+            #expect(sourceBody["copyRevision"] as? String == "fc1." + String(repeating:"c",count:64))
+            let op = try #require(data["operationId"] as? String), issued = try #require(Int(op.prefix(10)))
+            let target = try #require(data["target"] as? [String:String])
+            let dateText = try #require(current["updatedAt"] as? String)
+            let date = try #require(MailSummaryTimestamp.parse(dateText))
+            let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+            let updated = format.string(from:date.addingTimeInterval(1))
+            var added = pin;added["id"] = copiedID
+            var files = try #require(current["attachments"] as? [[String:Any]])
+            files.append(added)
+            let counter = try #require(current["attachmentRevision"] as? Int) + 1
+            current["attachmentRevision"] = counter;current["attachments"] = files
+            current["revision"] = CreateProof.sum(wire);current["updatedAt"] = updated
+            root["data"] = current
+            draft = try ok(root).body
+            let confirmed = try ok(["ok":true,"requestId":"fixture","data":["operation":[
+                "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+                "id":target["id"]!,"operationId":op,"requestSha256":CreateProof.sum(wire),"updatedAt":updated,
+                "bodyRevision":data["bodyRevision"]!,"attachmentRevision":counter,"expiresAt":issued+86400,
+                "action":"add","attachmentId":copiedID
+            ]]])
+            receipt = confirmed.body;copyCommand = wire
+            if mutation == "lost" { return .init(status:503,body:Data()) }
+            if mutation == "badReceipt" {
+                return .init(status:200,body:bytes(String(decoding:confirmed.body,as:UTF8.self)
+                    .replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)))
+            }
+            return confirmed
+        }
+        if url.path == path + "/attachments",request.httpMethod == "GET" {
+            lookups += 1
+            #expect(request.httpBody == nil)
+            #expect(url.query == "entityKind=draft&folder=drafts&id=c9f134cd-1329-4166-8819-1ca5a0b90560")
+            let body = try #require(copyCommand),fields = try strictWireObject(body)
+            #expect(request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == fields["operationId"] as? String)
+            #expect(request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == CreateProof.sum(body))
+            return .init(status:200,body:try #require(receipt))
+        }
+        #expect(!url.path.contains("/attachments/"))
+        #expect(url.path != path + "/send" && !url.path.contains("/send/"))
+        return try await base.reply(request)
+    }
+}
+
+@Test @MainActor func adoptedForwardCopyRequiresExplicitFreshChoiceAndOneShotReceipt() async throws {
+    for scenario in ["success","cancel","readerDrift","sourceDrift","pinDrift","draftDrift","lost","badReceipt",
+                     "badReadback","badFileReadback","heldPin","heldReader","foreignPending","revoke"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let host = "copy-\(scenario.lowercased())-\(UUID().uuidString.lowercased()).synthetic.example"
+        let server = ForwardCopyModelServer(host:host), origin = try SelfHostedOrigin("https://"+host)
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        await server.base.configureSource()
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first { $0.kind == .address })
+        await model.showCounts(for:option);await model.showIdentityMail(.inbox)
+        await model.openComposition(try #require(model.identityCounts.mail?.rows.first))
+        await model.previewComposition(.forward,quote:true,files:[],stamp:model.composition.stamp)
+        await model.confirmSourceDraft(try #require(model.composition.sourceReviewID))
+        let window = model.composition.windowID
+        try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:window))
+        let draft = try #require(model.composition.selection), clean = Composition.Edit(draft)
+        #expect(model.composition.hasForwardOrigin)
+        #expect(model.composition.forwardCopy.phase == .idle)
+        #expect(draft.attachments.isEmpty)
+        #expect(await server.copies == 0)
+        var dirty = clean;dirty.subject = "Unsaved local changes"
+        await model.loadForwardOriginalFiles(window:window,edit:dirty)
+        #expect(model.composition.forwardCopy.phase == .idle)
+        #expect(await server.reads == 0)
+        if scenario == "heldReader" {
+            await server.set("heldReader")
+            let task = Task { await model.loadForwardOriginalFiles(window:window,edit:clean) }
+            for _ in 0..<200 where await server.waiting == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.waiting != nil)
+            model.cancelForwardCopy(window:window)
+            await server.resume();await task.value
+            #expect(model.composition.forwardCopy.phase == .idle)
+            #expect(await server.pins == 0)
+            #expect(await server.copies == 0)
+            continue
+        }
+        await model.loadForwardOriginalFiles(window:window,edit:clean)
+        try #require(model.composition.forwardCopy.phase == .choices)
+        #expect(await server.pins == 0)
+        #expect(await server.copies == 0)
+        #expect(!model.reviewComposition(dirty,stamp:model.composition.stamp))
+        let row = try #require(model.composition.forwardCopy.rows.first)
+        #expect(row.filename == "diagram.png")
+        #expect(row.size == 128)
+        await model.chooseForwardOriginalFile(UUID(),window:window,edit:clean)
+        #expect(await server.pins == 0)
+        await model.chooseForwardOriginalFile(row.id,window:window,edit:dirty)
+        #expect(await server.pins == 0)
+        if scenario == "heldPin" {
+            await server.set("heldPin")
+            let task = Task { await model.chooseForwardOriginalFile(row.id,window:window,edit:clean) }
+            for _ in 0..<200 where await server.waiting == nil { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.waiting != nil)
+            model.setMailboxEditsEnabled(false)
+            await server.resume();await task.value
+            #expect(!model.composition.hasForwardOrigin)
+            #expect(await server.copies == 0)
+            continue
+        }
+        await model.chooseForwardOriginalFile(row.id,window:window,edit:clean)
+        try #require(model.composition.forwardCopy.phase == .review)
+        let review = try #require(model.composition.forwardCopy.review)
+        #expect(await server.pins == 1)
+        #expect(await server.copies == 0)
+        await model.confirmForwardCopy(review.id,window:window,edit:dirty)
+        #expect(model.composition.forwardCopy.phase == .review)
+        #expect(await server.copies == 0)
+        if scenario == "cancel" {
+            model.cancelForwardCopy(window:window)
+            #expect(model.composition.forwardCopy.phase == .idle)
+            #expect(!model.composition.forwardCopy.blocksEditing)
+            #expect(model.reviewComposition(dirty,stamp:model.composition.stamp))
+            #expect(await server.copies == 0);continue
+        }
+        if scenario == "revoke" {
+            model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
+            await model.confirmForwardCopy(review.id,window:window,edit:clean)
+            #expect(await server.copies == 0)
+            #expect(!model.composition.hasForwardOrigin)
+            continue
+        }
+        let ledger = try OperationLedger<FileProof>(origin:origin.url,owner:"owner",root:root)
+        if scenario == "foreignPending" { try ledger.reserve(review.proof) }
+        await server.set(scenario)
+        await model.confirmForwardCopy(review.id,window:window,edit:clean)
+        if ["readerDrift","sourceDrift","pinDrift","draftDrift","foreignPending"].contains(scenario) {
+            #expect(await server.copies == 0)
+            #expect(model.composition.forwardCopy.phase == .unavailable)
+            #expect((try ledger.load() != nil) == (scenario == "foreignPending"))
+            continue
+        }
+        #expect(await server.copies == 1)
+        if ["lost","badReceipt"].contains(scenario) {
+            #expect(model.composition.forwardCopy.phase == .unknown)
+            #expect(model.composition.forwardCopy.blocksEditing)
+            #expect(try ledger.load() == review.proof)
+            let marker = try JSONEncoder().encode(review.proof)
+            #expect(!String(decoding:marker,as:UTF8.self).contains("diagram.png"))
+            #expect(!model.reviewComposition(dirty,stamp:model.composition.stamp))
+            await model.confirmForwardCopy(review.id,window:window,edit:clean)
+            #expect(await server.copies == 1)
+            await server.set("");await model.lookupForwardCopy(window:window)
+            #expect(await server.lookups == 1)
+        }
+        #expect(try ledger.load() == nil)
+        if ["badReadback","badFileReadback"].contains(scenario) {
+            #expect(model.composition.state == .confirmed)
+            #expect(model.composition.selection == nil)
+            #expect(await server.copies == 1)
+            #expect(await server.lookups == 0)
+            continue
+        }
+        #expect(model.composition.state == .editing)
+        #expect(model.composition.windowID == window)
+        #expect(model.composition.forwardCopy.phase == .idle)
+        #expect(model.composition.forwardCopy.didCopy)
+        let fresh = try #require(model.composition.selection)
+        #expect(fresh.reference == draft.reference)
+        #expect(fresh.revision != draft.revision)
+        #expect(fresh.body == draft.body)
+        #expect(fresh.to == draft.to)
+        #expect(fresh.attachments.count == 1)
+        #expect(fresh.attachments.first?.filename == "diagram.png")
+        #expect(!clean.hasChanges(from:fresh))
+        #expect(model.reviewComposition(dirty,stamp:model.composition.stamp))
+        #expect(await server.copies == 1)
+        #expect(await server.base.patchCount == 0)
+    }
+}
+
+@Test @MainActor func adoptedSentForwardCopiesOnlyExplicitVerifiedFile() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:root) }
+    let host = "sent-copy-\(UUID().uuidString.lowercased()).synthetic.example"
+    let server = ForwardCopyModelServer(host:host,sent:true), origin = try SelfHostedOrigin("https://"+host)
+    let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+    let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+    await model.signIn(username:"fixture",password:"synthetic-only")
+    model.setMailboxEditsEnabled(true)
+    await model.showCountIdentities()
+    let option = try #require(model.identityCounts.options.first { $0.kind == .address })
+    await model.showCounts(for:option);await model.showIdentityMail(.sent)
+    let sourceRow = try #require(model.identityCounts.mail?.rows.first)
+    #expect(sourceRow.compositionSource?.target.folder == "sent")
+    await model.openComposition(sourceRow)
+    await model.previewComposition(.forward,quote:true,files:[],stamp:model.composition.stamp)
+    await model.confirmSourceDraft(try #require(model.composition.sourceReviewID))
+    let window = model.composition.windowID
+    try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:window))
+    let previous = try #require(model.composition.selection), edit = Composition.Edit(previous)
+    #expect(previous.subject == "Fwd: Sent tickets")
+    #expect(model.composition.adoptedForwardOrigin?.source.target.id == "sent-1")
+    #expect(previous.attachments.isEmpty)
+    #expect(await server.reads == 0)
+    #expect(await server.copies == 0)
+    await model.loadForwardOriginalFiles(window:window,edit:edit)
+    let row = try #require(model.composition.forwardCopy.rows.first)
+    #expect(row.filename == "diagram.png")
+    #expect(await server.pins == 0)
+    await model.chooseForwardOriginalFile(row.id,window:window,edit:edit)
+    let review = try #require(model.composition.forwardCopy.review)
+    #expect(review.original.choice.target.folder == "sent")
+    #expect(review.original.choice.target.id == "sent-1")
+    #expect(review.original.choice.sha256 == review.original.attachment.sha256)
+    #expect(await server.copies == 0)
+    await model.confirmForwardCopy(review.id,window:window,edit:edit)
+    let current = try #require(model.composition.selection)
+    #expect(model.composition.state == .editing)
+    #expect(model.composition.windowID == window)
+    #expect(model.composition.forwardCopy.didCopy)
+    #expect(current.attachments.first?.filename == "diagram.png")
+    #expect(current.reference == previous.reference)
+    #expect(!edit.hasChanges(from:current))
+    #expect(await server.sentCreates == 1)
+    #expect(await server.reads == 3)
+    #expect(await server.pins == 2)
+    #expect(await server.copies == 1)
+    #expect(await server.lookups == 0)
+}
+
 #endif

@@ -2256,12 +2256,13 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
                                                   enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false,
-                                                  draftPreview: Bool = false, unifiedCompose: Bool = false) throws -> XCUIApplication {
+                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         if singleReply { app.launchArguments.append("--fixture-single-reply") }
         if readerReply { app.launchArguments.append("--fixture-reader-reply") }
         if historicalReply { app.launchArguments.append("--fixture-historical-reply") }
         if unifiedCompose { app.launchArguments.append("--fixture-unified-compose") }
+        if forwardCopy { app.launchArguments.append("--fixture-forward-copy") }
         if composition { app.launchArguments.append("--fixture-composition") }
         if draftFiles { app.launchArguments.append("--fixture-draft-files") }
         if draftPreview { app.launchArguments.append("--fixture-draft-files-preview") }
@@ -2323,8 +2324,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         item.tap()
     }
 
-    @MainActor private func compositionApp(_ folder: String, singleReply: Bool = false, unifiedCompose: Bool = false) throws -> XCUIApplication {
-        let app = try launchEditableFixture(audit: true, composition: true, singleReply: singleReply, unifiedCompose:unifiedCompose)
+    @MainActor private func compositionApp(_ folder: String, singleReply: Bool = false, unifiedCompose: Bool = false,
+                                           forwardCopy: Bool = false) throws -> XCUIApplication {
+        let app = try launchEditableFixture(audit: true, composition: true, singleReply: singleReply,
+                                            unifiedCompose:unifiedCompose,forwardCopy:forwardCopy)
         selectWorkspaceTab(app, "Mail")
         for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-" + folder,"dc-open"] {
             try compositionTap(app,id)
@@ -2960,6 +2963,84 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(button.exists && button.isHittable ? button : nil)
         button.tap();app.alerts.buttons["Create draft"].tap()
         try editUnifiedDraft(app,expected:"Fwd: Field notes",forward:true)
+    }
+
+    @MainActor func testUnifiedForwardOriginalCopyExplicitAndReceiptRecovery() throws {
+        let app = try compositionApp("inbox",unifiedCompose:true,forwardCopy:true)
+        try compositionTap(app,"Forward")
+        let quote = app.switches["dc-quote"].switches.firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout:8));quote.tap()
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        let create = app.buttons["dc-create"], bar = app.navigationBars["Draft preparation"]
+        for _ in 0..<6 {
+            if create.exists && create.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:330)).press(forDuration:0.08,thenDragTo:anchor.withOffset(CGVector(dx:0,dy:32)))
+        }
+        _ = try XCTUnwrap(create.exists && create.isHittable ? create : nil)
+        create.tap();app.alerts.buttons["Create draft"].tap()
+        XCTAssertTrue(app.staticTexts["dc-adopted"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.navigationBars["Edit draft"].exists)
+        func reveal(_ item: XCUIElement, towardBottom: Bool = true) throws {
+            _ = try XCTUnwrap(revealEditDraftControl(app,item,towardBottom:towardBottom) ? item : nil)
+        }
+        func tap(_ id: String, towardBottom: Bool = true) throws {
+            let control = app.buttons[id]
+            try reveal(control,towardBottom:towardBottom)
+            XCTAssertTrue(control.isEnabled)
+            control.tap()
+        }
+        let subject = app.textFields["dc-subject"], choose = app.buttons["dc-original-choose"]
+        try reveal(subject)
+        XCTAssertEqual(subject.value as? String,"Fwd: Field notes")
+        subject.tap();subject.typeText(" plus")
+        let dirty = app.staticTexts["dc-original-dirty"]
+        try reveal(dirty)
+        XCTAssertTrue(choose.exists && !choose.isEnabled)
+        XCTAssertFalse(app.buttons["dc-original-confirm"].exists)
+        try tapEditDraftReview(app)
+        try compositionTap(app,"dc-confirm")
+        XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
+        try tap("dc-original-choose")
+        let original = app.buttons["dc-original-file-0"]
+        try reveal(original)
+        XCTAssertTrue(original.label.contains("diagram.png"))
+        XCTAssertFalse(app.buttons["dc-original-confirm"].exists)
+        try tap("dc-original-cancel")
+        try tap("dc-original-choose")
+        try tap("dc-original-file-0")
+        let confirm = app.buttons["dc-original-confirm"]
+        try reveal(confirm)
+        XCTAssertTrue(confirm.isEnabled && !app.buttons["Send"].exists)
+        let reviewed = XCTAttachment(screenshot:app.screenshot())
+        reviewed.name = "One original attachment — explicit review"
+        reviewed.lifetime = .keepAlways;add(reviewed)
+        confirm.tap()
+        let unknown = app.staticTexts["dc-original-unknown"]
+        try reveal(unknown)
+        XCTAssertFalse(app.buttons["dc-original-confirm"].exists)
+        try tap("dc-original-lookup")
+        let copied = app.descendants(matching:.any).matching(identifier:"dc-original-copied").firstMatch
+        try reveal(copied)
+        let added = app.staticTexts["diagram.png"].firstMatch
+        try reveal(added,towardBottom:false)
+        XCTAssertTrue(app.navigationBars["Edit draft"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        let visible = XCTAttachment(screenshot:app.screenshot())
+        visible.name = "Same draft — verified copied attachment"
+        visible.lifetime = .keepAlways;add(visible)
+        try reveal(subject,towardBottom:false)
+        XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus")
+        subject.tap();subject.typeText(" again")
+        try tapEditDraftReview(app)
+        try compositionTap(app,"dc-confirm")
+        XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
+        try reveal(subject)
+        XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus again")
+        try reveal(added)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        try compositionTap(app,"dc-close")
     }
 
     // On iPad the short Organize sheet can virtualize the second row when the

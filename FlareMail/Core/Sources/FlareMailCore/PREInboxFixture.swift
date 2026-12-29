@@ -1503,6 +1503,98 @@ private actor CompositionFixture {
     private var unifiedReceipt: Data?
     private var unifiedRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
 
+    private var forwardCopyFixture: Bool { ProcessInfo.processInfo.arguments.contains("--fixture-forward-copy") }
+    private var forwardCopied = [[String:Any]]()
+    private var forwardReceipt: (op:String,hash:String,data:Data)?
+    private var forwardReads = 0, forwardPins = 0
+    private let forwardTarget = ["entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"]
+    private let forwardSourceRevision = "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6"
+    private let forwardPin: [String:Any] = ["id":"original-image","filename":"diagram.png","contentType":"image/png",
+        "size":128,"sha256":String(repeating:"b",count:64)]
+    private var forwardCopyRevision: String { "fc1."+String(repeating:"c",count:64) }
+
+    private func forwardResponse(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard forwardCopyFixture, ProcessInfo.processInfo.arguments.contains("--fixture-unified-compose"),
+              let url = request.url else { return nil }
+        let path = "/api/workspace/composition/v1"
+        let invalid = PREPasswordSession.Reply(status:400,body:Data())
+        func wire(_ value: [String:Any]) -> PREPasswordSession.Reply {
+            guard let bytes = try? JSONSerialization.data(withJSONObject:value) else { return invalid }
+            return .init(status:200,body:bytes)
+        }
+        if url.path == "/api/workspace/messages/email:mail-1/detail" {
+            guard request.httpMethod == "GET", url.query == "attachmentScope=inbox-v3", request.httpBody == nil,
+                  unifiedReceipt != nil else { return invalid }
+            forwardReads += 1
+            let scope: [String:Any] = ["version":3,"ownerUserId":"owner","id":"email:mail-1","entityKind":"inbound",
+                "folder":"inbox","status":"active","recipientAddressId":"addr","domainId":"domain",
+                "envelopeRecipient":"owner@example.test","sentAt":"2026-08-20T00:00:00Z","messageRevision":String(repeating:"a",count:64)]
+            var file = forwardPin;file.removeValue(forKey:"sha256")
+            file["inline"] = false;file["contentId"] = NSNull();file["inboxRevision"] = NSNull()
+            file["downloadUrl"] = "/api/workspace/messages/email%3Amail-1/attachments/original-image"
+            return wire(["ok":true,"requestId":"ui","data":["detail":[
+                "inboxScope":scope,"date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>",
+                "envelopeRecipient":"owner@example.test","recipientAddressId":"addr","attachments":[file]
+            ]]])
+        }
+        if url.path == path + "/attachments/copy/selection" {
+            guard request.httpMethod == "POST", url.query == nil, forwardReads >= 2,
+                  let bytes = request.httpBody, let data = try? strictWireObject(bytes),
+                  Set(data.keys) == ["ownerUserId","target","revision","attachmentId"],
+                  data["ownerUserId"] as? String == "owner", data["target"] as? [String:String] == forwardTarget,
+                  data["revision"] as? String == forwardSourceRevision, data["attachmentId"] as? String == "original-image"
+            else { return invalid }
+            forwardPins += 1
+            return wire(["ok":true,"requestId":"ui","data":["version":1,"ownerUserId":"owner",
+                "target":forwardTarget,"revision":forwardSourceRevision,"attachment":forwardPin,"copyRevision":forwardCopyRevision]])
+        }
+        if url.path == path + "/attachments/copy" {
+            guard request.httpMethod == "POST", url.query == nil, forwardReads >= 3, forwardPins >= 2,
+                  forwardReceipt == nil, forwardCopied.isEmpty,
+                  let bytes = request.httpBody, let data = try? strictWireObject(bytes),
+                  Set(data.keys) == ["ownerUserId","target","revision","expectedUpdatedAt","bodyRevision","attachmentRevision",
+                                    "attachments","source","operationId","confirm"],
+                  data["ownerUserId"] as? String == "owner", data["confirm"] as? Bool == true,
+                  data["target"] as? [String:String] == ["entityKind":"draft","id":"c9f134cd-1329-4166-8819-1ca5a0b90560",
+                                                         "folder":"drafts","addressId":"addr","domainId":"domain"],
+                  data["revision"] as? String == unifiedRevision, data["attachmentRevision"] as? Int == 0,
+                  (data["attachments"] as? [Any])?.isEmpty == true,
+                  let source = data["source"] as? [String:Any], Set(source.keys) == ["target","revision","attachment","copyRevision"],
+                  source["target"] as? [String:String] == forwardTarget, source["revision"] as? String == forwardSourceRevision,
+                  source["attachment"] as? NSDictionary == forwardPin as NSDictionary,
+                  source["copyRevision"] as? String == forwardCopyRevision,
+                  let previous = unifiedReceipt, let root = try? strictWireObject(previous),
+                  let operation = (root["data"] as? [String:Any])?["operation"] as? [String:Any],
+                  data["expectedUpdatedAt"] as? String == operation["updatedAt"] as? String,
+                  data["bodyRevision"] as? NSObject == operation["bodyRevision"] as? NSObject,
+                  let date = (operation["updatedAt"] as? String).flatMap(MailSummaryTimestamp.parse),
+                  let op = data["operationId"] as? String, let issued = Int(op.prefix(10))
+            else { return invalid }
+            let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+            let hash = CreateProof.sum(bytes), id = "d9f134cd-1329-4166-8819-1ca5a0b90560"
+            let response = wire(["ok":true,"requestId":"ui","data":["operation":[
+                "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+                "id":"c9f134cd-1329-4166-8819-1ca5a0b90560","operationId":op,"requestSha256":hash,
+                "updatedAt":format.string(from:date.addingTimeInterval(1)),"bodyRevision":operation["bodyRevision"] ?? NSNull(),
+                "attachmentRevision":1,"expiresAt":issued+86400,"action":"add","attachmentId":id
+            ]]])
+            guard response.status == 200 else { return invalid }
+            var copied = forwardPin;copied["id"] = id;forwardCopied = [copied]
+            forwardReceipt = (op,hash,response.body);unifiedReceipt = response.body;unifiedRevision = hash
+            // Simulate a lost response after commit, never a second write.
+            return .init(status:503,body:Data())
+        }
+        if url.path == path + "/attachments",request.httpMethod == "GET" {
+            guard url.query == "entityKind=draft&folder=drafts&id=c9f134cd-1329-4166-8819-1ca5a0b90560",
+                  let receipt = forwardReceipt,request.httpBody == nil,
+                  request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == receipt.op,
+                  request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == receipt.hash
+            else { return invalid }
+            return .init(status:200,body:receipt.data)
+        }
+        return nil
+    }
+
     private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
     private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
     private let draftsDC = #"{"ok":true,"data":{"page":{"folder":"drafts","section":"drafts","messages":[{"id":"draft-1","folder":"drafts","source":"workspace","fromEmail":"owner@example.test","senderAddressId":"addr","toEmail":"reader@example.test","subject":"Draft","body":"","sentAt":"2026-08-19T00:00:00Z","read":true,"starred":false,"entityKind":"draft","deliveryStatus":"draft","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"c4d5a345-e7d4-4ec5-a634-31b76f74616a"}"#
@@ -1518,6 +1610,7 @@ private actor CompositionFixture {
         guard let url = request.url else { return nil }
         func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
         if url.path == "/api/workspace/mail-identities" { return ok(dcDirectory) }
+        if let reply = forwardResponse(request) { return reply }
         if ProcessInfo.processInfo.arguments.contains("--fixture-reader-reply") {
             if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") != true,
                url.query?.contains("folder=inbox") == true {
@@ -1684,6 +1777,10 @@ private actor CompositionFixture {
                 draft["bodyRevision"] = operation["bodyRevision"]
                 for key in ["subject","body","to","cc"] { draft[key] = values[key] }
                 draft["hasBcc"] = !(values["bcc"] as? [Any] ?? []).isEmpty
+                if forwardCopyFixture {
+                    draft["attachmentRevision"] = forwardCopied.count
+                    draft["attachments"] = forwardCopied
+                }
                 root["data"] = draft
                 guard let bytes = try? JSONSerialization.data(withJSONObject:root) else { return invalid }
                 return .init(status:200,body:bytes)
@@ -1700,7 +1797,7 @@ private actor CompositionFixture {
                 let response: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":[
                     "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
                     "id":target["id"]!,"operationId":id,"requestSha256":CreateProof.sum(data),"updatedAt":date,
-                    "bodyRevision":bodyRevision,"attachmentRevision":0,"expiresAt":issued+86400]]]
+                    "bodyRevision":bodyRevision,"attachmentRevision":forwardCopyFixture ? forwardCopied.count : 0,"expiresAt":issued+86400]]]
                 var updated = values
                 for key in ["subject","body","to","cc","bcc"] where patch[key] != nil { updated[key] = patch[key] }
                 guard let bytes = try? JSONSerialization.data(withJSONObject:response),
