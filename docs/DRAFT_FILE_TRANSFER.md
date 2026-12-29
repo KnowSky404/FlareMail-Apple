@@ -25,8 +25,12 @@ current scoped selection and session edit consent remain prerequisites.
   Save to Files writes only a verified protected temporary copy; the app
   never chooses or overwrites a destination. Dismissal, scope or consent loss,
   inactivity and expiry clear the current bytes and leased file. A new export
-  window or file mutation reserved by another local window for the same scoped
-  Owner synchronously revokes the old window and its own lease before continuing.
+  window or file, composition text, legacy text, or non-catalog filing mutation
+  reserved by another local window for the same scoped Owner synchronously
+  revokes the old window and its own lease before continuing. Changes from
+  other devices are not remotely revoked; they are checked on fresh selection
+  before/after each network transfer or Files staging, and already completed
+  user-owned destinations are never touched.
 * Original-copy metadata is available only for one file ID from the accepted
   current unsearched active Inbox/Sent typed reader and exact composition
   selection (`POST .../attachments/copy/selection`). The strict response
@@ -61,8 +65,9 @@ before any independent real-user acceptance.
 不读取现有真实邮件、不启用发送。仅在当前受控会话、明确选择和当前版本可核验时操作。
 下载校验完整文件长度及 SHA-256、附件 ID 与修订号、精确的 Unicode 文件名响应头，
 然后才允许用户选择原生文字或有限静态 PDF／图片预览，其他类型只允许用户主动保存到文件。
-没有任意链接或 WebView；临时文件使用现有私有保护租约，关闭／失去当前范围时清除。同一受管账户的另一窗口开始附件修改或打开新导出时，
-旧窗口即时失效并且仅释放其自己的临时文件。
+没有任意链接或 WebView；临时文件使用现有私有保护租约，关闭／失去当前范围时清除。同一受管账户的本地窗口预留附件、正文或非目录归档变更，或者打开新导出时，旧窗口即时失效，
+只释放其自己的临时文件。其他设备通过传输及暂存前后重新核对版本发现变化，并不跨设备
+实时撤销；绝不会删除用户已经保存的文件。
 复制附件只走服务器新对象复制，不在客户端先下载再上传。源与目的草稿分开复核，
 显式确认一次；共享已有附件回执锁，异常时仅查询原 GET 回执，不重复提交。
 入口：按身份查看邮件 → 受管地址 → 草稿 → 草稿附件 → 预览或下载。

@@ -2778,6 +2778,7 @@ public final class SelfHostedInbox {
                     try authorizeSimulationEdit(dir.owner,draft:review.proof.draftID,epoch:simulationEpoch)
                     #endif
                     try ledger.reserve(review.proof)
+                    Self.draftDownloadOwners.invalidate(creationKey(dir.owner))
                     pending = true
                     composition.state = .saving
                     proof = review.proof
@@ -3113,6 +3114,7 @@ public final class SelfHostedInbox {
                 guard review.items.allSatisfy({ $0.folder != "drafts" || filesAllowEdit(owner,$0.reference) })
                 else { finish(.unavailable); return }
                 try ledger.reserve(proof)
+                if !review.action.catalogOnly { Self.draftDownloadOwners.invalidate(creationKey(owner)) }
                 Self.organizationEpochs[key] = UUID()
                 pendingOrganization = proof
                 pending = true
@@ -3501,6 +3503,7 @@ public final class SelfHostedInbox {
             // between otherwise independent legacy text sessions.
             Self.pruneTextWindows()
             Self.textWindows[ObjectIdentifier(self)] = TextWindow(model:self)
+            Self.draftDownloadOwners.invalidate(creationKey(proof.version.ownerUserId))
         }
         // Record before the first suspension. Dismissal cannot unlock another PATCH.
         textOperations[id] = TextRecord(proof: proof, opening: localDraftStage?.id, status: .pending)
