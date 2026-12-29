@@ -69,6 +69,14 @@ struct DraftFileSnapshot: Sendable {
                   counter:attachmentRevision,files:files)
     }
 
+    /// Preserve raw response strings. The older generic composition adapter
+    /// may reserialize values; attachment pins must never normalize an owner,
+    /// filename or attachment ID before comparison.
+    func requireRefresh(_ body: Data,source: Composition.Source,directory: VerifiedCollection.Directory) throws {
+        let selected = try Composition.Selection.parse(body,source:source,directory:directory,strictReply:true)
+        guard matches(try Self(selected)) else { throw invalidTransfer }
+    }
+
     func matches(_ current: DraftFileSnapshot) -> Bool {
         encoded == current.encoded && sender == current.sender && exactFile(sender.name,current.sender.name) &&
             exactFile(sender.email,current.sender.email)

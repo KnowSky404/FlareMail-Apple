@@ -2037,9 +2037,9 @@ public final class SelfHostedInbox {
 
     public var draftFilePreviewID: UUID? { draftDownload?.id }
 
-    public var draftFilePreviewName: String? {
+    public var draftFilePreviewAttachmentID: String? {
         guard let download = draftDownload, draftDownloadIsCurrent(download) else { return nil }
-        return download.plan.file.filename
+        return download.plan.file.id
     }
 
     private func draftDownloadIsCurrent(_ download: DraftDownloadWindow) -> Bool {
@@ -2067,8 +2067,7 @@ public final class SelfHostedInbox {
         let directory = try VerifiedCollection.Directory(raw)
         guard directory.owner == source.owner, directory.permits(source.option,receiving:false),
               draftOwner == nil || draftOwner == directory.owner else { throw PREPasswordSession.Failure.denied }
-        let selected = try Composition.Selection.parse(result.body,source:source,directory:directory)
-        guard download.plan.draft.matches(try DraftFileSnapshot(selected)) else { throw PREPasswordSession.Failure.invalidResponse }
+        try download.plan.draft.requireRefresh(result.body,source:source,directory:directory)
     }
 
     public func previewDraftFile(_ id: String,window: UUID) async {
@@ -2099,7 +2098,8 @@ public final class SelfHostedInbox {
                 if draftDownload === download { dismissDraftPreview(window:window) }
                 return
             }
-            downloadPresentation = raster.map(DraftFilePresentation.raster) ?? .saveOnly
+            downloadPresentation = download.phase == .verified ?
+                (raster.map(DraftFilePresentation.raster) ?? .saveOnly) : .unavailable
         case .fileOnly: downloadPresentation = .saveOnly
         case nil: downloadPresentation = .unavailable
         }

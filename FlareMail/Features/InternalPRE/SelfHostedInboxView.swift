@@ -5902,52 +5902,54 @@ private struct DraftFilesPanel: View {
                         task = Task { if active { await model.previewDraftFile(file.id,window:opening.id) } }
                     }.accessibilityIdentifier("df-preview")
                     #endif
+                    if model.draftFilePreviewAttachmentID == file.id, let presentation = model.draftFilePresentation {
+                        previewContent(presentation)
+                    }
                     Button("Rename attachment") { closePreview(); renaming = file.id; name = "" }
                         .accessibilityIdentifier("df-rename")
                     Button("Review removal") { model.removeDraftFile(file.id,window:opening.id) }
                         .accessibilityIdentifier("df-remove")
                 }
             }
-            if let presentation = model.draftFilePresentation, let filename = model.draftFilePreviewName {
-                Section {
-                    Text(verbatim:filename).font(.headline)
-                    switch presentation {
-                    case .loading, .saving, .picking: ProgressView()
-                    case .text(let text):
-                        ScrollView { Text(verbatim:text).font(.body.monospaced()).textSelection(.enabled)
-                            .frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:260)
-                            .accessibilityIdentifier("df-verified-text")
-                    case .raster(let data):
-                        if let image = UIImage(data:data) {
-                            Image(uiImage:image).resizable().scaledToFit()
-                                .frame(maxHeight:320).accessibilityLabel(Text("Verified attachment preview"))
-                                .accessibilityIdentifier("df-verified-image")
-                        }
-                        Text("First page or frame only.").font(.caption).foregroundStyle(.secondary)
-                    case .saveOnly:
-                        Text("No safe preview. Save only if you trust this file.").font(.footnote)
-                            .accessibilityIdentifier("df-verified-file")
-                    case .unavailable:
-                        Text("Could not verify the current attachment.").accessibilityIdentifier("df-preview-unavailable")
-                    }
-                    switch presentation {
-                    case .text, .raster, .saveOnly:
-                        Button("Save to Files",systemImage:"square.and.arrow.down") {
-                            task = Task {
-                                guard active else { return }
-                                await model.prepareDraftFileCopy(window:opening.id)
-                                if active, !Task.isCancelled, model.draftFileCopyURL(window:opening.id) != nil {
-                                    exporting = true
-                                }
-                            }
-                        }.accessibilityIdentifier("df-export-save")
-                    default: EmptyView()
-                    }
-                    Button("Close preview",role:.cancel) { closePreview() }
-                        .accessibilityIdentifier("df-preview-close")
-                }
-            }
         }
+    }
+
+    @ViewBuilder private func previewContent(_ presentation: SelfHostedInbox.DraftFilePresentation) -> some View {
+        switch presentation {
+        case .loading, .saving, .picking: ProgressView()
+        case .text(let text):
+            ScrollView {
+                Text(verbatim:text).font(.body.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(maxHeight:260).accessibilityIdentifier("df-verified-text")
+        case .raster(let data):
+            if let image = UIImage(data:data) {
+                Image(uiImage:image).resizable().scaledToFit()
+                    .frame(maxHeight:320).accessibilityLabel(Text("Verified attachment preview"))
+                    .accessibilityIdentifier("df-verified-image")
+            }
+            Text("First page or frame only.").font(.caption).foregroundStyle(.secondary)
+        case .saveOnly:
+            Text("No safe preview. Save only if you trust this file.").font(.footnote)
+                .accessibilityIdentifier("df-verified-file")
+        case .unavailable:
+            Text("Could not verify the current attachment.").accessibilityIdentifier("df-preview-unavailable")
+        }
+        switch presentation {
+        case .text, .raster, .saveOnly:
+            Button("Save to Files",systemImage:"square.and.arrow.down") {
+                task = Task {
+                    guard active else { return }
+                    await model.prepareDraftFileCopy(window:opening.id)
+                    if active, !Task.isCancelled, model.draftFileCopyURL(window:opening.id) != nil {
+                        exporting = true
+                    }
+                }
+            }.accessibilityIdentifier("df-export-save")
+        default: EmptyView()
+        }
+        Button("Close preview",role:.cancel) { closePreview() }
+            .accessibilityIdentifier("df-preview-close")
     }
 
     @ViewBuilder private func confirmation(_ review: DraftAttachments.Review) -> some View {

@@ -13,7 +13,8 @@ private let file = Composition.File(id:"file-one",filename:"资料🙂 (1).pdf",
 private let pin = String(repeating:"a",count:64)
 private let directoryJSON = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
 private func json(_ value: [String:Any]) throws -> Data { try JSONSerialization.data(withJSONObject:value,options:[.sortedKeys,.withoutEscapingSlashes]) }
-private func selection(files: [Composition.File] = [file],folder: String = "drafts",id: String = "draft-1",revision: String = pin,counter: Int = 4) throws -> Composition.Selection {
+private func selectionWire(files: [Composition.File] = [file],folder: String = "drafts",id: String = "draft-1",revision: String = pin,counter: Int = 4) throws
+    -> (Data,Composition.Source,VerifiedCollection.Directory) {
     let target = Organization.Target(entityKind:folder == "drafts" ? "draft" : folder == "sent" ? "message" : "inbound",id:id,folder:folder,addressId:"addr",domainId:"domain")
     let dir = try VerifiedCollection.Directory(Data(directoryJSON.utf8))
     let option = try #require(dir.options.first { $0.kind == .address })
@@ -25,7 +26,12 @@ private func selection(files: [Composition.File] = [file],folder: String = "draf
         row["to"] = [[String:String]](); row["cc"] = [[String:String]](); row["replyTo"] = [[String:String]](); row["hasBcc"] = false
         row["options"] = [sender]; row["body"] = "Synthetic draft"
     }
-    return try Composition.Selection.parse(json(["ok":true,"requestId":"fixture","data":row]),source:source,directory:dir,strictReply:true)
+    return (try json(["ok":true,"requestId":"fixture","data":row]),source,dir)
+}
+
+private func selection(files: [Composition.File] = [file],folder: String = "drafts",id: String = "draft-1",revision: String = pin,counter: Int = 4) throws -> Composition.Selection {
+    let (wire,source,directory) = try selectionWire(files:files,folder:folder,id:id,revision:revision,counter:counter)
+    return try Composition.Selection.parse(wire,source:source,directory:directory,strictReply:true)
 }
 
 private func binaryHeaders(file: Composition.File = file,revision: String = pin,data: Data = fileBytes) -> [String:String] {
@@ -221,6 +227,43 @@ private func committed(_ proof: FileProof, changes: [String:Any] = [:]) throws -
     await accepted.download(perform:{ _,_ in count += 1; return .init(status:200,body:fileBytes,fileHeaders:binaryHeaders()) },current:{true})
     #expect(count == 2 && accepted.phase == .closed)
 }
+
+@Test @MainActor func draftFileTransferRejectsMalformedFreshSelectionBeforeAndAfterBytes() async throws {
+    let (valid,source,directory) = try selectionWire()
+    let plan = try DraftFileExport(DraftFileSnapshot(selection()),fileID:file.id)
+    try plan.draft.requireRefresh(valid,source:source,directory:directory)
+    let original = String(decoding:valid,as:UTF8.self)
+    let variants = [
+        original.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\uFEFFowner""#),
+        original.replacingOccurrences(of:#""ownerUserId":"owner""#,with:"\"ownerUserId\":\"\u{FEFF}owner\""),
+        original.replacingOccurrences(of:#""id":"file-one""#,with:#""id":"\uFEFFfile-one""#),
+        original.replacingOccurrences(of:#""id":"file-one""#,with:"\"id\":\"\u{FEFF}file-one\""),
+        original.replacingOccurrences(of:#""filename":"资料🙂 (1).pdf""#,with:#""filename":"\uFEFF资料🙂 (1).pdf""#),
+        original.replacingOccurrences(of:#""filename":"资料🙂 (1).pdf""#,with:"\"filename\":\"\u{FEFF}资料🙂 (1).pdf\""),
+        "{\"ok\":true,"+original.dropFirst(),String(original.dropLast())+",}"
+    ]
+    for value in variants {
+        let wire = Data(value.utf8)
+        #expect(wire != valid)
+        #expect(throws:(any Error).self) { try plan.draft.requireRefresh(wire,source:source,directory:directory) }
+        for before in [true,false] {
+            var fetches = 0
+            let window = DraftDownloadWindow(plan:plan,origin:origin)
+            await window.download(perform:{ _,_ in
+                try plan.draft.requireRefresh(before ? wire : valid,source:source,directory:directory)
+                fetches += 1
+                let response = PREPasswordSession.Reply(status:200,body:fileBytes,fileHeaders:binaryHeaders())
+                try plan.draft.requireRefresh(before ? valid : wire,source:source,directory:directory)
+                return response
+            },current:{true})
+            #expect(fetches == (before ? 0 : 1))
+            #expect(window.phase == .unavailable && window.preview(current:{true}) == nil)
+            await window.stage(current:{true})
+            #expect(window.fileURL(current:{true}) == nil)
+        }
+    }
+}
+
 @Test func draftFileTransferInboundReaderTypedSource() async throws {
     let origin = try SelfHostedOrigin("https://reader.synthetic.example")
     let page = Data(FileService.page.utf8)
