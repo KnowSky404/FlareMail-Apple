@@ -2334,6 +2334,7 @@ private actor ComposerRealServer {
     }
     var scenario = ""
     var counts = [0,0,0,0]
+    var selectionReads = 0
     var proof: RealSendProof?
     var previewHash: String?
     var operation: String?
@@ -2342,9 +2343,12 @@ private actor ComposerRealServer {
     func release() { hold?.resume();hold = nil }
     func set(_ name: String) { scenario = name }
     func tally() -> [Int] { counts }
+    func selectionCount() -> Int { selectionReads }
+    func setOriginalProof(_ value: RealSendProof) { proof = value }
     func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
         guard request.url?.path.hasPrefix(RealSendWire.path) == true else {
-            return scenario == "reopened" ? try await reopened.reply(request) : try await upstream.reply(request)
+            if request.url?.path == "/api/workspace/composition/v1/selection" { selectionReads += 1 }
+            return scenario.hasPrefix("reopened") ? try await reopened.reply(request) : try await upstream.reply(request)
         }
         let checked = try RealSendTransport.inspect(request,origin:origin)
         func envelope(_ values: [String:Any]) throws -> PREPasswordSession.Reply {
@@ -2511,7 +2515,7 @@ private actor ComposerRealServer {
     }
 }
 @Test @MainActor func realSendComposerOnlyCurrentManualOrExactSingleReplyLineage() async throws {
-    for scenario in ["forward","replyAll","reply","replyThreadChanged","reopened"] {
+    for scenario in ["forward","replyAll","reply","replyThreadChanged","reopened","reopenedPending"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let server = ComposerRealServer(host:"real-v2-lineage.synthetic.example"), origin = server.origin
@@ -2524,18 +2528,34 @@ private actor ComposerRealServer {
         await server.upstream.configureSource(false)
         await model.showCountIdentities()
         let option = try #require(model.identityCounts.options.first { $0.kind == .address })
-        await model.showCounts(for:option);await model.showIdentityMail(scenario == "reopened" ? .drafts : .inbox)
+        await model.showCounts(for:option);await model.showIdentityMail(scenario.hasPrefix("reopened") ? .drafts : .inbox)
         let row = try #require(model.identityCounts.mail?.rows.first);await model.openComposition(row)
-        if scenario != "reopened" {
+        if !scenario.hasPrefix("reopened") {
             let mode: Composition.Mode = scenario == "forward" ? .forward : scenario == "replyAll" ? .replyAll : .reply
             await model.previewComposition(mode,quote:true,files:[],stamp:model.composition.stamp)
             let id = try #require(model.composition.sourceReviewID);await model.confirmSourceDraft(id)
             try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:editor))
         }
         let draft = try #require(model.composition.selection)
+        let before = await server.selectionCount()
+        if scenario == "reopenedPending" {
+            let proof = RealSendProof(scope:RealSendWire.scope(origin,"owner"),operation:"real-v1.12345678-1234-4abc-8def-123456789abc",
+                hash:String(repeating:"a",count:64),draftID:draft.reference,previewHash:String(repeating:"b",count:64),owner:"owner",addressID:"addr",domainID:"domain")
+            try OperationLedger<RealSendProof>(origin:origin.url,owner:"owner",root:root).reserve(proof)
+            await server.setOriginalProof(proof)
+        }
         await model.probeRealSend(window:editor)
         if ["forward","replyAll","reopened"].contains(scenario) {
-            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [0,0,0,0]);continue
+            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [0,0,0,0])
+            #expect(await server.selectionCount() == before)
+            await model.probeRealSend(window:editor);#expect(await server.selectionCount() == before);continue
+        }
+        if scenario == "reopenedPending" {
+            #expect(model.realSend.phase == .unknown && !model.realSend.offersSend)
+            #expect(await server.selectionCount() == before + 1)
+            #expect(await server.tally() == [0,0,0,0])
+            await model.lookupRealSendReceipt(window:editor)
+            #expect(model.realSend.phase == .submitted);#expect(await server.tally() == [0,0,0,1]);continue
         }
         try #require(model.realSend.offersSend)
         await model.prepareRealSend(window:editor,edit:.init(draft),bcc:[])

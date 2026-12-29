@@ -4688,6 +4688,23 @@ extension SelfHostedInbox {
               let source = composition.source, let selection = composition.selection,
               source.target.entityKind == "draft", selection.isDraft, compositionCurrent(source),
               mailboxEditsEnabled, !realSend.blocksEditor, !Task.isCancelled else { return }
+        if source.createdBinding?.sendLineage == nil {
+            // Held forwards/reopened drafts have no new-send authority. Do
+            // not perturb their editor or reselect on each saved revision
+            // unless this exact owner/draft has a local receipt to recover.
+            do {
+                let store = try RealSendStore(origin:origin,owner:source.owner,root:compositionRoot)
+                let pending = try store.pending()?.draftID == selection.reference
+                let completed = try store.completedProof(draftID:selection.reference) != nil
+                guard pending || completed else {
+                    if realSend.phase != .unavailable { realSend = RealSendComposer();realSend.phase = .unavailable }
+                    return
+                }
+            } catch {
+                if realSend.phase != .unavailable { realSend = RealSendComposer();realSend.phase = .unavailable }
+                return
+            }
+        }
         realSend = RealSendComposer(); realSend.phase = .checking
         let token = realSend.operation, connection = generation, grant = fixtureTriageScope, stamp = composition.stamp
         do {

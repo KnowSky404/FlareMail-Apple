@@ -3036,7 +3036,16 @@ final class SelfHostedInboxUITests: XCTestCase {
         visible.lifetime = .keepAlways;add(visible)
         try reveal(subject,towardBottom:false)
         XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus")
-        subject.tap();subject.typeText(" again")
+        XCTAssertTrue(subject.isEnabled && subject.isHittable)
+        let focused = app.textFields.matching(NSPredicate(format:"identifier == %@ AND hasKeyboardFocus == 1","dc-subject")).firstMatch
+        for _ in 0..<3 {
+            if focused.exists { break }
+            subject.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+            if focused.waitForExistence(timeout:1) { break }
+        }
+        XCTAssertTrue(focused.exists)
+        subject.typeText(" again")
+        XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus again")
         try tapEditDraftReview(app)
         try compositionTap(app,"dc-confirm")
         XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
