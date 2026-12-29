@@ -3,17 +3,24 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// Exact geometry of the owner-approved FlareMail Web favicon, centered on
-// an opaque graphite tile. Source provenance is recorded in docs/RELEASE.md.
+// Exact geometry of the owner-approved FlareMail Web favicon. The default
+// icon has an opaque warm-white tile; the dark icon has a transparent
+// background so iOS provides its own material. Source: docs/RELEASE.md.
 let size = 1024
+let dark = CommandLine.arguments.dropFirst(2).contains("--dark")
 let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
                         bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-context.setFillColor(red: 29.0 / 255, green: 29.0 / 255, blue: 31.0 / 255, alpha: 1)
-context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+                        bitmapInfo: (dark ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue)!
+if dark {
+    context.clear(CGRect(x: 0, y: 0, width: size, height: size))
+} else {
+    context.setFillColor(red: 255.0 / 255, green: 249.0 / 255, blue: 242.0 / 255, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+}
 context.translateBy(x: 128, y: 896)
 context.scaleBy(x: 12, y: -12)
-context.setFillColor(red: 244.0 / 255, green: 129.0 / 255, blue: 32.0 / 255, alpha: 1)
+let flame: (Double, Double, Double) = dark ? (255, 154, 69) : (205, 78, 15)
+context.setFillColor(red: flame.0 / 255, green: flame.1 / 255, blue: flame.2 / 255, alpha: 1)
 let shape = CGMutablePath()
 func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: y) }
 func line(_ x: Double, _ y: Double) { shape.addLine(to: p(x, y)) }

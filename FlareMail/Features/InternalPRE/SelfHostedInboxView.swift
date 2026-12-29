@@ -188,12 +188,38 @@ private struct MailSearchCriteriaFields: View {
     }
 }
 
+@MainActor private enum SelfHostedConnectionStorage {
+    static let shared = InstanceDirectoryStore(defaults: .standard, vault: DeviceInstancePasswordVault())
+}
+
 struct SelfHostedInboxView: View {
     @Binding var appearancePreferenceRaw: String
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var address = ""
+    @State private var instanceStore = SelfHostedConnectionStorage.shared
+    @State private var selectedProfileID: UUID?
+    @State private var activeProfile: InstanceProfile?
+    @State private var addingProfile = false
+    @State private var rememberPassword = false
+    @State private var profileStorageWarning = false
+    @State private var profileToRemove: InstanceProfile?
+    @State private var profileToRename: InstanceProfile?
+    @State private var nicknameDraft = ""
+    @State private var searchExpanded = false
+
+    private var profilesEnabled: Bool {
+        #if FLAREMAIL_SELF_HOSTED_UI_TEST || FLAREMAIL_INTERNAL_FEATURE_UI_TEST
+        return ProcessInfo.processInfo.arguments.contains("--fixture-instance-workspace")
+        #else
+        return true
+        #endif
+    }
+    private var profiles: [InstanceProfile] { profilesEnabled ? instanceStore.directory.profiles : [] }
+    private var isConnectionLibrary: Bool {
+        model == nil && selectedProfileID == nil && !addingProfile && !profiles.isEmpty
+    }
     @State private var username = ""
     @State private var password = ""
     @State private var model: SelfHostedInbox?
@@ -577,6 +603,13 @@ struct SelfHostedInboxView: View {
         .onChange(of: model?.mailboxEditsEnabled) { _, _ in replyFailure = nil }
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, _ in replyFailure = nil }
         #endif
+        .onChange(of: profiles.map(\.id)) { _, ids in
+            // Another window may remove this exact card while this window
+            // is connecting or reading. Retire only its own session.
+            guard let id = selectedProfileID ?? activeProfile?.id, !ids.contains(id) else { return }
+            if let model { endConnection(model) }
+            else { returnToConnections() }
+        }
         .onChange(of: model?.reader != nil) { _, signedIn in
             if !signedIn {
                 workspaceTab = .mail
@@ -587,6 +620,7 @@ struct SelfHostedInboxView: View {
                 compactNavigationGeneration = UUID()
                 mailAvailableWidth = 0
                 resetSearchDraft()
+                searchExpanded = false
                 searchFocused = false
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_SELF_HOSTED_UI_TEST && FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                 pendingFixtureChoice = nil
@@ -615,31 +649,94 @@ struct SelfHostedInboxView: View {
     private var setupWorkspace: some View {
         NavigationStack {
             Form {
-                serverSection
-                if let model {
-                    sessionSection(model)
-                } else {
-                    if remoteLogoutUnconfirmed {
+                if model == nil && (isConnectionLibrary || (profiles.isEmpty && reviewedOrigin == nil)) {
+                    Section {
+                        HStack(spacing: FlareMailDesign.Spacing.md) {
+                            Image("FlareMailMark")
+                                .renderingMode(.template)
+                                .resizable()
+                                .scaledToFit()
+                                .foregroundStyle(FlareMailDesign.star)
+                                .frame(width: 54, height: 54)
+                                .background(FlareMailDesign.subtleSurface, in: RoundedRectangle(cornerRadius: 16))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Your mail, your servers.")
+                                    .font(.headline)
+                                Text("Choose a saved connection or add your own FlareMail server.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(FlareMailDesign.secondaryText)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .listRowSeparator(.hidden)
+                    }
+                    .listRowBackground(FlareMailDesign.canvas)
+                }
+                if remoteLogoutUnconfirmed {
+                    Section {
+                        feedbackRow("Signed out locally. The server did not confirm logout.",
+                                    symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                }
+                if profilesEnabled && (profileStorageWarning || instanceStore.unavailable) {
+                    Section {
+                        feedbackRow("Saved connection or password unavailable. You can still sign in manually.",
+                                    symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                }
+                if isConnectionLibrary {
+                    ForEach(profiles) { profile in
                         Section {
-                            feedbackRow("Signed out locally. The server did not confirm logout.",
-                                        symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+                            connectionCard(profile)
                         }
                         .listRowBackground(FlareMailDesign.surface)
                     }
-                    if reviewedOrigin != nil {
+                    Section {
+                        Button {
+                            returnToConnections()
+                            addingProfile = true
+                        } label: {
+                            Label("Add connection", systemImage: "plus.circle")
+                                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                        }
+                        .accessibilityIdentifier("add-connection")
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                } else {
+                    serverSection
+                    if let model {
+                        sessionSection(model)
+                    } else if reviewedOrigin != nil {
                         Section("Account") {
                             Text("Only sign in if this is your server.")
                                 .font(.caption)
                                 .foregroundStyle(FlareMailDesign.secondaryText)
-                            TextField("Username", text: $username)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            if selectedProfileID != nil {
+                                LabeledContent("Username") {
+                                    Text(verbatim: username).textSelection(.enabled)
+                                }
+                            } else {
+                                TextField("Username", text: $username)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
                             SecureField("Password", text: $password)
+                            if profilesEnabled {
+                                Toggle("Remember password on this device", isOn: $rememberPassword)
+                                    .disabled(instanceStore.unavailable)
+                                    .accessibilityIdentifier("remember-instance-password")
+                                Text("Saved connections do not sign in automatically. Passwords are kept in the device Keychain.")
+                                    .font(.caption)
+                                    .foregroundStyle(FlareMailDesign.secondaryText)
+                            }
                             Button(action: connect) {
                                 FlareMailPrimaryActionLabel("Connect")
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(signingOut || username.isEmpty || password.isEmpty)
+                            .disabled(signingOut || !InstanceProfile.validUsername(username) || password.isEmpty)
                         }
                         .listRowBackground(FlareMailDesign.surface)
                     }
@@ -649,7 +746,125 @@ struct SelfHostedInboxView: View {
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
             .navigationTitle("FlareMail")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if model == nil, !isConnectionLibrary, !profiles.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back to connections", systemImage: "chevron.backward") { returnToConnections() }
+                            .accessibilityIdentifier("back-to-connections")
+                    }
+                }
+            }
+            .alert("Rename connection", isPresented: Binding(get: { profileToRename != nil },
+                set: { if !$0 { profileToRename = nil } }), presenting: profileToRename) { profile in
+                TextField("Connection name", text: $nicknameDraft)
+                Button("Save") {
+                    do { try instanceStore.rename(profile.id, to: nicknameDraft) }
+                    catch { profileStorageWarning = true }
+                    profileToRename = nil
+                }
+                Button("Cancel", role: .cancel) { profileToRename = nil }
+            }
+            .alert("Remove saved connection?", isPresented: Binding(get: { profileToRemove != nil },
+                set: { if !$0 { profileToRemove = nil } }), presenting: profileToRemove) { profile in
+                Button("Remove", role: .destructive) {
+                    do { try instanceStore.remove(profile.id) }
+                    catch { profileStorageWarning = true }
+                    profileToRemove = nil
+                }
+                Button("Cancel", role: .cancel) { profileToRemove = nil }
+            } message: { profile in
+                Text("Only the saved connection and password on this device are removed. Server mail is unchanged.") +
+                Text(verbatim: "\n" + profile.origin + "\n" + profile.username)
+            }
         }
+    }
+
+    private func connectionCard(_ profile: InstanceProfile) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                openProfile(profile)
+            } label: {
+                HStack(spacing: FlareMailDesign.Spacing.md) {
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(FlareMailDesign.action)
+                        .frame(width: 42, height: 42)
+                        .background(FlareMailDesign.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: profile.displayName)
+                            .font(.headline)
+                            .foregroundStyle(FlareMailDesign.primaryText)
+                        Text(verbatim: profile.origin)
+                            .font(.caption)
+                            .foregroundStyle(FlareMailDesign.secondaryText)
+                        Text(verbatim: profile.username)
+                            .font(.subheadline)
+                            .foregroundStyle(FlareMailDesign.secondaryText)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 6)
+                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("connection-card")
+            .accessibilityHint("Review this connection before signing in.")
+            Menu {
+                Button("Rename connection", systemImage: "pencil") {
+                    nicknameDraft = profile.nickname
+                    profileToRename = profile
+                }
+                Button("Forget saved password", systemImage: "key.slash") {
+                    do { try instanceStore.forget(profile.id) }
+                    catch { profileStorageWarning = true }
+                }
+                Button("Remove connection", systemImage: "trash", role: .destructive) { profileToRemove = profile }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Manage connection")
+            .accessibilityIdentifier("manage-connection")
+        }
+    }
+
+    private func openProfile(_ profile: InstanceProfile) {
+        guard model == nil, let stored = instanceStore.profile(profile.id),
+              stored.credentialAccount == profile.credentialAccount,
+              let origin = stored.reviewedOrigin else { return }
+        returnToConnections()
+        profileStorageWarning = false
+        selectedProfileID = stored.id
+        reviewedOrigin = origin
+        username = stored.username
+        do {
+            if let saved = try instanceStore.password(for: stored) {
+                password = saved
+                rememberPassword = true
+            }
+        } catch { profileStorageWarning = true }
+    }
+
+    private func returnToConnections() {
+        guard model == nil else { return }
+        selectedProfileID = nil
+        activeProfile = nil
+        addingProfile = false
+        reviewedOrigin = nil
+        username = ""
+        password = ""
+        address = ""
+        rememberPassword = false
+        badAddress = false
     }
 
     @ViewBuilder
@@ -732,15 +947,6 @@ struct SelfHostedInboxView: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List {
-                    // Keep the exact reviewed instance in the active mail scope.
-                    Section {
-                        Text(verbatim: model.origin.url.absoluteString)
-                            .font(.footnote)
-                            .foregroundStyle(FlareMailDesign.secondaryText)
-                            .accessibilityIdentifier("mailbox-origin")
-                            .listRowBackground(FlareMailDesign.canvas)
-                            .listRowSeparator(.hidden)
-                    }
                     mailboxSection(model, reader: reader)
                     #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                     if readerRoute == nil, replyFailureIsVisible(model) {
@@ -780,10 +986,15 @@ struct SelfHostedInboxView: View {
                 }
             }
             .navigationTitle("Mail")
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: compactReaderRoute) { route in
                 readerWorkspace(route)
             }
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(folderLabel(model.folder)).font(.headline)
+                        .accessibilityIdentifier("active-mailbox")
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         searchFocused = false
@@ -793,6 +1004,16 @@ struct SelfHostedInboxView: View {
                     }
                     .accessibilityIdentifier("open-mailbox-drawer")
                     .accessibilityFocused($folderMenuFocused)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        searchExpanded.toggle()
+                        if !searchExpanded { searchFocused = false }
+                    } label: {
+                        Label(searchExpanded ? "Hide search" : "Show search", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("toggle-mail-search")
+                    .accessibilityValue(searchExpanded ? Text("Expanded") : Text("Collapsed"))
                 }
                 #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 if model.mailboxEditsEnabled {
@@ -888,6 +1109,13 @@ struct SelfHostedInboxView: View {
             Form {
                 serverSection
                 sessionSection(model)
+                if profileStorageWarning {
+                    Section {
+                        feedbackRow("Saved connection or password unavailable. You can still sign in manually.",
+                                    symbol: "exclamationmark.triangle", tone: FlareMailDesign.warning)
+                    }
+                    .listRowBackground(FlareMailDesign.surface)
+                }
                 appearanceSection
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section {
@@ -1052,6 +1280,14 @@ struct SelfHostedInboxView: View {
             Text("This changes only the app’s appearance, not your mail server.")
                 .font(.caption)
                 .foregroundStyle(FlareMailDesign.secondaryText)
+            Button("App language", systemImage: "globe") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            Text("FlareMail follows your preferred system or app language.")
+                .font(.caption)
+                .foregroundStyle(FlareMailDesign.secondaryText)
         }
         .listRowBackground(FlareMailDesign.surface)
     }
@@ -1065,7 +1301,12 @@ struct SelfHostedInboxView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("reviewed-server-origin")
-                if model == nil {
+                if model != nil && !username.isEmpty {
+                    Text(verbatim: activeProfile.map { $0.displayName + " · " + $0.username } ?? username)
+                        .font(.subheadline)
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                }
+                if model == nil, selectedProfileID == nil {
                     Button("Change server") {
                         self.reviewedOrigin = nil
                         address = ""
@@ -1112,23 +1353,7 @@ struct SelfHostedInboxView: View {
 
     private func signOutButton(_ model: SelfHostedInbox) -> some View {
         Button {
-            guard !signingOut, self.model === model else { return }
-            signingOut = true
-            #if FLAREMAIL_SELF_HOSTED_UI_TEST
-            showPracticeDraft = false
-            #endif
-            password = ""
-            username = ""
-            resetSearchDraft()
-            Task {
-                defer { signingOut = false }
-                await model.signOut()
-                guard self.model === model else { return }
-                remoteLogoutUnconfirmed = model.status == .localLogoutRemoteUnconfirmed
-                self.model = nil
-                reviewedOrigin = nil
-                address = ""
-            }
+            endConnection(model)
         } label: {
             Label("Change server or sign out", systemImage: "rectangle.portrait.and.arrow.right")
                 .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
@@ -1137,105 +1362,134 @@ struct SelfHostedInboxView: View {
         .disabled(signingOut)
     }
 
+    private func endConnection(_ model: SelfHostedInbox) {
+        guard !signingOut, self.model === model else { return }
+        signingOut = true
+        #if FLAREMAIL_SELF_HOSTED_UI_TEST
+        showPracticeDraft = false
+        #endif
+        password = ""
+        username = ""
+        resetSearchDraft()
+        searchExpanded = false
+        setFolderDrawer(false)
+        Task {
+            defer { signingOut = false }
+            await model.signOut()
+            guard self.model === model else { return }
+            remoteLogoutUnconfirmed = model.status == .localLogoutRemoteUnconfirmed
+            self.model = nil
+            returnToConnections()
+        }
+    }
+
     @ViewBuilder
     private func mailboxSection(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
         Section {
-            VStack(spacing: FlareMailDesign.Spacing.md) {
-                if horizontalSizeClass == .regular && !splitsMail && !dynamicTypeSize.isAccessibilitySize {
-                    HStack(spacing: FlareMailDesign.Spacing.lg) {
-                        mailboxHeading(model)
+            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                // Exact scope is compact but remains readable at larger sizes.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        compactOrigin(model)
+                        if profilesEnabled && !username.isEmpty {
+                            Text(verbatim: username)
+                                .font(.caption)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                                .fixedSize()
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        compactOrigin(model)
+                        if profilesEnabled && !username.isEmpty {
+                            Text(verbatim: username)
+                                .font(.caption)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                        }
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
                         filterPicker(model)
+                        contextualMailboxFilter(model)
                     }
-                } else {
-                    mailboxHeading(model)
-                    filterPicker(model)
+                    VStack(alignment: .leading, spacing: 2) {
+                        filterPicker(model)
+                        contextualMailboxFilter(model)
+                    }
                 }
-                #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
-                if model.folder == .inbox {
-                    Menu {
-                        ForEach(IdentityMail.Category.allCases, id: \.self) { category in
-                            Button(categoryTitle(category)) {
-                                guard model.folder == .inbox, category != model.filter.category else { return }
-                                let selection = model.filter.withCategory(category)
-                                closeReader()
-                                Task { await model.changeFilter(selection, in: .inbox) }
-                            }
-                        }
-                    } label: {
-                        Label(categoryTitle(model.filter.category), systemImage: "line.3.horizontal.decrease.circle")
-                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                    }
-                    .accessibilityIdentifier("inbox-category")
-                } else if model.folder == .archive && model.activeSearch.isEmpty && model.filter == .all {
-                    Button {
-                        presentBrowser(.verifiedArchive)
-                    } label: {
-                        Label("Full messages", systemImage: "doc.text.magnifyingglass")
-                            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(editorPresentationBusy)
-                    .accessibilityIdentifier("verified-collection-open")
-                }
-                #endif
-                if searchFieldChoice == .advanced {
-                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
-                        searchFieldPicker
-                        if editingCriteria {
-                            MailSearchCriteriaFields(form: $criteria)
-                        } else {
-                            Button("Edit search filters") { editingCriteria = true }
-                                .buttonStyle(.borderless)
-                                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-                        }
-                        searchActions(model)
-                    }
-                } else if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
-                        searchFieldPicker
-                        searchField(model)
-                        searchActions(model)
-                    }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: FlareMailDesign.Spacing.sm) {
+                if searchExpanded {
+                    if searchFieldChoice == .advanced {
+                        VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.sm) {
                             searchFieldPicker
-                            searchField(model).frame(minWidth: 126)
+                            if editingCriteria {
+                                MailSearchCriteriaFields(form: $criteria)
+                            } else {
+                                Button("Edit search filters") { editingCriteria = true }
+                                    .buttonStyle(.borderless)
+                                    .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
+                            }
                             searchActions(model)
                         }
+                    } else if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
                             searchFieldPicker
+                            searchField(model)
+                            searchActions(model)
+                        }
+                    } else {
+                        ViewThatFits(in: .horizontal) {
                             HStack(spacing: FlareMailDesign.Spacing.sm) {
-                                searchField(model)
+                                searchFieldPicker
+                                searchField(model).frame(minWidth: 126)
                                 searchActions(model)
+                            }
+                            VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
+                                searchFieldPicker
+                                HStack(spacing: FlareMailDesign.Spacing.sm) {
+                                    searchField(model)
+                                    searchActions(model)
+                                }
                             }
                         }
                     }
-                }
-                if searchFieldChoice == .advanced && criteria.invalidDates {
-                    Text("Choose a valid UTC day or an end date later than the start.")
-                        .font(.footnote)
-                        .foregroundStyle(FlareMailDesign.warning)
-                } else if searchFieldChoice == .advanced && criteria.isEmpty {
-                    Text("Choose at least one search filter.").font(.footnote)
-                        .foregroundStyle(FlareMailDesign.secondaryText)
-                } else if pendingQuery == nil {
-                    Text("Search must fit within 200 UTF-16 code units.")
-                        .font(.footnote)
-                        .foregroundStyle(FlareMailDesign.warning)
+                    if searchFieldChoice == .advanced && criteria.invalidDates {
+                        Text("Choose a valid UTC day or an end date later than the start.")
+                            .font(.footnote)
+                            .foregroundStyle(FlareMailDesign.warning)
+                    } else if searchFieldChoice == .advanced && criteria.isEmpty {
+                        Text("Choose at least one search filter.").font(.footnote)
+                            .foregroundStyle(FlareMailDesign.secondaryText)
+                    } else if pendingQuery == nil {
+                        Text("Search must fit within 200 UTF-16 code units.")
+                            .font(.footnote)
+                            .foregroundStyle(FlareMailDesign.warning)
+                    }
                 }
                 if !model.activeSearch.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Applied search").font(.caption.weight(.semibold))
-                        Text(verbatim: model.activeSearch)
-                            .font(.caption)
-                            .accessibilityIdentifier("applied-mail-search")
+                    HStack(alignment: .top, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Applied search").font(.caption.weight(.semibold))
+                            Text(verbatim: model.activeSearch)
+                                .font(.caption)
+                                .accessibilityIdentifier("applied-mail-search")
+                        }
+                        .foregroundStyle(FlareMailDesign.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if !searchExpanded {
+                            Button {
+                                resetSearchDraft()
+                                search(model)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Clear search")
+                        }
                     }
-                    .foregroundStyle(FlareMailDesign.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.vertical, FlareMailDesign.Spacing.sm)
+            .padding(.vertical, FlareMailDesign.Spacing.xs)
             .listRowBackground(FlareMailDesign.canvas)
             .listRowSeparator(.hidden)
         }
@@ -1381,11 +1635,45 @@ struct SelfHostedInboxView: View {
         }
     }
 
-    private func mailboxHeading(_ model: SelfHostedInbox) -> some View {
-        Text(folderLabel(model.folder))
-            .font(.headline)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("active-mailbox")
+    private func compactOrigin(_ model: SelfHostedInbox) -> some View {
+        Text(verbatim: model.origin.url.absoluteString)
+            .font(.caption)
+            .foregroundStyle(FlareMailDesign.secondaryText)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("mailbox-origin")
+    }
+
+    @ViewBuilder
+    private func contextualMailboxFilter(_ model: SelfHostedInbox) -> some View {
+        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
+        if model.folder == .inbox {
+            Menu {
+                ForEach(IdentityMail.Category.allCases, id: \.self) { category in
+                    Button(categoryTitle(category)) {
+                        guard model.folder == .inbox, category != model.filter.category else { return }
+                        let selection = model.filter.withCategory(category)
+                        closeReader()
+                        Task { await model.changeFilter(selection, in: .inbox) }
+                    }
+                }
+            } label: {
+                Label(categoryTitle(model.filter.category), systemImage: "line.3.horizontal.decrease.circle")
+                    .frame(minHeight: 44)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .accessibilityIdentifier("inbox-category")
+        } else if model.folder == .archive && model.activeSearch.isEmpty && model.filter == .all {
+            Button {
+                presentBrowser(.verifiedArchive)
+            } label: {
+                Label("Full messages", systemImage: "doc.text.magnifyingglass")
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .disabled(editorPresentationBusy)
+            .accessibilityIdentifier("verified-collection-open")
+        }
+        #endif
     }
 
     #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -1441,6 +1729,23 @@ struct SelfHostedInboxView: View {
                             }
                             .accessibilityIdentifier("close-mailbox-drawer")
                             .accessibilityFocused($folderDrawerFocused)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !username.isEmpty {
+                                Text(verbatim: activeProfile.map { $0.displayName + " · " + $0.username } ?? username)
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            Text(verbatim: model.origin.url.absoluteString)
+                                .font(.caption)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                            Button {
+                                endConnection(model)
+                            } label: {
+                                Label("Back to connections", systemImage: "rectangle.portrait.and.arrow.right")
+                                    .frame(minHeight: 44, alignment: .leading)
+                            }
+                            .disabled(signingOut)
+                            .accessibilityIdentifier("drawer-connections")
                         }
                         ForEach([ReadOnlyClient.Mailbox.inbox, .archive, .sent], id: \.self) { folder in
                             Button {
@@ -1565,17 +1870,8 @@ struct SelfHostedInboxView: View {
                 Text("Starred").tag(ReadOnlyClient.MailboxFilter.starred)
             }
         }
-        #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
-        let hasStatusChoices = model.folder == .sent
-        #else
-        let hasStatusChoices = false
-        #endif
-        if hasStatusChoices || splitsMail || dynamicTypeSize.isAccessibilitySize {
-            picker.pickerStyle(.menu)
-                .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
-        } else {
-            picker.pickerStyle(.segmented)
-        }
+        picker.pickerStyle(.menu)
+            .frame(minHeight: FlareMailDesign.Spacing.minimumHitTarget)
     }
 
     private var searchFieldPicker: some View {
@@ -2086,13 +2382,24 @@ struct SelfHostedInboxView: View {
     }
 
     private func reviewAddress() {
+        password = ""
+        rememberPassword = false
         badAddress = false
         do { reviewedOrigin = try SelfHostedOrigin(address) }
         catch { badAddress = true }
     }
 
     private func connect() {
-        guard !signingOut, model == nil, let origin = reviewedOrigin else { return }
+        guard !signingOut, model == nil, let origin = reviewedOrigin,
+              InstanceProfile.validUsername(username), !password.isEmpty else { return }
+        if let selectedProfileID {
+            guard let selected = instanceStore.profile(selectedProfileID),
+                  selected.origin == origin.url.absoluteString,
+                  selected.username.utf8.elementsEqual(username.utf8) else {
+                returnToConnections()
+                return
+            }
+        }
         let enteredPassword = password
         let enteredUsername = username
         password = ""
@@ -2107,7 +2414,30 @@ struct SelfHostedInboxView: View {
             let connection = try SelfHostedInbox(origin: origin)
 #endif
             model = connection
-            Task { await connection.signIn(username: enteredUsername, password: enteredPassword) }
+            let enteredRemember = rememberPassword
+            let existingID = selectedProfileID ?? profiles.first(where: {
+                $0.origin == origin.url.absoluteString && $0.username.utf8.elementsEqual(enteredUsername.utf8)
+            })?.id
+            Task {
+                await connection.signIn(username: enteredUsername, password: enteredPassword) {
+                    guard profilesEnabled, self.model === connection, !signingOut, connection.status == .ready else { return }
+                    if let existingID, instanceStore.profile(existingID) == nil {
+                        endConnection(connection)
+                        return
+                    }
+                    do {
+                        activeProfile = try instanceStore.remember(origin: origin, username: enteredUsername,
+                            expectedID: existingID, password: enteredRemember ? enteredPassword : nil,
+                            forgetPassword: !enteredRemember)
+                    } catch {
+                        profileStorageWarning = true
+                        // Metadata may have succeeded before Keychain storage failed.
+                        activeProfile = instanceStore.directory.profiles.first {
+                            $0.origin == origin.url.absoluteString && $0.username.utf8.elementsEqual(enteredUsername.utf8)
+                        }
+                    }
+                }
+            }
         } catch {
             badAddress = true
         }
