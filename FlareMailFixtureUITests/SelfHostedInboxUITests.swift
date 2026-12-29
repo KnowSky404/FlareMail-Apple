@@ -2689,6 +2689,18 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.alerts.buttons["Create draft"].tap()
         XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
         XCTAssertFalse(app.buttons["Send"].exists)
+        let receipt = app.staticTexts["dc-receipt-id"]
+        let receiptDetails = app.buttons["Receipt details"].firstMatch
+        XCTAssertTrue(receiptDetails.waitForExistence(timeout:8))
+        XCTAssertFalse(receipt.exists && receipt.isHittable)
+        receiptDetails.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout:8))
+        XCTAssertEqual(receipt.label,"c9f134cd-1329-4166-8819-1ca5a0b90560")
+        receiptDetails.tap()
+        XCTAssertFalse(receipt.exists && receipt.isHittable)
+        let confirmed = XCTAttachment(screenshot:app.screenshot())
+        confirmed.name = "Ordinary Reader historical Reply — receipt confirmed, diagnostics collapsed"
+        confirmed.lifetime = .keepAlways; add(confirmed)
         try compositionTap(app,"dc-close")
     }
 

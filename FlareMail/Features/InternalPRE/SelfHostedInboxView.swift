@@ -5699,7 +5699,12 @@ private struct CompositionPanel: View {
             }.accessibilityIdentifier("dc-create-check")
         case .committed:
             Text("Draft creation confirmed. No mail sent.").accessibilityIdentifier("dc-created")
-            if let id = state.receiptID { Text(verbatim:id).font(.caption.monospaced()) }
+            if let id = state.receiptID {
+                DisclosureGroup("Receipt details") {
+                    Text(verbatim:id).font(.caption.monospaced())
+                        .accessibilityIdentifier("dc-receipt-id")
+                }
+            }
             Text("Open Drafts with the original identity to review current contents.")
             Button("Check current draft version") {
                 task = Task {
