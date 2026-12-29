@@ -2578,13 +2578,49 @@ final class SelfHostedInboxUITests: XCTestCase {
         let text = app.staticTexts["Synthetic verified text."]
         let image = app.descendants(matching:.any).matching(identifier:"df-verified-image").firstMatch
         XCTAssertFalse(text.exists || image.exists || app.buttons["df-export-save"].exists)
+        // The iPad leaves its underlying mailbox collection visible in the
+        // accessibility tree. Scope the scroll to the modal's own file list.
+        func revealInDraftSheet(_ element: XCUIElement,requireHit: Bool = true) -> Bool {
+            let bar = app.navigationBars["Draft attachments"]
+            guard bar.waitForExistence(timeout:5) else { return false }
+            let fileLists = app.collectionViews.containing(.button, identifier:"df-preview")
+            func ready() -> Bool {
+                guard element.exists else { return false }
+                if requireHit { return element.isHittable }
+                guard fileLists.count == 1 else { return false }
+                return !element.frame.isEmpty && element.frame.intersects(fileLists.element.frame)
+            }
+            if ready() { return true }
+            _ = element.waitForExistence(timeout:2)
+            for downward in [true,false] {
+                for _ in 0..<6 {
+                    if ready() { return true }
+                    if fileLists.count == 1 {
+                        let list = fileLists.element
+                        let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:downward ? 0.78 : 0.24))
+                        let end = list.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:downward ? 0.24 : 0.78))
+                        start.press(forDuration:0.08,thenDragTo:end)
+                    } else {
+                        // Lazy cells can temporarily omit all identifying
+                        // rows. The navigation bar identifies the same sheet.
+                        let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:1))
+                        let lower = anchor.withOffset(CGVector(dx:0,dy:275))
+                        let upper = anchor.withOffset(CGVector(dx:0,dy:36))
+                        (downward ? lower : upper).press(forDuration:0.08,thenDragTo:downward ? upper : lower)
+                    }
+                }
+            }
+            return ready()
+        }
         func tapPreview(_ index: Int) throws {
             let button = previews.element(boundBy:index)
-            _ = try XCTUnwrap(revealFormElement(app,button) ? button : nil)
+            _ = try XCTUnwrap(revealInDraftSheet(button) ? button : nil)
             button.tap()
         }
         func stageAndCancel() throws {
-            try compositionTap(app,"df-export-save")
+            let save = app.buttons["df-export-save"]
+            _ = try XCTUnwrap(revealInDraftSheet(save) ? save : nil)
+            save.tap()
             let cancel = app.buttons["df-export-cancel-fixture"]
             _ = try XCTUnwrap(cancel.waitForExistence(timeout:8) ? cancel : nil)
             cancel.tap()
@@ -2593,14 +2629,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         }
         try tapPreview(0)
         XCTAssertTrue(text.waitForExistence(timeout:8))
-        XCTAssertTrue(revealFormElement(app,text,requireHittable:false))
+        XCTAssertTrue(revealInDraftSheet(text,requireHit:false))
         XCTAssertFalse(image.exists || app.buttons["Send"].exists || app.webViews.firstMatch.exists)
         try stageAndCancel()
         XCTAssertFalse(text.exists)
         try tapPreview(1)
         // The inline preview row may be lazily loaded below the sheet fold.
         // Reveal it before requiring the actual rendered accessibility node.
-        XCTAssertTrue(revealFormElement(app,image,requireHittable:false))
+        XCTAssertTrue(revealInDraftSheet(image,requireHit:false))
         XCTAssertTrue(image.exists)
         XCTAssertFalse(text.exists || app.buttons["Send"].exists || app.webViews.firstMatch.exists)
         try stageAndCancel()
