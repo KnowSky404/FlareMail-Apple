@@ -149,8 +149,19 @@ xcodebuild -project FlareMail.xcodeproj -scheme FlareMailFixture \
 ```
 
 The native AppIcon adapts the owner-approved [Web favicon](https://github.com/KnowSky404/FlareMail/blob/9e0dbaac2a0724c13f33dc9f776c5d6d468a7d46/static/favicon.svg):
-the existing orange mark is drawn on an opaque graphite tile. To regenerate,
-run `swift scripts/render_app_icon.swift FlareMail/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`.
+the original mark geometry is unchanged. The default icon is an opaque warm-white tile
+with deep orange; the dark variant uses a brighter orange mark and transparent background so
+iOS can provide the Home Screen appearance. The in-app mark is a template with semantic
+color. [Apple asset catalog guidance](https://developer.apple.com/documentation/xcode/configuring-your-app-icon)
+defines the system selector; the app's theme preference does not override the system's icon choice.
+To regenerate both variants and the template image:
+
+```sh
+ASSET=FlareMail/Resources/Assets.xcassets
+swift scripts/render_app_icon.swift "$ASSET/AppIcon.appiconset/AppIcon.png"
+swift scripts/render_app_icon.swift "$ASSET/AppIcon.appiconset/AppIcon-Dark.png" --dark
+cp "$ASSET/AppIcon.appiconset/AppIcon-Dark.png" "$ASSET/FlareMailMark.imageset/Mark.png"
+```
 
 ## R4 · Release fixture isolation, revision 2
 

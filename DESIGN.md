@@ -2,6 +2,22 @@
 
 **Status:** Owner-approved native UI/UX direction (2026-12-23); semantic palette, adaptive workspace navigation and native mailbox list hierarchy and dedicated scoped reader navigation in staged implementation, not visually accepted. Owner-reported functional acceptance of the latest TestFlight build on 2026-12-23. Preserve its behavior. See [iteration scope and acceptance](docs/UI_UX_REDESIGN.md).
 
+## Native instance workspace (2026-12-29)
+
+See [instance workspace contract](docs/INSTANCE_WORKSPACE.md). The online
+entry point is a library of saved connections: simple cards for distinct
+server and username tuples, with explicit Connect and independent local
+management. Use a single authenticated session per workspace; returning to
+Connections clears that session and does not delete server mail. A card
+is never an online status indicator. In Mail, the compact inline title
+shows the current folder, the exact server and account remain accessible,
+and search is collapsed until requested. Subset and category are compact
+menus; existing explicit search and review semantics remain unchanged.
+The default Home Screen icon is light, with a separate transparent dark
+variant of the approved mark selected by the OS. In-app appearance and
+language follow the system unless the user selects a local theme or
+per-app language. This is not a new provider integration.
+
 ## 1. Quiet Precision
 
 FlareMail is a personal self-hosted mail workspace, not a dashboard or Web wrapper. Its promise is *find it, understand it, act on it, move on*. Premium through restraint: strong typography, purposeful whitespace, stable alignment, crisp dividers, one primary action per view. No decorative dashboard cards, gratuitous gradients, nested chrome or competing shadows. Elegant through hierarchy: content first; progressive disclosure for advanced controls. Smooth through continuity: preserve the user's place during refresh, pagination, navigation, resizing and tab switching. Native first: SwiftUI controls and platform conventions, FlareMail's own brand, not an Apple Mail/Gmail clone. Web parity means semantics, not identical layout. Trust is part of design: explicit identity, actionable state and safe confirmation.

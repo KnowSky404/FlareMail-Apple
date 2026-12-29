@@ -275,6 +275,7 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor private func checkInboxProof(missingKey: Bool, paging: Bool = false, workspace: Bool = false) throws {
         let app = try launchEditableFixture(audit: true, inboxSearch: true, missingKey: missingKey, paging: paging)
         selectWorkspaceTab(app, "Mail")
+        revealMailboxSearch(app)
         let search = app.textFields["Search this mailbox"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
@@ -338,6 +339,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Sent"].tap()
         let original = app.buttons["Thanks for holding the book"]
         XCTAssertTrue(original.waitForExistence(timeout: 8))
+        revealMailboxSearch(app)
         let search = app.textFields["Search this mailbox"]
         search.tap()
         search.typeText("book")
@@ -373,6 +375,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         drawer.tap()
         app.buttons["Sent"].tap()
         XCTAssertTrue(app.buttons["Thanks for holding the book"].waitForExistence(timeout: 8))
+        revealMailboxSearch(app)
         let search = app.textFields["Search this mailbox"]
         search.tap()
         search.typeText("book")
@@ -3348,6 +3351,139 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.textFields["Username"].exists)
     }
 
+    @MainActor func testInstanceLibraryPersistsAndForgetsOnlySelectedPassword() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--fixture-instance-workspace"]
+        app.launch()
+        func login(_ origin: String, remember: Bool) {
+            if app.buttons["add-connection"].exists { app.buttons["add-connection"].tap() }
+            let address = app.textFields["HTTPS service address"]
+            XCTAssertTrue(address.waitForExistence(timeout: 8))
+            address.tap(); address.typeText(origin)
+            app.buttons["Review server address"].tap()
+            let username = app.textFields["Username"]
+            XCTAssertTrue(username.waitForExistence(timeout: 8))
+            username.tap(); username.typeText("fixture")
+            let password = app.secureTextFields["Password"]
+            password.tap(); password.typeText("synthetic-only")
+            if remember {
+                let toggle = app.switches["remember-instance-password"]
+                if !toggle.isHittable { app.collectionViews.firstMatch.swipeUp() }
+                XCTAssertTrue(toggle.exists)
+                toggle.tap()
+                XCTAssertEqual(toggle.value as? String, "1")
+            }
+            let connect = app.buttons["Connect"]
+            if !connect.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            XCTAssertTrue(connect.isHittable)
+            connect.tap()
+            XCTAssertTrue(app.staticTexts["mailbox-origin"].waitForExistence(timeout: 12))
+            XCTAssertEqual(app.staticTexts["mailbox-origin"].label, origin)
+        }
+        func logout() {
+            selectWorkspaceTab(app, "Settings")
+            app.buttons["Change server or sign out"].tap()
+            XCTAssertTrue(app.buttons["add-connection"].waitForExistence(timeout: 12))
+            XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
+        }
+        login("https://first.synthetic.example", remember: true)
+        keepSyntheticScreenshot(app, name: "Compact mailbox")
+        logout()
+        login("https://second.synthetic.example", remember: false)
+        logout()
+        XCTAssertEqual(app.buttons.matching(identifier: "connection-card").count, 2)
+        keepSyntheticScreenshot(app, name: "Two saved connection cards")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["add-connection"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons.matching(identifier: "connection-card").count, 2)
+        XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
+        let cards = app.buttons.matching(identifier: "connection-card")
+        let first = cards.matching(NSPredicate(format: "label CONTAINS %@", "first.synthetic.example")).firstMatch
+        XCTAssertTrue(first.exists)
+        first.tap()
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://first.synthetic.example")
+        XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Connect"].isEnabled, "Only the explicitly remembered password is loaded")
+        XCTAssertFalse(app.staticTexts["mailbox-origin"].exists)
+        app.buttons["back-to-connections"].tap()
+        let second = cards.matching(NSPredicate(format: "label CONTAINS %@", "second.synthetic.example")).firstMatch
+        second.tap()
+        XCTAssertEqual(app.staticTexts["reviewed-server-origin"].label, "https://second.synthetic.example")
+        XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Connect"].isEnabled, "No saved password for the second instance")
+        app.buttons["back-to-connections"].tap()
+        let manage = app.buttons.matching(identifier: "manage-connection").firstMatch
+        manage.tap()
+        app.buttons["Forget saved password"].tap()
+        first.tap()
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        app.buttons["back-to-connections"].tap()
+        manage.tap()
+        app.buttons["Remove connection"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 8))
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertEqual(app.buttons.matching(identifier: "connection-card").count, 1)
+        XCTAssertTrue(second.exists)
+        app.buttons.matching(identifier: "manage-connection").firstMatch.tap()
+        app.buttons["Remove connection"].tap()
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertTrue(app.textFields["HTTPS service address"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testConnectionLibraryUsesSimplifiedChinese() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["你的邮件，你的服务器。"].waitForExistence(timeout: 8))
+        let address = app.textFields.firstMatch
+        XCTAssertTrue(address.exists)
+        address.tap(); address.typeText("https://first.synthetic.example")
+        let review = app.buttons["核对服务器地址"].firstMatch
+        if review.exists { review.tap() }
+        else {
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "地址")).firstMatch
+            XCTAssertTrue(button.exists)
+            button.tap()
+        }
+        XCTAssertTrue(app.staticTexts["reviewed-server-origin"].waitForExistence(timeout: 8))
+        keepSyntheticScreenshot(app, name: "Simplified Chinese connection review")
+    }
+
+    @MainActor func testCompactMailboxSearchIsProgressiveAndScopeIsPreserved() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let address = app.textFields["HTTPS service address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap(); address.typeText("https://first.synthetic.example")
+        app.buttons["Review server address"].tap()
+        app.textFields["Username"].tap(); app.textFields["Username"].typeText("fixture")
+        app.secureTextFields["Password"].tap(); app.secureTextFields["Password"].typeText("synthetic-only")
+        app.buttons["Connect"].tap()
+        let first = app.buttons["Your library hold is ready"]
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertTrue(first.isHittable)
+        XCTAssertFalse(app.textFields["Search this mailbox"].exists)
+        let origin = app.staticTexts["mailbox-origin"]
+        XCTAssertTrue(origin.exists)
+        let initialHeader = first.frame.minY - origin.frame.minY
+        XCTAssertLessThan(initialHeader, 140, "Compact header should fit within 140 points after the origin")
+        keepSyntheticScreenshot(app, name: "Compact default mailbox")
+        revealMailboxSearch(app)
+        let search = app.textFields["Search this mailbox"]
+        search.tap(); search.typeText("Second test")
+        app.buttons["Search"].tap()
+        XCTAssertTrue(app.buttons["Second test message"].waitForExistence(timeout: 8))
+        app.buttons["toggle-mail-search"].tap()
+        XCTAssertFalse(search.exists)
+        XCTAssertEqual(app.staticTexts["applied-mail-search"].label, "Second test")
+        XCTAssertFalse(first.exists)
+        app.buttons["Clear search"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["applied-mail-search"].exists)
+    }
+
     @MainActor func testConfiguredAddressLoginAndSwitchesWithoutStaleMail() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -3417,6 +3553,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 8))
         XCTAssertTrue((second.value as? String ?? "").contains("Unread"))
         XCTAssertTrue(row.exists)
+        revealMailboxSearch(app)
         let search = app.textFields["Search this mailbox"]
         search.tap()
         search.typeText("Second test")
@@ -3431,13 +3568,13 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(search.value as? String, "Second test")
         app.buttons["Clear search"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 8))
-        app.buttons["Unread"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Unread")
         XCTAssertTrue(second.waitForExistence(timeout: 8))
         XCTAssertFalse(row.exists)
-        app.buttons["Starred"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Starred")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(second.exists)
-        app.buttons["All messages"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "All messages")
         app.buttons["open-mailbox-drawer"].tap()
         app.buttons["Archive"].tap()
         let archived = app.buttons["Archived test message"]
@@ -3451,10 +3588,10 @@ final class SelfHostedInboxUITests: XCTestCase {
         let sent = app.buttons["Thanks for holding the book"]
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
         XCTAssertFalse(archived.exists)
-        app.buttons["Needs attention"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "Needs attention")
         XCTAssertTrue(app.buttons["Delivery needs attention"].waitForExistence(timeout: 8))
         XCTAssertFalse(sent.exists)
-        app.buttons["All messages"].tap()
+        chooseMailOption(app, prefix: "Message filter,", option: "All messages")
         XCTAssertTrue(sent.waitForExistence(timeout: 8))
         sent.tap()
         XCTAssertTrue(app.staticTexts.matching(identifier: "mail-reader-body").matching(NSPredicate(format: "label == %@", "Thanks. I’ll stop by before Sunday.")).firstMatch.waitForExistence(timeout: 8))
@@ -3984,6 +4121,7 @@ final class SelfHostedInboxUITests: XCTestCase {
             // A visible scope control can now retire an active reader. The
             // old body must disappear even before the new scope has loaded.
             let list = app.descendants(matching: .any)["mail-list"].firstMatch
+            revealMailboxSearch(app)
             let search = app.textFields["Search this mailbox"]
             for _ in 0..<12 {
                 if search.isHittable { break }
@@ -4340,6 +4478,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         let first = app.buttons["Your library hold is ready"]
         let second = app.buttons["Second test message"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
+        revealMailboxSearch(app)
         let picker = app.buttons["mail-search-field"]
         picker.tap()
         app.buttons["Advanced search"].tap()
@@ -4398,6 +4537,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         let row = app.buttons["Your library hold is ready"]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
+        revealMailboxSearch(app)
         let picker = app.buttons["mail-search-field"]
         XCTAssertTrue(picker.waitForExistence(timeout: 8))
         picker.tap()
@@ -4516,6 +4656,13 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["mailbox-origin"].label, "https://first.synthetic.example")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertFalse(second.exists)
+    }
+
+    @MainActor private func revealMailboxSearch(_ app: XCUIApplication) {
+        let toggle = app.buttons["toggle-mail-search"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !app.buttons["mail-search-field"].exists { toggle.tap() }
+        XCTAssertTrue(app.buttons["mail-search-field"].waitForExistence(timeout: 8))
     }
 
     @MainActor private func chooseMailOption(_ app: XCUIApplication, prefix: String, option: String) {
