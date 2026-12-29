@@ -600,6 +600,49 @@ private actor NewServer {
     #expect(CreateProof.sum(data) == "81b83151e2f536d2e6487560b2f9ea101a89527fdf36902444a84ee55ad95433")
 }
 
+@Test @MainActor func swipeCompositionRequiresCurrentVerifiedIdentityAndNoEditor() async throws {
+    let server = SourceServer()
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let origin = try SelfHostedOrigin("https://source.synthetic.example")
+    let session = try PREPasswordSession(origin: origin.url) { try await server.reply($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    model.compositionRoot = root
+    await model.signIn(username: "fixture", password: "synthetic-only")
+    await model.showCountIdentities()
+    let address = try #require(model.identityCounts.options.first { $0.kind == .address })
+    await model.showCounts(for: address)
+    await model.showIdentityMail(.inbox)
+    let page = try #require(model.identityCounts.mail)
+    let source = try #require(page.rows.first)
+    #expect(source.canCompose && !source.isDraft)
+    #expect(!model.canStartSwipeComposition(source))
+    model.setMailboxEditsEnabled(true)
+    #expect(model.canStartSwipeComposition(source))
+    #expect(await server.selections == 0)
+    let firstGrant = model.mailboxSwipeConsentToken
+    await model.openComposition(source, swipeConsent: firstGrant)
+    #expect(model.composition.state == .source)
+    #expect(!model.canStartSwipeComposition(source))
+    #expect(await server.selections == 1)
+    model.closeComposition(windowID: model.composition.windowID)
+    #expect(model.canStartSwipeComposition(source))
+    await model.reviseIdentityMail(page, .reload)
+    let newSource = try #require(model.identityCounts.mail?.rows.first)
+    #expect(!model.canStartSwipeComposition(source))
+    #expect(model.canStartSwipeComposition(newSource))
+    let oldGrant = model.mailboxSwipeConsentToken
+    model.setMailboxEditsEnabled(false)
+    #expect(!model.canStartSwipeComposition(newSource))
+    await model.openComposition(newSource, swipeConsent: oldGrant)
+    model.setMailboxEditsEnabled(true)
+    #expect(model.canStartSwipeComposition(newSource))
+    await model.openComposition(newSource, swipeConsent: oldGrant)
+    #expect(model.composition.state == .idle)
+    #expect(await server.selections == 1)
+    #expect(await server.posts == 0)
+}
+
 private actor SourceServer {
     // Separate independent tests by origin. Both routes within this test must
     // share the same origin, Owner and cross-window creation epoch.

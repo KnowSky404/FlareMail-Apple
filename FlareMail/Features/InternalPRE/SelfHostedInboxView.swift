@@ -5,6 +5,159 @@ import UIKit
 import UniformTypeIdentifiers
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+private extension MailSwipeAction {
+    var title: LocalizedStringKey {
+        switch self {
+        case .none: "None"
+        case .markRead: "Mark as read"
+        case .markUnread: "Mark as unread"
+        case .archive: "Archive message"
+        case .restoreInbox: "Move to Inbox"
+        case .star: "Star message"
+        case .unstar: "Remove star"
+        case .replyAll: "Reply all"
+        case .forward: "Forward"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .none: "hand.raised.slash"
+        case .markRead: "envelope.open"
+        case .markUnread: "envelope.badge"
+        case .archive: "archivebox"
+        case .restoreInbox: "tray.and.arrow.down"
+        case .star: "star"
+        case .unstar: "star.slash"
+        case .replyAll: "arrowshape.turn.up.left.2"
+        case .forward: "arrowshape.turn.up.right"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .star, .unstar: .orange
+        case .archive, .restoreInbox: .indigo
+        default: .blue
+        }
+    }
+
+    var compositionMode: Composition.Mode? {
+        switch self {
+        case .replyAll: .replyAll
+        case .forward: .forward
+        default: nil
+        }
+    }
+}
+
+/// A standard List swipe only intercepts a supported edge. A plain or
+/// borderless Button may otherwise activate at the end of a horizontal drag,
+/// which could start the reader's delayed auto-read. Keep native Button
+/// semantics and a native tap recognizer (no custom pan or swipe recognizer),
+/// with explicit accessibility and hardware-keyboard activation.
+private struct NativeMailboxRowTapStyle: PrimitiveButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isEnabled { configuration.trigger() }
+            }
+            .focusable(isEnabled, interactions: .activate)
+            .onKeyPress(keys: [.return, .space], phases: .down) { _ in
+                guard isEnabled else { return .ignored }
+                configuration.trigger()
+                return .handled
+            }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                if isEnabled { configuration.trigger() }
+            }
+    }
+}
+
+private struct DeviceMailSwipeOptions: DynamicProperty {
+    @AppStorage(MailSwipeAction.Direction.right.storageKey)
+    var rightRaw = MailSwipeAction.Direction.right.defaultAction.rawValue
+    @AppStorage(MailSwipeAction.Direction.left.storageKey)
+    var leftRaw = MailSwipeAction.Direction.left.defaultAction.rawValue
+
+    var right: MailSwipeAction { .resolve(rightRaw, direction: .right) }
+    var left: MailSwipeAction { .resolve(leftRaw, direction: .left) }
+
+    /// The spoken/settings directions are physical even for RTL UI mirroring.
+    func action(on edge: HorizontalEdge, layout: LayoutDirection) -> MailSwipeAction {
+        (edge == .leading) == (layout == .leftToRight) ? right : left
+    }
+
+    func selection(_ direction: MailSwipeAction.Direction) -> Binding<MailSwipeAction> {
+        Binding(get: { direction == .right ? right : left }, set: { value in
+            if direction == .right { rightRaw = value.rawValue }
+            else { leftRaw = value.rawValue }
+        })
+    }
+
+    var isDefault: Bool {
+        rightRaw == MailSwipeAction.Direction.right.defaultAction.rawValue &&
+        leftRaw == MailSwipeAction.Direction.left.defaultAction.rawValue
+    }
+
+    func reset() {
+        rightRaw = MailSwipeAction.Direction.right.defaultAction.rawValue
+        leftRaw = MailSwipeAction.Direction.left.defaultAction.rawValue
+    }
+}
+
+private struct MailSwipeSettingsView: View {
+    private var options = DeviceMailSwipeOptions()
+
+    var body: some View {
+        Form {
+            Section {
+                actionPicker("Swipe right", direction: .right, id: "mail-swipe-right")
+                actionPicker("Swipe left", direction: .left, id: "mail-swipe-left")
+            } footer: {
+                Text("Swipe to show an action, then tap it. Mailbox changes still require confirmation and session permission.")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+            Section {
+                Text("In Inbox and Archive, only supported actions for the current message appear. Already-read messages do not show Mark as read.")
+                Text("Reply all and Forward prepare drafts in Mail by identity when the server supports the selected source. They are not available from the ordinary inbox list. Nothing is sent by a swipe.")
+            } header: {
+                Text("Action availability")
+            }
+            .font(.subheadline)
+            .foregroundStyle(FlareMailDesign.secondaryText)
+            .listRowBackground(FlareMailDesign.surface)
+            Section {
+                Button("Reset swipe actions") { options.reset() }
+                    .disabled(options.isDefault)
+                    .accessibilityIdentifier("mail-swipe-reset")
+            } footer: {
+                Text("These choices are stored on this device and shared across saved connections. They do not enable mailbox changes.")
+            }
+            .listRowBackground(FlareMailDesign.surface)
+        }
+        .scrollContentBackground(.hidden)
+        .background(FlareMailDesign.canvas)
+        .navigationTitle("Swipe actions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func actionPicker(_ title: LocalizedStringKey, direction: MailSwipeAction.Direction,
+                              id: String) -> some View {
+        Picker(title, selection: options.selection(direction)) {
+            ForEach(MailSwipeAction.allCases, id: \.rawValue) { action in
+                Label(action.title, systemImage: action.symbol).tag(action)
+            }
+        }
+        .pickerStyle(.navigationLink)
+        .accessibilityIdentifier(id)
+    }
+}
+
 private struct SessionMailLayoutView: View {
     @Binding var layout: MailLayout
 
@@ -281,6 +434,10 @@ struct SelfHostedInboxView: View {
         let query: String
         let filter: ReadOnlyClient.MailboxFilter
         let token: UUID
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        var requestedSwipe: MailSwipeAction?
+        var swipeConsent: UUID?
+        #endif
     }
     @State private var pendingFixtureChoice: FixtureTriageChoice?
     @State private var showFixtureChoices = false
@@ -364,6 +521,10 @@ struct SelfHostedInboxView: View {
     @State private var readerOpeningID: UUID?
     @State private var mailAvailableWidth: CGFloat = 0
     @State private var mailLayout = MailLayout()
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private var swipeOptions = DeviceMailSwipeOptions()
+    @Environment(\.layoutDirection) private var swipeLayoutDirection
+    #endif
     @State private var splitListWidth: CGFloat?
     private var splitsMail: Bool { splitListWidth != nil }
     @State private var compactNavigationGeneration = UUID()
@@ -492,66 +653,15 @@ struct SelfHostedInboxView: View {
         #endif
         #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
         .alert(triageDialogTitle, isPresented: $showFixtureChoices, presenting: pendingFixtureChoice) { target in
-            if target.folder == .archive {
-                if target.model.archiveRestoreNeedsRefresh(rowID: target.rowID) {
-                    Button("Refresh mailbox") {
-                        pendingFixtureChoice = nil
-                        guard isCurrentTriageChoice(target) else { return }
-                        closeReader()
-                        Task { await target.model.refreshAfterUnconfirmedRestore(rowID: target.rowID,
-                            query: target.query, filter: target.filter, pageToken: target.token) }
-                    }
-                } else {
-                    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-                    labelAction(target)
-                    if target.canChangeArchiveFlags, let starred = target.starred {
-                        Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
-                            runFixtureChoice(target.read ? .unread : .read, target: target)
-                        }
-                        Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
-                            runFixtureChoice(starred ? .unstar : .star, target: target)
-                        }
-                    }
-                    #endif
-                    Button("Move to Inbox") { runFixtureChoice(.unarchive, target: target) }
-                }
-            } else {
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
-            if target.model.automaticReadNeedsRefresh(rowID: target.rowID) {
-                Button("Refresh mailbox") {
-                    pendingFixtureChoice = nil
-                    closeReader()
-                    Task { await target.model.refreshAfterUnconfirmedRead(rowID: target.rowID) }
-                }
+            if let choice = target.requestedSwipe {
+                swipeConfirmation(choice, target: target)
             } else {
-            Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
-                runFixtureChoice(target.read ? .unread : .read, target: target)
-            }
-            labelAction(target)
-            if !target.read, target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID) {
-                Button("Mark as unread") { runFixtureChoice(.unread, target: target) }
-            }
-            if let starred = target.starred {
-                Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
-                    runFixtureChoice(starred ? .unstar : .star, target: target)
-                }
-            }
-            #if FLAREMAIL_INTERNAL_OUTBOUND
-            Button("Reply to this message") { startInternalReply(target) }
-                .disabled(editorPresentationBusy)
-            #endif
-            Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
+                fixtureChoiceButtons(target)
             }
             #else
-            Button(target.read ? fixtureLabel("Mark test message unread") : fixtureLabel("Mark test message read")) {
-                runFixtureChoice(target.read ? .unread : .read, target: target)
-            }
-            Button(fixtureLabel("Star test message")) { runFixtureChoice(.star, target: target) }
-            Button(fixtureLabel("Unstar test message")) { runFixtureChoice(.unstar, target: target) }
-            Button(fixtureLabel("Archive test message")) { runFixtureChoice(.archive, target: target) }
+            fixtureChoiceButtons(target)
             #endif
-            }
-            Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
         } message: { target in
             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             Text(verbatim: String(localized: "Server:") + " " + target.model.origin.url.absoluteString +
@@ -1199,6 +1309,15 @@ struct SelfHostedInboxView: View {
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 Section {
                     NavigationLink {
+                        MailSwipeSettingsView()
+                    } label: {
+                        Label("Swipe actions", systemImage: "hand.draw")
+                    }
+                    .accessibilityIdentifier("mail-swipe-settings")
+                }
+                .listRowBackground(FlareMailDesign.surface)
+                Section {
+                    NavigationLink {
                         SessionMailLayoutView(layout: $mailLayout)
                     } label: {
                         Label("Mail layout", systemImage: "rectangle.split.2x1")
@@ -1638,7 +1757,11 @@ struct SelfHostedInboxView: View {
                             } label: {
                                 NativeMailRow(row: row, isSelected: selected, isLoading: loading, compact: mailLayout.compact)
                             }
+                            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                            .buttonStyle(NativeMailboxRowTapStyle())
+                            #else
                             .buttonStyle(.plain)
+                            #endif
                         } else {
                             #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                             if page.folder == .inbox && !query.isEmpty {
@@ -1654,7 +1777,7 @@ struct SelfHostedInboxView: View {
                                 } label: {
                                     NativeMailRow(row: row, isSelected: false, compact: mailLayout.compact)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(NativeMailboxRowTapStyle())
                                 .disabled(editorPresentationBusy)
                                 .accessibilityHint("Review search result")
                             } else if row.canShowSentMetadata {
@@ -1668,7 +1791,7 @@ struct SelfHostedInboxView: View {
                                 } label: {
                                     NativeMailRow(row: row, isSelected: false, compact: mailLayout.compact)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(NativeMailboxRowTapStyle())
                                 .disabled(editorPresentationBusy)
                                 .accessibilityHint("View recipients and delivery status")
                             } else {
@@ -1687,6 +1810,16 @@ struct SelfHostedInboxView: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: FlareMailDesign.Spacing.lg,
                                              bottom: 0, trailing: FlareMailDesign.Spacing.lg))
                     .listRowBackground(selected ? FlareMailDesign.selectedSurface : FlareMailDesign.surface)
+                    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        mailboxSwipeButton(swipeOptions.action(on: .leading, layout: swipeLayoutDirection),
+                                           model: model, reader: reader, row: row, query: query, filter: filter)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        mailboxSwipeButton(swipeOptions.action(on: .trailing, layout: swipeLayoutDirection),
+                                           model: model, reader: reader, row: row, query: query, filter: filter)
+                    }
+                    #endif
                     .id(row.id)
                 }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -2272,6 +2405,69 @@ struct SelfHostedInboxView: View {
     }
 
     #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
+    @ViewBuilder private func fixtureChoiceButtons(_ target: FixtureTriageChoice) -> some View {
+            if target.folder == .archive {
+                if target.model.archiveRestoreNeedsRefresh(rowID: target.rowID) {
+                    Button("Refresh mailbox") {
+                        pendingFixtureChoice = nil
+                        guard isCurrentTriageChoice(target) else { return }
+                        closeReader()
+                        Task { await target.model.refreshAfterUnconfirmedRestore(rowID: target.rowID,
+                            query: target.query, filter: target.filter, pageToken: target.token) }
+                    }
+                } else {
+                    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                    labelAction(target)
+                    if target.canChangeArchiveFlags, let starred = target.starred {
+                        Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
+                            runFixtureChoice(target.read ? .unread : .read, target: target)
+                        }
+                        Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
+                            runFixtureChoice(starred ? .unstar : .star, target: target)
+                        }
+                    }
+                    #endif
+                    Button("Move to Inbox") { runFixtureChoice(.unarchive, target: target) }
+                }
+            } else {
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if target.model.automaticReadNeedsRefresh(rowID: target.rowID) {
+                Button("Refresh mailbox") {
+                    pendingFixtureChoice = nil
+                    closeReader()
+                    Task { await target.model.refreshAfterUnconfirmedRead(rowID: target.rowID) }
+                }
+            } else {
+            Button(target.read ? LocalizedStringKey("Mark as unread") : LocalizedStringKey("Mark as read")) {
+                runFixtureChoice(target.read ? .unread : .read, target: target)
+            }
+            labelAction(target)
+            if !target.read, target.model.hasUnconfirmedAutomaticRead(rowID: target.rowID) {
+                Button("Mark as unread") { runFixtureChoice(.unread, target: target) }
+            }
+            if let starred = target.starred {
+                Button(starred ? LocalizedStringKey("Remove star") : LocalizedStringKey("Star message")) {
+                    runFixtureChoice(starred ? .unstar : .star, target: target)
+                }
+            }
+            #if FLAREMAIL_INTERNAL_OUTBOUND
+            Button("Reply to this message") { startInternalReply(target) }
+                .disabled(editorPresentationBusy)
+            #endif
+            Button("Archive message", role: .destructive) { runFixtureChoice(.archive, target: target) }
+            }
+            #else
+            Button(target.read ? fixtureLabel("Mark test message unread") : fixtureLabel("Mark test message read")) {
+                runFixtureChoice(target.read ? .unread : .read, target: target)
+            }
+            Button(fixtureLabel("Star test message")) { runFixtureChoice(.star, target: target) }
+            Button(fixtureLabel("Unstar test message")) { runFixtureChoice(.unstar, target: target) }
+            Button(fixtureLabel("Archive test message")) { runFixtureChoice(.archive, target: target) }
+            #endif
+            }
+            Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
+    }
+
     private func reviewedSubject(_ raw: String) -> String {
         let clean = String(String.UnicodeScalarView(raw.unicodeScalars.prefix(160).map { scalar in
             switch scalar.properties.generalCategory {
@@ -2304,6 +2500,52 @@ struct SelfHostedInboxView: View {
         fixtureLabel("Test actions")
         #endif
     }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private func currentSwipeTriage(_ choice: MailSwipeAction, target: FixtureTriageChoice)
+        -> ReadOnlyClient.TriageAction? {
+        guard scenePhase == .active, workspaceTab == .mail, !folderDrawerOpen,
+              !editorPresentationBusy, isCurrentTriageChoice(target),
+              let grant = target.swipeConsent else { return nil }
+        return target.model.mailboxSwipeTriage(choice, rowID: target.rowID, query: target.query,
+                                               filter: target.filter, pageToken: target.token,
+                                               consentToken: grant)
+    }
+
+    @ViewBuilder private func swipeConfirmation(_ choice: MailSwipeAction, target: FixtureTriageChoice) -> some View {
+        if let action = currentSwipeTriage(choice, target: target) {
+            Button(choice.title) {
+                guard currentSwipeTriage(choice, target: target) == action else {
+                    pendingFixtureChoice = nil
+                    return
+                }
+                runFixtureChoice(action, target: target)
+            }
+        }
+        Button("Cancel", role: .cancel) { pendingFixtureChoice = nil }
+    }
+
+    @ViewBuilder private func mailboxSwipeButton(
+        _ choice: MailSwipeAction, model: SelfHostedInbox, reader: OfflineReadPresentation,
+        row: ReadOnlyClient.Summary, query: String, filter: ReadOnlyClient.MailboxFilter
+    ) -> some View {
+        let target = FixtureTriageChoice(model: model, rowID: row.id, folder: model.folder,
+            read: row.read, starred: row.starred, canChangeArchiveFlags: row.canEditArchiveFlags,
+            subject: row.subject, query: query, filter: filter, token: reader.fixtureTriagePageToken,
+            requestedSwipe: choice, swipeConsent: model.mailboxSwipeConsentToken)
+        if currentSwipeTriage(choice, target: target) != nil {
+            Button {
+                guard !showFixtureChoices, currentSwipeTriage(choice, target: target) != nil else { return }
+                pendingFixtureChoice = target
+                showFixtureChoices = true
+            } label: {
+                Label(choice.title, systemImage: choice.symbol)
+            }
+            .tint(choice.tint)
+            .accessibilityIdentifier("mail-swipe-" + choice.rawValue)
+        }
+    }
+    #endif
 
     private func fixtureTriageMenu(
         _ model: SelfHostedInbox, reader: OfflineReadPresentation, row: ReadOnlyClient.Summary,
@@ -2349,6 +2591,9 @@ struct SelfHostedInboxView: View {
             closeReader()
         }
         Task {
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if let choice = target.requestedSwipe, currentSwipeTriage(choice, target: target) != action { return }
+            #endif
             if action == .unarchive && target.folder == .archive {
                 await target.model.restoreArchivedMessage(rowID: target.rowID, query: target.query,
                     filter: target.filter, pageToken: target.token)
@@ -4989,6 +5234,8 @@ private struct SavedRoutingView: View {
 private struct CompositionOpening: Identifiable {
     let id: UUID
     let row: IdentityMail.Row?
+    var initialMode: Composition.Mode = .replyAll
+    var swipeConsent: UUID?
 }
 
 private struct CompositionPanel: View {
@@ -5002,7 +5249,12 @@ private struct CompositionPanel: View {
     @State private var discarding = false
     @State private var quote = false
     @State private var files: [String] = []
-    @State private var mode: Composition.Mode = .replyAll
+    @State private var mode: Composition.Mode
+    init(model: SelfHostedInbox, opening: CompositionOpening) {
+        self.model = model
+        self.opening = opening
+        _mode = State(initialValue: opening.initialMode)
+    }
     @State private var candidateAccepted = false
     @State private var closing = false
     @State private var confirming = false
@@ -5083,7 +5335,7 @@ private struct CompositionPanel: View {
         .interactiveDismissDisabled()
         .task {
             guard current, phase == .active else { close(); return }
-            if let row = opening.row { await model.openComposition(row) }
+            if let row = opening.row { await model.openComposition(row, swipeConsent: opening.swipeConsent) }
             else { await model.lookupComposition() }
             guard current else { return }
             if page.state == .editing, let selection = page.selection { edit = .init(selection) }
@@ -5566,6 +5818,8 @@ private struct IdentityCountBrowser: View {
     @State private var started = false
     @State private var editingSearch = false
     @State private var criteria = MailboxSearchForm()
+    private var swipeOptions = DeviceMailSwipeOptions()
+    @Environment(\.layoutDirection) private var swipeLayoutDirection
 
     private func revise(_ page: IdentityMail, _ action: IdentityMail.Action) {
         request?.cancel()
@@ -5920,6 +6174,24 @@ private struct IdentityCountBrowser: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
+    private func canSwipeCompose(_ row: IdentityMail.Row) -> Bool {
+        phase == .active && managing == nil && composing == nil && model.canStartSwipeComposition(row)
+    }
+
+    @ViewBuilder private func identitySwipeButton(_ choice: MailSwipeAction, row: IdentityMail.Row) -> some View {
+        if let mode = choice.compositionMode, canSwipeCompose(row) {
+            let grant = model.mailboxSwipeConsentToken
+            Button {
+                guard grant == model.mailboxSwipeConsentToken, canSwipeCompose(row) else { return }
+                composing = .init(id: model.composition.windowID, row: row, initialMode: mode, swipeConsent: grant)
+            } label: {
+                Label(choice.title, systemImage: choice.symbol)
+            }
+            .tint(choice.tint)
+            .accessibilityIdentifier("identity-swipe-" + choice.rawValue)
+        }
+    }
+
     @ViewBuilder private func messages(_ page: IdentityMail) -> some View {
         ForEach(page.rows) { row in
             VStack(alignment: .leading, spacing: 4) {
@@ -5974,6 +6246,12 @@ private struct IdentityCountBrowser: View {
                     .accessibilityHint(Text(verbatim: row.subject))
                     .accessibilityIdentifier("identity-read-text")
                 }
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                identitySwipeButton(swipeOptions.action(on: .leading, layout: swipeLayoutDirection), row: row)
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                identitySwipeButton(swipeOptions.action(on: .trailing, layout: swipeLayoutDirection), row: row)
             }
         }
         if page.loading {

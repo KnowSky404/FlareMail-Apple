@@ -431,3 +431,53 @@ private actor HostFixture {
     await failure.signIn(username: "fixture", password: "wrong") { calls += 1 }
     #expect(failure.status == .wrongCredentials && calls == 1)
 }
+
+#if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+@Test @MainActor func swipeActionsResolveOnlyForLiveScopedRowsAndCurrentSessionConsent() async throws {
+    let origin = try SelfHostedOrigin("https://swipe.synthetic.example")
+    let service = HostFixture(origin)
+    let session = try PREPasswordSession(origin: origin.url) { try await service.send($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    await model.signIn(username: "fixture", password: "synthetic-only")
+    let reader = try #require(model.reader)
+    func action(_ choice: MailSwipeAction, id: String = "email:demo-inbound",
+                token: UUID? = nil, consent: UUID? = nil, query: String = "", filter: ReadOnlyClient.MailboxFilter = .all)
+        -> ReadOnlyClient.TriageAction? {
+        model.mailboxSwipeTriage(choice, rowID: id, query: query, filter: filter,
+                                pageToken: token ?? reader.fixtureTriagePageToken,
+                                consentToken: consent ?? model.mailboxSwipeConsentToken)
+    }
+    #expect(action(.archive) == nil)
+    model.setMailboxEditsEnabled(true)
+    let first = reader.fixtureTriagePageToken
+    #expect(action(.markRead) == nil)
+    #expect(action(.markUnread) == .unread)
+    #expect(action(.star) == nil)
+    #expect(action(.unstar) == .unstar)
+    #expect(action(.archive) == .archive)
+    for choice in [MailSwipeAction.none, .restoreInbox, .replyAll, .forward] {
+        #expect(action(choice) == nil)
+    }
+    #expect(action(.archive, id: "email:missing") == nil)
+    #expect(action(.archive, token: UUID()) == nil)
+    #expect(action(.archive, query: "unexpected") == nil)
+    #expect(action(.archive, filter: .unread) == nil)
+    await model.changeFilter(.unread, in: .inbox)
+    #expect(action(.archive, token: first, filter: .unread) == nil)
+    #expect(action(.archive, filter: .unread) == nil)
+    #expect(action(.markRead, id: "email:demo-inbound-second", filter: .unread) == .read)
+    #expect(action(.markUnread, id: "email:demo-inbound-second", filter: .unread) == nil)
+    let oldGrant = model.mailboxSwipeConsentToken
+    model.setMailboxEditsEnabled(false)
+    #expect(action(.markRead, id: "email:demo-inbound-second", filter: .unread) == nil)
+    model.setMailboxEditsEnabled(true)
+    #expect(action(.markRead, id: "email:demo-inbound-second", consent: oldGrant, filter: .unread) == nil)
+    #expect(action(.markRead, id: "email:demo-inbound-second", filter: .unread) == .read)
+    await model.show(.sent)
+    #expect(action(.archive, id: "demo-sent") == nil)
+    await model.signOut()
+    #expect(action(.archive) == nil)
+    // Preferences and eligibility perform no mailbox mutations.
+    #expect(await service.methods.filter { $0 == "POST" }.count == 1)
+}
+#endif

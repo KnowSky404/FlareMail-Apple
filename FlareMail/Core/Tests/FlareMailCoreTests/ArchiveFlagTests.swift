@@ -100,6 +100,31 @@ private actor ArchiveFlagServer {
     return (model, server, try #require(model.reader))
 }
 
+@Test @MainActor func swipeArchiveActionsUseExistingFlagAndRefreshConstraints() async throws {
+    let (model, server, reader) = try await archivedFixture("ok")
+    func choose(_ choice: MailSwipeAction, token: UUID? = nil) -> ReadOnlyClient.TriageAction? {
+        model.mailboxSwipeTriage(choice, rowID: "email:arch", query: "", filter: .all,
+                                pageToken: token ?? reader.fixtureTriagePageToken,
+                                consentToken: model.mailboxSwipeConsentToken)
+    }
+    #expect(choose(.restoreInbox) == nil)
+    model.setMailboxEditsEnabled(true)
+    #expect(choose(.restoreInbox) == .unarchive)
+    #expect(choose(.markRead) == .read)
+    #expect(choose(.markUnread) == nil)
+    #expect(choose(.star) == .star)
+    #expect(choose(.unstar) == nil)
+    #expect(choose(.archive) == nil)
+    #expect(choose(.replyAll) == nil)
+    #expect(choose(.forward) == nil)
+    let previous = reader.fixtureTriagePageToken
+    await model.changeArchiveFlag(.read, rowID: "email:arch", query: "", filter: .all, pageToken: previous)
+    #expect(choose(.markRead) == nil)
+    #expect(choose(.markUnread) == .unread)
+    #expect(choose(.restoreInbox, token: previous) == nil)
+    #expect(await server.actions == ["read"])
+}
+
 @Test @MainActor func archiveFlagsUseCurrentSelectionAndAuthoritativeReload() async throws {
     let (model, server, reader) = try await archivedFixture("ok")
     let first = reader.fixtureTriagePageToken
