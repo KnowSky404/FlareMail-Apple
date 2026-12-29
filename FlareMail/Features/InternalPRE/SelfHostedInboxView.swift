@@ -816,6 +816,16 @@ struct SelfHostedInboxView: View {
         }
     }
 
+    /// Equal visible names must remain distinguishable without exposing a URL
+    /// in the mailbox. Use the same local ordinal as the saved card list.
+    private func connectionLabel(_ profile: InstanceProfile) -> String {
+        let baseName: (InstanceProfile) -> String = { $0.nickname.isEmpty ? $0.username : $0.nickname }
+        let name = baseName(profile)
+        guard profiles.filter({ baseName($0) == name }).count > 1,
+              let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return name }
+        return name + " · " + String(localized: "Connection") + " " + String(index + 1)
+    }
+
     private func connectionCard(_ profile: InstanceProfile) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Button {
@@ -829,7 +839,7 @@ struct SelfHostedInboxView: View {
                         .background(FlareMailDesign.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: profile.nickname.isEmpty ? profile.username : profile.nickname)
+                        Text(verbatim: connectionLabel(profile))
                             .font(.headline)
                             .foregroundStyle(FlareMailDesign.primaryText)
                         Text(verbatim: profile.origin)
@@ -1431,26 +1441,9 @@ struct SelfHostedInboxView: View {
     private func mailboxSection(_ model: SelfHostedInbox, reader: OfflineReadPresentation) -> some View {
         Section {
             VStack(alignment: .leading, spacing: FlareMailDesign.Spacing.xs) {
-                // Exact scope is compact but remains readable at larger sizes.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        compactOrigin(model)
-                        if profilesEnabled && !username.isEmpty {
-                            Text(verbatim: username)
-                                .font(.caption)
-                                .foregroundStyle(FlareMailDesign.secondaryText)
-                                .fixedSize()
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        compactOrigin(model)
-                        if profilesEnabled && !username.isEmpty {
-                            Text(verbatim: username)
-                                .font(.caption)
-                                .foregroundStyle(FlareMailDesign.secondaryText)
-                        }
-                    }
-                }
+                // The account is enough for routine reading. Keep the exact
+                // server available to VoiceOver and in the connection drawer.
+                mailboxAccount(model)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         filterPicker(model)
@@ -1679,12 +1672,14 @@ struct SelfHostedInboxView: View {
         }
     }
 
-    private func compactOrigin(_ model: SelfHostedInbox) -> some View {
-        Text(verbatim: model.origin.url.absoluteString)
+    private func mailboxAccount(_ model: SelfHostedInbox) -> some View {
+        let profile = activeProfile.flatMap { instanceStore.profile($0.id) }
+        return Text(verbatim: profile.map(connectionLabel) ?? username)
             .font(.caption)
             .foregroundStyle(FlareMailDesign.secondaryText)
-            .textSelection(.enabled)
-            .accessibilityIdentifier("mailbox-origin")
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .accessibilityValue(Text(verbatim: model.origin.url.absoluteString))
+            .accessibilityIdentifier("mailbox-account")
     }
 
     @ViewBuilder
@@ -1776,12 +1771,16 @@ struct SelfHostedInboxView: View {
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             if !username.isEmpty {
-                                Text(verbatim: activeProfile.map { $0.displayName + " · " + $0.username } ?? username)
+                                let profile = activeProfile.flatMap { instanceStore.profile($0.id) }
+                                let name = profile.map(connectionLabel) ?? username
+                                Text(verbatim: profile?.nickname.isEmpty == false ? name + " · " + username : name)
                                     .font(.subheadline.weight(.medium))
                             }
                             Text(verbatim: model.origin.url.absoluteString)
                                 .font(.caption)
                                 .foregroundStyle(FlareMailDesign.secondaryText)
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier("drawer-server-origin")
                             Button {
                                 endConnection(model)
                             } label: {
