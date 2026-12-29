@@ -215,9 +215,26 @@ enum FailedDraftFileRecovery {
         }
     }
 
-    struct Confirmation {
-        let request: URLRequest
-        let receipt: ReceiptQuery
+    /// Volatile single-use handoff. The original request is not a public
+    /// descriptor or reconstructible from the persisted proof. The actor
+    /// must also verify its live auth epoch and caller's current grant.
+    @MainActor final class Confirmation {
+        nonisolated let receipt: ReceiptQuery
+        private var live: URLRequest?
+
+        fileprivate init(request: URLRequest, receipt: ReceiptQuery) {
+            live = request; self.receipt = receipt
+        }
+        func discard() { live = nil }
+        func take(current: Scope, store: Store) throws -> URLRequest {
+            guard let request = live else { throw W.denied }
+            live = nil // burn before scope, reservation and cancellation checks
+            let proof = receipt.proof
+            guard !Task.isCancelled, current == receipt.scope, proof.current, proof.matches(current),
+                  store.matches(current), try store.pending() == proof, let bytes = request.httpBody, CreateProof.sum(bytes) == proof.hash
+            else { throw W.denied }
+            return request
+        }
     }
 
     /// Dormant opaque marker; deliberately distinct from the normal ready
@@ -269,6 +286,37 @@ enum FailedDraftFileRecovery {
         }
     }
 
+    /// One exact Owner/instance ledger. Its durable content is still only
+    /// the existing opaque proof, never the confirmation request. Admission
+    /// across normal files, edits, creation and send belongs to the current
+    /// controller; finishing requires checked receipt + metadata readback.
+    @MainActor struct Store {
+        let origin: SelfHostedOrigin
+        let owner: String
+        private let ledger: OperationLedger<Proof>
+
+        init(origin: SelfHostedOrigin, owner: String, root: URL? = nil) throws {
+            guard W.identifier(owner) else { throw W.invalid }
+            self.origin = origin; self.owner = owner
+            ledger = try OperationLedger(origin:origin.url,owner:owner,root:root)
+        }
+        func matches(_ current: Scope) -> Bool { origin == current.origin && W.exact(owner,current.owner) }
+        func pending() throws -> Proof? {
+            guard let proof = try ledger.load() else { return nil }
+            guard proof.valid, W.exact(proof.owner,owner), W.exact(proof.scope,scopeKey(origin,owner)) else { throw W.denied }
+            return proof
+        }
+        func reserve(_ proof: Proof) throws {
+            guard proof.current, W.exact(proof.owner,owner), W.exact(proof.scope,scopeKey(origin,owner)), try pending() == nil else { throw W.denied }
+            try ledger.reserve(proof)
+        }
+        func finish(_ result: Result,current: Scope) throws {
+            let proof = result.proof
+            guard current == result.scope, matches(current), proof.current, proof.matches(current), try pending() == proof else { throw W.denied }
+            try ledger.finish(proof)
+        }
+    }
+
     /// The same exact remove receipt, never a new POST, can be correlated in
     /// a fresh current authentication generation at the originally issued
     /// schema. A recovery proof cannot become a normal file/draft selection.
@@ -317,7 +365,7 @@ enum FailedDraftFileRecovery {
     }
 
     struct Receipt: Sendable {
-        fileprivate let proof: Proof
+        let proof: Proof
         fileprivate let scope: Scope
         fileprivate let updatedAt: String
 
@@ -334,13 +382,15 @@ enum FailedDraftFileRecovery {
                   !actual.files.contains(where:{ W.exact($0.id,proof.attachmentID) }),
                   W.exact(actual.commitment(schema:proof.schemaVersion,remaining:actual.files,selectedID:proof.attachmentID),
                           proof.expectedMetadataSHA) else { throw W.invalid }
-            return .init(status:actual.status,readyCount:actual.readyCount,remaining:actual.files)
+            return .init(proof:proof,scope:scope,status:actual.status,readyCount:actual.readyCount,remaining:actual.files)
         }
     }
 
     /// Metadata-only receipt readback. This has no conversion to a ready
     /// draft or further write plan, even when status becomes clear.
     struct Result: Sendable {
+        fileprivate let proof: Proof
+        fileprivate let scope: Scope
         let status: Status
         let readyCount: Int
         let remaining: [File]
@@ -377,6 +427,111 @@ enum FailedDraftFileRecovery {
               W.identifier(root["requestId"] as? String ?? ""), let data = root["data"] as? W.Object,
               Set(data.keys) == keys else { throw W.invalid }
         return data
+    }
+}
+
+// The exact final request/response boundary, usable with the ordinary
+// self-hosted internal profile. These three wire shapes never accept a raw
+// URL, binary payload, physical file or a fallback elsewhere in the client.
+extension FailedDraftFileRecovery {
+    enum Transport {
+        static let responseLimit = 16 * 1024
+        enum Kind: Equatable, Sendable { case selection, abandon, receipt }
+        struct Pin: Sendable {
+            let kind: Kind
+            var owner: String? = nil
+            var target: Organization.Target? = nil
+            var draftID: String? = nil
+            var schemaVersion: Int? = nil
+            var revision, updatedAt, bodyRevision: String?
+            var attachmentRevision: Int? = nil
+            var attachmentID, operation, hash: String?
+
+            func matches(_ current: Scope, proof: Proof? = nil) -> Bool {
+                switch kind {
+                case .selection:
+                    return proof == nil && owner == current.owner && target == current.target
+                case .abandon:
+                    guard let proof, proof.current, proof.matches(current) else { return false }
+                    return owner == current.owner && target == current.target && schemaVersion == proof.schemaVersion &&
+                        revision == proof.revision && updatedAt == proof.previous && bodyRevision == (proof.bodyRevision.isEmpty ? nil : proof.bodyRevision) &&
+                        attachmentRevision == proof.counter && attachmentID == proof.attachmentID && operation == proof.operation && hash == proof.hash
+                case .receipt:
+                    guard let proof, proof.current, proof.matches(current) else { return false }
+                    return draftID == proof.draftID && operation == proof.operation && hash == proof.hash
+                }
+            }
+        }
+        /// Reserve the entire recovery namespace; unknown/encoded paths never
+        /// reach the generic v1 loader. The shared legacy receipt path remains
+        /// unchanged unless the typed recovery descriptor's exact Accept is
+        /// present; that GET is independently inspected here.
+        static func handles(_ request: URLRequest) -> Bool {
+            guard let url = request.url, let parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return false }
+            let prefix = root + "/recovery"
+            if [parts.percentEncodedPath,url.path].contains(where:{ $0 == prefix || $0.hasPrefix(prefix+"/") }) { return true }
+            return url.path == root && request.httpMethod == "GET" && request.value(forHTTPHeaderField:"Accept") == "application/json"
+        }
+        private static func target(_ raw: Any?) throws -> Organization.Target {
+            guard let fields = raw as? [String:String], Set(fields.keys) == ["entityKind","id","folder","addressId","domainId"],
+                  fields["entityKind"] == "draft", fields["folder"] == "drafts",
+                  let id = fields["id"], let address = fields["addressId"], let domain = fields["domainId"],
+                  [id,address,domain].allSatisfy(safeID) else { throw W.invalid }
+            let typed = Organization.Target(entityKind:"draft",id:id,folder:"drafts",addressId:address,domainId:domain)
+            guard typed.valid else { throw W.invalid }
+            return typed
+        }
+        static func inspect(_ request: URLRequest, origin: SelfHostedOrigin) throws -> Pin {
+            guard let url = request.url, origin.contains(url),
+                  let parts = URLComponents(url:url,resolvingAgainstBaseURL:false), request.httpBodyStream == nil,
+                  request.cachePolicy == .reloadIgnoringLocalCacheData else { throw W.denied }
+            let grouped = Dictionary(grouping:request.allHTTPHeaderFields ?? [:],by:{$0.key.lowercased()})
+            guard grouped.values.allSatisfy({ $0.count == 1 }) else { throw W.invalid }
+            let h = grouped.mapValues { $0[0].value }, common: Set<String> = ["accept","cache-control"]
+            guard h["accept"] == "application/json", h["cache-control"] == "no-store" else { throw W.invalid }
+            switch (request.httpMethod,parts.percentEncodedPath) {
+            case ("GET",root):
+                guard Set(h.keys) == common.union(["x-composition-operation-id","x-composition-request-sha256"]), request.httpBody == nil,
+                      let op = h["x-composition-operation-id"], let hash = h["x-composition-request-sha256"],
+                      CreateProof(operation:op,hash:hash).current,
+                      let entries = parts.queryItems, entries.count == 3, Set(entries.map(\.name)) == ["entityKind","folder","id"],
+                      entries.first(where:{$0.name == "entityKind"})?.value == "draft", entries.first(where:{$0.name == "folder"})?.value == "drafts",
+                      let id = entries.first(where:{$0.name == "id"})?.value, safeID(id),
+                      parts.percentEncodedQuery == "entityKind=draft&folder=drafts&id="+id.replacingOccurrences(of:":",with:"%3A")
+                else { throw W.invalid }
+                return .init(kind:.receipt,draftID:id,operation:op,hash:hash)
+            case ("POST",selectionPath),("POST",abandonPath):
+                guard parts.percentEncodedQuery == nil, Set(h.keys) == common.union(["content-type","origin"]),
+                      h["content-type"] == "application/json", h["origin"] == origin.url.absoluteString,
+                      let bytes = request.httpBody, (1...limit).contains(bytes.count) else { throw W.invalid }
+                let fields = try strictWireObject(bytes,limit:limit)
+                let abandon = parts.percentEncodedPath == abandonPath
+                var keys: Set<String> = ["ownerUserId","target"]
+                if abandon { keys.formUnion(["schemaVersion","revision","expectedUpdatedAt","bodyRevision","attachmentRevision","attachmentId","operationId","confirm"]) }
+                guard Set(fields.keys) == keys, let owner = fields["ownerUserId"] as? String, W.identifier(owner) else { throw W.invalid }
+                let typed = try target(fields["target"])
+                if !abandon { return .init(kind:.selection,owner:owner,target:typed) }
+                guard let v = W.integer(fields["schemaVersion"]), schema(v), let rev = fields["revision"] as? String, revision(rev),
+                      let time = fields["expectedUpdatedAt"] as? String, MailSummaryTimestamp.parse(time) != nil,
+                      let count = W.integer(fields["attachmentRevision"]), counter(count), count < maxCounter-1,
+                      let id = fields["attachmentId"] as? String, safeID(id), let op = fields["operationId"] as? String,
+                      W.flag(fields["confirm"],true) else { throw W.invalid }
+                let body = try W.optional(fields["bodyRevision"]), hash = CreateProof.sum(bytes)
+                guard body.map(safeID) ?? true, CreateProof(operation:op,hash:hash).current else { throw W.invalid }
+                return .init(kind:.abandon,owner:owner,target:typed,schemaVersion:v,revision:rev,updatedAt:time,bodyRevision:body,
+                             attachmentRevision:count,attachmentID:id,operation:op,hash:hash)
+            default: throw W.denied
+            }
+        }
+        static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest) throws {
+            let cache = response.value(forHTTPHeaderField:"Cache-Control")?.split(separator:",").map {
+                $0.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            } ?? []
+            guard response.statusCode == 200, response.url == request.url, response.mimeType == "application/json",
+                  cache.contains("private"), cache.contains("no-store"), !cache.contains("public"),
+                  response.expectedContentLength <= responseLimit,
+                  response.value(forHTTPHeaderField:"Content-Range") == nil else { throw W.invalid }
+        }
     }
 }
 #endif

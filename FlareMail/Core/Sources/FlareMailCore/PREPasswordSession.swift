@@ -37,6 +37,9 @@ actor PREPasswordSession {
     #if FLAREMAIL_REAL_V2
     private var realSendInFlight = false
     #endif
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED && !FLAREMAIL_DRAFT_SIMULATION
+    private var failedFileRecoveryInFlight = false
+    #endif
 
     init(
         origin: URL, invalidateTransport: @escaping @Sendable () -> Void = {},
@@ -1047,6 +1050,30 @@ extension PREPasswordSession {
                 #else
                 let simulation = false
                 #endif
+                // Reserve the exact recovery namespace and the typed recovery
+                // receipt GET. Existing binary file requests and ordinary
+                // file receipt GETs still use their unchanged branch below.
+                if FailedDraftFileRecovery.Transport.handles(request) {
+                    #if !FLAREMAIL_DRAFT_SIMULATION && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
+                    _ = try FailedDraftFileRecovery.Transport.inspect(request,origin:accepted)
+                    let (stream,response) = try await session.bytes(for:request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    try FailedDraftFileRecovery.Transport.validateSuccess(http,request:request)
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < FailedDraftFileRecovery.Transport.responseLimit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status:200,body:data)
+                    #else
+                    // A synthetic fixture may exercise the typed injected
+                    // exchange only, never this actual recovery transport.
+                    throw Failure.denied
+                    #endif
+                }
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
                 let scopedSentBody = url.query == "entityKind=message&folder=sent" &&
@@ -1598,7 +1625,7 @@ extension PREPasswordSession {
     func realSendConfirm(_ handoff: RealSendHandoff, currentSelection: Composition.Selection,
                          generation expected: UUID, bcc: [Composition.Person], owner: String,
                          isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Reply {
-        guard !realSendInFlight else { await handoff.discard(); throw Failure.denied }
+        guard !realSendInFlight, !failedFileRecoveryInFlight else { await handoff.discard(); throw Failure.denied }
         realSendInFlight = true
         defer { realSendInFlight = false }
         do {
@@ -1628,6 +1655,115 @@ extension PREPasswordSession {
         // New authenticated generation after relaunch is permitted for the
         // same Owner+origin; the stored original digest is the only query pin.
         return try await exchangeRealSend(proof.lookupRequest(origin:serviceOrigin),kind:.lookup,owner:owner,epoch:expected,proof:proof)
+    }
+    #endif
+
+    #if !FLAREMAIL_DRAFT_SIMULATION
+    /// The actual password-session auth epoch is distinct from the controller
+    /// generation, edit grant, row and page in the typed recovery Scope.
+    func failedFileRecoverySessionEpoch() throws -> UUID {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        return generation
+    }
+
+    private var failedRecoveryBlocked: Bool {
+        #if FLAREMAIL_REAL_V2
+        failedFileRecoveryInFlight || realSendInFlight
+        #else
+        failedFileRecoveryInFlight
+        #endif
+    }
+    private func verifyFailedRecovery(_ current: FailedDraftFileRecovery.Scope, epoch: UUID) throws {
+        try Task.checkCancellation()
+        guard authenticated, !closed, generation == epoch, current.origin == serviceOrigin,
+              RealSendWire.identifier(current.owner), (53...56).contains(current.schemaVersion) else { throw Failure.superseded }
+    }
+    private func exchangeFailedRecovery(_ request: URLRequest, kind: FailedDraftFileRecovery.Transport.Kind,
+                                        current: FailedDraftFileRecovery.Scope, epoch: UUID, proof: FailedDraftFileRecovery.Proof? = nil,
+                                        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Reply {
+        try verifyFailedRecovery(current,epoch:epoch)
+        let pin = try FailedDraftFileRecovery.Transport.inspect(request,origin:serviceOrigin)
+        guard pin.kind == kind, pin.matches(current,proof:proof), await isCurrent() else { throw Failure.denied }
+        try verifyFailedRecovery(current,epoch:epoch)
+        // Exactly one business read or one explicitly reserved abandon. No
+        // retry, alternate route or generic binary operation is attempted.
+        let response = try await exchange(request)
+        guard generation == epoch, authenticated, !closed else { throw Failure.superseded }
+        if response.status == 401 {
+            generation = UUID(); authenticated = false; closed = true
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw Failure.superseded }
+        try verifyFailedRecovery(current,epoch:epoch)
+        guard (100...599).contains(response.status) else { throw Failure.invalidResponse }
+        guard response.status == 200 else { return Reply(status:response.status,body:Data()) }
+        guard response.body.count <= FailedDraftFileRecovery.Transport.responseLimit else { throw Failure.invalidResponse }
+        return response
+    }
+
+    func readFailedDraftFileSelection(_ query: FailedDraftFileRecovery.SelectionQuery, current: FailedDraftFileRecovery.Scope,
+                                      sessionEpoch: UUID, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> FailedDraftFileRecovery.Selection {
+        guard !failedRecoveryBlocked, query.scope == current else { throw Failure.denied }
+        let response = try await exchangeFailedRecovery(query.request(),kind:.selection,current:current,epoch:sessionEpoch,isCurrent:isCurrent)
+        guard !failedRecoveryBlocked else { throw Failure.superseded }
+        let evidence = try await query.checked(response,current:current)
+        guard !failedRecoveryBlocked, await isCurrent() else { throw Failure.superseded }
+        try verifyFailedRecovery(current,epoch:sessionEpoch)
+        return evidence
+    }
+
+    /// The only abandon entry consumes the volatile handoff, not a URL or
+    /// persisted proof. The exact durable reservation must still be present
+    /// before taking and immediately before exchange. Unknown outcomes leave
+    /// that reservation intact; only explicit GET correlation is possible.
+    func abandonFailedDraftFile(_ confirmation: FailedDraftFileRecovery.Confirmation, current: FailedDraftFileRecovery.Scope,
+                                sessionEpoch: UUID, store: FailedDraftFileRecovery.Store,
+                                isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> FailedDraftFileRecovery.Receipt {
+        guard !failedRecoveryBlocked else { await confirmation.discard(); throw Failure.denied }
+        failedFileRecoveryInFlight = true
+        defer { failedFileRecoveryInFlight = false }
+        let query = confirmation.receipt, proof = query.proof
+        let pendingCurrent: @MainActor @Sendable () -> Bool = { isCurrent() && store.matches(current) && (try? store.pending()) == proof }
+        let request: URLRequest
+        do {
+            try verifyFailedRecovery(current,epoch:sessionEpoch)
+            guard query.scope == current, proof.matches(current), await pendingCurrent() else { throw Failure.denied }
+            try verifyFailedRecovery(current,epoch:sessionEpoch)
+            request = try await confirmation.take(current:current,store:store)
+        } catch {
+            await confirmation.discard()
+            throw error
+        }
+        let response = try await exchangeFailedRecovery(request,kind:.abandon,current:current,epoch:sessionEpoch,proof:proof,isCurrent:pendingCurrent)
+        return try query.checked(response,current:current)
+    }
+
+    func lookupFailedDraftFileReceipt(_ query: FailedDraftFileRecovery.ReceiptQuery, current: FailedDraftFileRecovery.Scope,
+                                      sessionEpoch: UUID, store: FailedDraftFileRecovery.Store,
+                                      isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> FailedDraftFileRecovery.Receipt {
+        guard !failedRecoveryBlocked, query.scope == current, query.proof.matches(current) else { throw Failure.denied }
+        let proof = query.proof
+        let pendingCurrent: @MainActor @Sendable () -> Bool = { isCurrent() && store.matches(current) && (try? store.pending()) == proof }
+        let response = try await exchangeFailedRecovery(query.request(),kind:.receipt,current:current,epoch:sessionEpoch,proof:proof,isCurrent:pendingCurrent)
+        guard !failedRecoveryBlocked else { throw Failure.superseded }
+        return try query.checked(response,current:current)
+    }
+
+    /// Receipt readback is a metadata-only selection, never a ready draft or
+    /// permission to upload, resend or physically delete an object. The
+    /// coordinator keeps the exact ledger until this readback succeeds.
+    func readbackFailedDraftFile(_ receipt: FailedDraftFileRecovery.Receipt, current: FailedDraftFileRecovery.Scope,
+                                 sessionEpoch: UUID, store: FailedDraftFileRecovery.Store,
+                                 isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> FailedDraftFileRecovery.Result {
+        guard !failedRecoveryBlocked, receipt.proof.matches(current) else { throw Failure.denied }
+        let proof = receipt.proof
+        let pendingCurrent: @MainActor @Sendable () -> Bool = { isCurrent() && store.matches(current) && (try? store.pending()) == proof }
+        let response = try await exchangeFailedRecovery(receipt.readbackRequest(current:current),kind:.selection,current:current,epoch:sessionEpoch,isCurrent:pendingCurrent)
+        guard !failedRecoveryBlocked else { throw Failure.superseded }
+        return try receipt.checkedReadback(response,current:current)
     }
     #endif
 
