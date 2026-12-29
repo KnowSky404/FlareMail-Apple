@@ -1501,6 +1501,7 @@ private actor CompositionFixture {
     private var creationReceipts: [String:(hash:String,json:String)] = [:]
     private var unifiedInitial: Data?
     private var unifiedReceipt: Data?
+    private var unifiedRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
 
     private let newSenders = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","senders":[{"addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"requestId":"fixture"}"#
     private let inboxDC = #"{"ok":true,"data":{"page":{"folder":"inbox","section":"inbox","messages":[{"id":"email:mail-1","folder":"inbox","source":"inbound","inboxCategory":"primary","fromEmail":"sender@example.test","toEmail":"owner@example.test","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","subject":"Field notes","body":"","sentAt":"2026-08-20T00:00:00Z","read":false,"starred":false,"messageId":"<notes@example.test>","archivedAt":null,"entityKind":"inbound","ownerUserId":"owner","userLabels":[]}],"hasMore":false,"nextCursor":null,"limit":20,"query":"","filter":"all","category":"all","identityFilter":{"kind":"address","id":"addr"},"deliveryStatus":null,"labelId":null}},"requestId":"3c33b560-7763-4e99-b422-b28a355546dd"}"#
@@ -1678,6 +1679,7 @@ private actor CompositionFixture {
             if url.path == path + "/selection", var root = try? checkedWireObject(Data(draftSelectionDC.utf8)),
                var draft = root["data"] as? [String:Any] {
                 draft["target"] = target
+                draft["revision"] = unifiedRevision
                 draft["updatedAt"] = operation["updatedAt"]
                 draft["bodyRevision"] = operation["bodyRevision"]
                 for key in ["subject","body","to","cc"] { draft[key] = values[key] }
@@ -1689,14 +1691,23 @@ private actor CompositionFixture {
             if url.path == path, request.httpMethod == "PATCH", let patch = body["patch"] as? [String:Any],
                (patch["subject"] as? String)?.contains("plus") == true, patch["bcc"] == nil,
                body["expectedUpdatedAt"] as? String == operation["updatedAt"] as? String,
+               body["revision"] as? String == unifiedRevision,
+               let prior = (operation["updatedAt"] as? String).flatMap(MailSummaryTimestamp.parse),
                let id = body["operationId"] as? String, let issued = Int(id.prefix(10)) {
                 let format = ISO8601DateFormatter(); format.formatOptions.insert(.withFractionalSeconds)
-                let date = format.string(from:Date().addingTimeInterval(1))
+                let date = format.string(from:prior.addingTimeInterval(1))
+                let bodyRevision: Any = patch["body"] != nil ? "ui-body-" + id : operation["bodyRevision"] ?? NSNull()
                 let response: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":[
                     "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
                     "id":target["id"]!,"operationId":id,"requestSha256":CreateProof.sum(data),"updatedAt":date,
-                    "bodyRevision":NSNull(),"attachmentRevision":0,"expiresAt":issued+86400]]]
-                guard let bytes = try? JSONSerialization.data(withJSONObject:response) else { return invalid }
+                    "bodyRevision":bodyRevision,"attachmentRevision":0,"expiresAt":issued+86400]]]
+                var updated = values
+                for key in ["subject","body","to","cc","bcc"] where patch[key] != nil { updated[key] = patch[key] }
+                guard let bytes = try? JSONSerialization.data(withJSONObject:response),
+                      let updatedFields = try? JSONSerialization.data(withJSONObject:updated) else { return invalid }
+                unifiedRevision = CreateProof.sum(data)
+                unifiedInitial = updatedFields
+                unifiedReceipt = bytes
                 return .init(status:200,body:bytes)
             }
             return invalid

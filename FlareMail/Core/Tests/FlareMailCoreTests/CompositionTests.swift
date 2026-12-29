@@ -104,6 +104,14 @@ private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSele
     #expect(!proof.confirms(bytes(receiptDC),owner:"alien",now:proof.issued))
     #expect(!proof.confirms(bytes(receiptDC),owner:"owner",now:proof.expires))
     #expect(!proof.confirms(bytes(receiptDC.replacingOccurrences(of:"draft-1",with:"draft-2")),owner:"owner",now:proof.issued))
+    for bad in [receiptDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#),
+                receiptDC.replacingOccurrences(of:#""version":1"#,with:#""version":1,"version":1"#),
+                String(receiptDC.dropLast())+",}"] {
+        #expect(!proof.confirms(bytes(bad),owner:"owner",now:proof.issued))
+    }
+    #expect(CompositionProof.rejection(bytes(conflictDC),status:409))
+    #expect(!CompositionProof.rejection(bytes(conflictDC.replacingOccurrences(of:"COMPOSITION_CONFLICT",with:#"\ufeffCOMPOSITION_CONFLICT"#)),status:409))
+    #expect(!CompositionProof.rejection(bytes(String(conflictDC.dropLast())+",}"),status:409))
     var edit = Composition.Edit(draft)
     #expect(throws:(any Error).self) { try edit.patch(draft) }
     edit.subject = "Edited"
@@ -584,6 +592,13 @@ private actor NewServer {
                 newSenders.replacingOccurrences(of:"addr\"",with:"other\""),
                 newSenders.replacingOccurrences(of:"\"version\":1",with:"\"version\":1,\"version\":1")] {
         #expect(throws: (any Error).self) { try DraftCreation.choices(bytes(bad),directory:directory) }
+    }
+    for bad in [String(newSenders.dropLast())+",}",
+                newSenders.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#),
+                newSenders.replacingOccurrences(of:#""addressId":"addr""#,with:#""addressId":"\ufeffaddr""#),
+                newSenders.replacingOccurrences(of:#""name":"Owner""#,with:#""name":"\ufeffOwner""#),
+                newSenders.replacingOccurrences(of:#""email":"owner@example.test""#,with:#""email":"\ufeffowner@example.test""#)] {
+        #expect(throws:(any Error).self) { try DraftCreation.choices(bytes(bad),directory:directory) }
     }
 }
 
@@ -1148,6 +1163,7 @@ private actor UnifiedServer {
     var initial: Data?
     var receipt: Data?
     var patchReceipt: Data?
+    var draftRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
     var createCount = 0, selectedCount = 0, patchCount = 0, patchLookups = 0
     var mutation = ""
     var hold: CheckedContinuation<Void,Never>?
@@ -1163,7 +1179,7 @@ private actor UnifiedServer {
             .init(status:200,body:try JSONSerialization.data(withJSONObject:value))
         }
         func saved() throws -> [String:Any] {
-            let root = try checkedWireObject(try #require(receipt))
+            let root = try checkedWireObject(try #require(patchReceipt ?? receipt))
             return try #require((root["data"] as? [String:Any])?["operation"] as? [String:Any])
         }
         if url.path == path + "/selection", let body = request.httpBody,
@@ -1176,12 +1192,15 @@ private actor UnifiedServer {
             var root = try checkedWireObject(bytes(draftSelectionDC))
             var draft = try #require(root["data"] as? [String:Any])
             draft["target"] = target
+            draft["revision"] = draftRevision
             draft["updatedAt"] = created["updatedAt"]
             draft["bodyRevision"] = created["bodyRevision"]
             for key in ["subject","body","to","cc"] { draft[key] = initialValues[key] }
             draft["hasBcc"] = !(initialValues["bcc"] as? [Any] ?? []).isEmpty
             switch mutation {
             case "bodyChanged": draft["body"] = "Changed"
+            case "badReadback" where patchCount > 0: draft["body"] = "Unexpected after save"
+            case "badReadbackRevision" where patchCount > 0: draft["revision"] = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
             case "normalizedBody": draft["body"] = "Original é"
             case "toChanged": draft["to"] = [["name":"","email":"wrong@example.test"]]
             case "ccChanged": draft["cc"] = [["name":"","email":"wrong@example.test"]]
@@ -1213,18 +1232,25 @@ private actor UnifiedServer {
             #expect(target["id"] as? String == created["id"] as? String)
             #expect(values["expectedUpdatedAt"] as? String == created["updatedAt"] as? String)
             let patch = try #require(values["patch"] as? [String:Any])
-            #expect(patch["subject"] as? String == "Updated subject")
-            #expect(patch["body"] as? String == "Updated body")
+            #expect(patch["subject"] as? String == (patchCount == 1 ? "Updated subject" : "Second subject"))
+            #expect(patch["body"] as? String == (patchCount == 1 ? "Updated body" : "Second body"))
+            #expect(values["revision"] as? String == draftRevision)
             #expect(patch["bcc"] == nil) // stored blind copies remain opaque
             #expect(patch["to"] != nil && patch["cc"] != nil)
             let op = try #require(values["operationId"] as? String), issued = try #require(Int(op.prefix(10)))
             let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
-            let updated = format.string(from:Date().addingTimeInterval(1))
+            let priorText = try #require(created["updatedAt"] as? String)
+            let prior = try #require(MailSummaryTimestamp.parse(priorText))
+            let updated = format.string(from:prior.addingTimeInterval(1))
             let response = try wire(["ok":true,"requestId":"fixture","data":["operation":[
                 "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
                 "id":target["id"]!,"operationId":op,"requestSha256":CreateProof.sum(body),"updatedAt":updated,
-                "bodyRevision":"body-next","attachmentRevision":0,"expiresAt":issued+86400]]])
+                "bodyRevision":"body-next-\(patchCount)","attachmentRevision":0,"expiresAt":issued+86400]]])
             patchReceipt = response.body
+            var snapshot = try checkedWireObject(try #require(initial))
+            for key in ["subject","body","to","cc","bcc"] where patch[key] != nil { snapshot[key] = patch[key] }
+            initial = try JSONSerialization.data(withJSONObject:snapshot)
+            draftRevision = CreateProof.sum(body)
             if mutation == "badPatchReceipt" {
                 return .init(status:200,body:bytes(String(decoding:response.body,as:UTF8.self).replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)))
             }
@@ -1252,7 +1278,7 @@ private actor UnifiedServer {
 }
 
 @Test @MainActor func unifiedCreatedDraftAdoptionAndExplicitEdit() async throws {
-    for scenario in ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","bodyChanged","toChanged","ccChanged","bccChanged","subjectChanged","ownerBOM","dateChanged","attachmentChanged","senderChanged","unavailable","trailingComma","offOn","background","holdSelection","badPatchReceipt","normalizedBeforeSave"] {
+    for scenario in ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","bodyChanged","toChanged","ccChanged","bccChanged","subjectChanged","ownerBOM","dateChanged","attachmentChanged","senderChanged","unavailable","trailingComma","offOn","background","holdSelection","badPatchReceipt","normalizedBeforeSave","badReadback","badReadbackRevision"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let server = UnifiedServer()
@@ -1304,7 +1330,7 @@ private actor UnifiedServer {
             model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
             await server.release();adopted = await task.value
         } else { adopted = await model.adoptCreatedDraft(creationWindowID:creationID,editorWindowID:editorID) }
-        let allowed = ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","badPatchReceipt","normalizedBeforeSave"].contains(scenario)
+        let allowed = ["new","reply","historical","replyAll","forward","forwardRevoke","forwardBackground","lossThenLookup","badPatchReceipt","normalizedBeforeSave","badReadback","badReadbackRevision"].contains(scenario)
         #expect(adopted == allowed)
         #expect(await server.patchCount == 0)
         if !allowed {
@@ -1339,6 +1365,7 @@ private actor UnifiedServer {
         #expect(await server.patchCount == 0)
         if scenario == "badPatchReceipt" { await server.set("badPatchReceipt") }
         if scenario == "normalizedBeforeSave" { await server.set("normalizedBody") }
+        if ["badReadback","badReadbackRevision"].contains(scenario) { await server.set(scenario) }
         let review = try #require(model.composition.review?.id)
         await model.confirmComposition(review)
         if scenario == "normalizedBeforeSave" {
@@ -1349,8 +1376,26 @@ private actor UnifiedServer {
             #expect(model.composition.state == .unknown)
             await server.set("");await model.lookupComposition()
             #expect(await server.patchLookups == 1)
+            #expect(model.composition.state == .confirmed && model.composition.selection == nil)
+        } else if ["badReadback","badReadbackRevision"].contains(scenario) {
+            #expect(model.composition.state == .confirmed && model.composition.selection == nil)
+            #expect(model.composition.adoptedSaveCount == 0)
+        } else {
+            #expect(model.composition.state == .editing && model.composition.adoptedSaveCount == 1)
+            let current = try #require(model.composition.selection)
+            #expect(current.revision != selected.revision && current.subject == "Updated subject" && current.body == "Updated body")
+            var next = Composition.Edit(current)
+            #expect(!next.hasChanges(from:current))
+            next.subject = "Second subject";next.body = "Second body"
+            next.to = [.init(email:"second@example.test")];next.cc = []
+            try #require(model.reviewComposition(next,stamp:model.composition.stamp))
+            #expect(await server.patchCount == 1)
+            await model.confirmComposition(try #require(model.composition.review?.id))
+            #expect(await server.patchCount == 2)
+            #expect(model.composition.state == .editing && model.composition.adoptedSaveCount == 2)
+            #expect(model.composition.selection?.subject == "Second subject" && model.composition.selection?.body == "Second body")
+            #expect(model.composition.selection?.revision != current.revision)
         }
-        #expect(model.composition.state == .confirmed)
         #expect(await server.createCount == 1)
         model.closeComposition(windowID:editorID)
         #expect(model.composition.adoptedForwardOrigin == nil)

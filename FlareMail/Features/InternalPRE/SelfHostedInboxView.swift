@@ -5359,6 +5359,7 @@ private struct CompositionPanel: View {
     @Environment(\.scenePhase) private var phase
     @State private var task: Task<Void,Never>?
     @State private var edit: Composition.Edit?
+    @State private var displayedSaveCount = 0
     @State private var invalid = false
     @State private var discarding = false
     @State private var quote = false
@@ -5409,8 +5410,13 @@ private struct CompositionPanel: View {
                     case .editing:
                         if let draft = page.selection, let binding = Binding($edit) {
                             if page.isAdoptedDraft {
-                                Text("Draft saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
-                                    .accessibilityIdentifier("dc-adopted")
+                                if page.adoptedSaveCount > 0 {
+                                    Text("Draft changes saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("dc-saved")
+                                } else {
+                                    Text("Draft saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("dc-adopted")
+                                }
                             }
                             if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
                             editor(draft,binding)
@@ -5424,7 +5430,7 @@ private struct CompositionPanel: View {
                     case .creating:
                         if page.sourceCreationWindow == model.creation.windowID { creationResult }
                     case .confirmed:
-                        Text("Draft change confirmed. Refresh to see the latest version.")
+                        Text(page.isAdoptedDraft ? LocalizedStringKey("Draft change confirmed. Open Drafts to continue.") : LocalizedStringKey("Draft change confirmed. Refresh to see the latest version."))
                             .accessibilityIdentifier("dc-saved")
                     case .noReceipt: Text("No pending draft change on this device.")
                     case .unknown:
@@ -5476,18 +5482,27 @@ private struct CompositionPanel: View {
             } else if let row = opening.row { await model.openComposition(row, swipeConsent: opening.swipeConsent) }
             else { await model.lookupComposition() }
             guard current else { return }
-            if page.state == .editing, let selection = page.selection { edit = .init(selection) }
+            refreshEditBaselineIfNeeded()
             if page.state == .idle { close() }
         }
+        .onChange(of: page.adoptedSaveCount) { _, _ in refreshEditBaselineIfNeeded() }
         .onChange(of: page.state) { _, next in
             if next == .confirmed { edit = nil }
-            if next == .editing, edit == nil, let selection = page.selection { edit = .init(selection) }
+            if next == .editing { refreshEditBaselineIfNeeded() }
             if next == .idle { close() }
         }
         .onChange(of: phase) { _, next in
             if next == .background || (next != .active && (page.state == .creating || confirming)) { close() }
         }
         .onDisappear { clearPanel() }
+    }
+
+    private func refreshEditBaselineIfNeeded() {
+        guard current, page.state == .editing, let draft = page.selection,
+              edit == nil || displayedSaveCount != page.adoptedSaveCount else { return }
+        edit = .init(draft)
+        displayedSaveCount = page.adoptedSaveCount
+        invalid = false
     }
 
     private func continueWithCreatedDraft() async {
@@ -5532,75 +5547,116 @@ private struct CompositionPanel: View {
         }
     }
 
-    @ViewBuilder private func recipients(_ title: LocalizedStringKey, key: String, current: [Composition.Person]?,
-                                         changes: Binding<[Composition.Person]?>) -> some View {
-        if let list = Binding(changes) {
-            Section(title) {
-                if list.wrappedValue.isEmpty { Text("This entire recipient group will be cleared.") }
-                ForEach(list.wrappedValue.indices,id:\.self) { i in
-                    VStack(alignment:.leading) {
-                        let person = Binding<Composition.Person>(
-                            get: { list.wrappedValue.indices.contains(i) ? list.wrappedValue[i] : .init() },
-                            set: { if list.wrappedValue.indices.contains(i) { list.wrappedValue[i] = $0 } })
-                        TextField("Display name", text:person.name)
-                        TextField("Email address", text:person.email)
-                            .keyboardType(.emailAddress).textInputAutocapitalization(.never)
-                            .autocorrectionDisabled().accessibilityIdentifier("dc-email-\(key)")
-                        Button("Remove recipient") {
-                            if list.wrappedValue.indices.contains(i) { list.wrappedValue.remove(at:i) }
-                        }.buttonStyle(.borderless)
-                    }
-                }
-                Button("Add recipient") { list.wrappedValue.append(.init()) }.disabled(list.wrappedValue.count >= 50)
-                Button("Keep stored group") { changes.wrappedValue = nil }
-            }
-        } else {
-            if key != "bcc" { people(title,current) }
-            Section(title) {
-                Button("Replace group") {
-                    changes.wrappedValue = current?.isEmpty == false ? current : [.init()]
-                }.accessibilityIdentifier("dc-replace-\(key)")
-                Button("Clear group",role:.destructive) { changes.wrappedValue = [] }
-                    .accessibilityIdentifier("dc-clear-\(key)")
-            }
+    private func roleAction(_ key: String, replace: Bool) -> LocalizedStringKey {
+        switch (key,replace) {
+        case ("to",true): "Replace To recipients"
+        case ("to",false): "Clear To recipients"
+        case ("cc",true): "Replace Cc recipients"
+        case ("cc",false): "Clear Cc recipients"
+        case (_,true): "Replace Bcc recipients"
+        case (_,false): "Clear Bcc recipients"
         }
     }
 
+    @ViewBuilder private func recipientRows(key: String, current: [Composition.Person]?,
+                                             changes: Binding<[Composition.Person]?>) -> some View {
+        if let list = Binding(changes) {
+            if list.wrappedValue.isEmpty { Text("This entire recipient group will be cleared.") }
+            ForEach(list.wrappedValue.indices,id:\.self) { i in
+                VStack(alignment:.leading) {
+                    let person = Binding<Composition.Person>(
+                        get: { list.wrappedValue.indices.contains(i) ? list.wrappedValue[i] : .init() },
+                        set: { if list.wrappedValue.indices.contains(i) { list.wrappedValue[i] = $0 } })
+                    TextField("Display name", text:person.name)
+                    TextField("Email address", text:person.email)
+                        .keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                        .autocorrectionDisabled().accessibilityIdentifier("dc-email-\(key)")
+                    Button("Remove recipient") {
+                        if list.wrappedValue.indices.contains(i) { list.wrappedValue.remove(at:i) }
+                    }.buttonStyle(.borderless)
+                }
+            }
+            Button("Add recipient") { list.wrappedValue.append(.init()) }.disabled(list.wrappedValue.count >= 50)
+            Button("Keep stored group") { changes.wrappedValue = nil }
+        } else {
+            if key != "bcc" {
+                if let current {
+                    if current.isEmpty { Text("None").foregroundStyle(.secondary) }
+                    ForEach(current.indices,id:\.self) { i in
+                        Text(verbatim:current[i].name.isEmpty ? current[i].email : current[i].name + " <" + current[i].email + ">")
+                    }
+                } else { Text("Stored value unavailable. Preserved unless explicitly replaced.") }
+            }
+            HStack {
+                Button("Replace group") {
+                    changes.wrappedValue = current?.isEmpty == false ? current : [.init()]
+                }.accessibilityIdentifier("dc-replace-\(key)")
+                    .accessibilityLabel(Text(roleAction(key,replace:true)))
+                Spacer()
+                Button("Clear group",role:.destructive) { changes.wrappedValue = [] }
+                    .accessibilityIdentifier("dc-clear-\(key)")
+                    .accessibilityLabel(Text(roleAction(key,replace:false)))
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder private func recipients(_ title: LocalizedStringKey, key: String, current: [Composition.Person]?,
+                                         changes: Binding<[Composition.Person]?>) -> some View {
+        Section(title) { recipientRows(key:key,current:current,changes:changes) }
+    }
+
+    private func identityLabel(_ identity: Composition.Identity) -> String {
+        identity.name.isEmpty ? identity.email : identity.name + " <" + identity.email + ">"
+    }
+
     @ViewBuilder private func editor(_ draft: Composition.Selection, _ form: Binding<Composition.Edit>) -> some View {
+        let sender = (draft.options ?? []).first { $0.id == form.wrappedValue.sender && $0.canSend } ?? draft.from
         Section {
-            Text("Changes stay here until confirmed. Backgrounding closes this editor and discards local changes.")
-                .font(.footnote)
+            // Default shows the actual bound sender, not an opaque action.
+            // The nil choice preserves that sender; choosing another is a
+            // normal explicit edit that will be reviewed before saving.
+            Picker("From",selection:form.sender) {
+                Text(verbatim:identityLabel(draft.from)).tag(String?.none)
+                ForEach((draft.options ?? []).filter { $0.canSend && $0.id != draft.from.id }) { item in
+                    Text(verbatim:identityLabel(item)).tag(Optional(item.id))
+                }
+            }
+            .accessibilityIdentifier("dc-current-sender")
+            .accessibilityValue(Text(verbatim:identityLabel(sender)))
+        }
+        recipients("To",key:"to",current:draft.to,changes:form.to)
+        recipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
+        Section {
             TextField("Subject",text:form.subject).accessibilityIdentifier("dc-subject")
             TextEditor(text:form.body).frame(minHeight:120).accessibilityLabel("Plain text")
                 .accessibilityIdentifier("dc-body")
+        }
+        Section {
+            DisclosureGroup("Bcc and Reply-To") {
+                Text(draft.hasBcc == true ? "Hidden or unavailable. Preserved by default." : "No stored blind copies.")
+                    .font(.footnote)
+                recipientRows(key:"bcc",current:nil,changes:form.bcc)
+                Picker("Reply-To",selection:form.reply) {
+                    Text("Keep stored reply address").tag(String?.none)
+                    Text("Clear reply address").tag(Optional(""))
+                    ForEach((draft.options ?? []).filter(\.canReceive)) { item in
+                        Text(verbatim:item.email).tag(Optional(item.id))
+                    }
+                }
+                if let addresses = draft.replyTo {
+                    ForEach(addresses.indices,id:\.self) { index in
+                        Text(verbatim:addresses[index].email)
+                    }
+                } else { Text("Stored value unavailable. Preserved unless explicitly replaced.").font(.footnote) }
+                Text("Reply-To is draft metadata. Existing Web sends do not transmit it.").font(.footnote)
+            }
             Button("Review draft changes") {
                 invalid = !model.reviewComposition(form.wrappedValue,stamp:page.stamp)
             }.accessibilityIdentifier("dc-review")
             if invalid { Text("Make a change and check the addresses, duplicates and field sizes.") }
+            Text("Changes stay here until confirmed. Backgrounding closes this editor and discards local changes.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
-        Section {
-            Picker("From",selection:form.sender) {
-                Text("Keep stored sender").tag(String?.none)
-                ForEach((draft.options ?? []).filter(\.canSend)) { item in
-                    Text(verbatim:item.email).tag(Optional(item.id))
-                }
-            }
-            Picker("Reply-To",selection:form.reply) {
-                Text("Keep stored reply address").tag(String?.none)
-                Text("Clear reply address").tag(Optional(""))
-                ForEach((draft.options ?? []).filter(\.canReceive)) { item in
-                    Text(verbatim:item.email).tag(Optional(item.id))
-                }
-            }
-            Text("Reply-To is draft metadata. Existing Web sends do not transmit it.").font(.footnote)
-        }
-        people("Reply-To",draft.replyTo)
-        Section("Bcc") {
-            Text(draft.hasBcc == true ? "Hidden or unavailable. Preserved by default." : "No stored blind copies.")
-        }
-        recipients("Bcc",key:"bcc",current:nil,changes:form.bcc)
-        recipients("To",key:"to",current:draft.to,changes:form.to)
-        recipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
         attachments(draft.attachments)
     }
 

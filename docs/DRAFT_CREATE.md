@@ -132,9 +132,14 @@ provider delivery or the legacy outbound build profile.
   chosen fields. Nothing changes on opening or typing. Review and explicitly
   confirm the exact patch; require fresh strict selection and exact UTF-8
   snapshot even where Swift canonical string equality would match.
-  Existing receipt and operation ledgers still serialize writes; malformed,
-  unknown or expired results remain unconfirmed, and only explicit receipt
-  lookup can reconcile. No duplicate create or automatic send. Attachment
+  Existing receipt and operation ledgers still serialize writes; a successful
+  own patch is followed by another read-only exact reselection matching the
+  new receipt time/body/attachment revisions, expected edited visible
+  fields (Bcc presence only), selected sender and unchanged files. A fresh
+  revision replaces the editor baseline and another explicit save is possible
+  without leaving or creating another draft. Unknown or unmatched readback
+  stays frozen with explicit receipt lookup or manual Drafts selection; no
+  automatic repeated write. No duplicate create or automatic send. Attachment
   and threading invariants remain server-owned. Close prompts only for actual
   unsaved local changes; terminating the editor, grant or background discards
   volatile state, not unresolved receipts.
@@ -149,8 +154,8 @@ provider delivery or the legacy outbound build profile.
 - B9-3.5. Synthetic tests cover new/normal and historical replies/Reply all/
   Forward, same-window receipt recovery, mismatched body/recipients/Bcc/identity/
   date/revision/attachments, malformed JSON, Unicode normalization, revoked
-  grant, background, cross-window/old receipts, one create and one explicitly
-  confirmed patch, and unknown patch receipt recovery. Test actual iPhone and
+  grant, background, cross-window/old receipts, one create and two explicitly
+  confirmed consecutive patches, stale post-patch readback, and unknown patch receipt recovery. Test actual iPhone and
   iPad fixture UI for New message → editor, Reader Reply → editor, verified
   Forward → editor and explicit patch. True device/server/provider acceptance,
   selected attachment transfer, delivery status and real sending remain later

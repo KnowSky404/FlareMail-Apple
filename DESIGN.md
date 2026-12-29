@@ -30,7 +30,9 @@ The Mail toolbar uses a native compose affordance when the current session
 permits changes. New mail and verified reply/forward preparation flow into
 the same editable draft once the exact explicitly created draft is verified.
 The user keeps context rather than finding the draft in a separate diagnostic
-browser. Actual edits still require review and explicit save. Show meaningful
+browser. Actual edits still require review and explicit save; a confirmed own save with
+a matching fresh draft readback updates the baseline without leaving the
+composer. Show meaningful
 recipient, subject/body and saved/unsent state; put technical source and receipt
 identifiers behind disclosure. Do not reveal stored blind recipients, create a
 second draft on adoption or send automatically. If fresh verification fails,

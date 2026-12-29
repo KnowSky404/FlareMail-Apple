@@ -267,6 +267,34 @@ public struct Composition: Sendable {
             body = draft.body ?? ""
         }
 
+        func expectedSender(_ draft: Selection) -> Identity? {
+            guard let sender, !exact(sender,draft.from.id) else { return draft.from }
+            return draft.options?.first { exact($0.id,sender) && $0.canSend }
+        }
+
+        func matchesSaved(_ saved: Selection, previous: Selection) -> Bool {
+            func persons(_ a: [Person]?, _ b: [Person]?) -> Bool {
+                if a == nil || b == nil { return a == nil && b == nil }
+                guard let a, let b, a.count == b.count else { return false }
+                return zip(a,b).allSatisfy { exact($0.0.name,$0.1.name) && exact($0.0.email,$0.1.email) }
+            }
+            guard let from = expectedSender(previous), saved.isDraft, saved.revision != previous.revision,
+                  saved.from == from, exact(saved.from.name,from.name), exact(saved.from.email,from.email), saved.from.canSend,
+                  exact(saved.subject,subject), saved.body.map({ exact($0,body) }) == true,
+                  persons(saved.to,to ?? previous.to), persons(saved.cc,cc ?? previous.cc),
+                  saved.hasBcc == (bcc.map { !$0.isEmpty } ?? previous.hasBcc),
+                  saved.attachments == previous.attachments,
+                  zip(saved.attachments,previous.attachments).allSatisfy({ exact($0.0.filename,$0.1.filename) })
+            else { return false }
+            if let reply {
+                if reply.isEmpty { return saved.replyTo?.isEmpty == true }
+                guard let expected = previous.options?.first(where:{ exact($0.id,reply) && $0.canReceive }),
+                      let addresses = saved.replyTo, addresses.count == 1 else { return false }
+                return exact(addresses[0].email,expected.email)
+            }
+            return persons(saved.replyTo,previous.replyTo)
+        }
+
         public func hasChanges(from draft: Selection) -> Bool {
             !exact(subject,draft.subject) || !exact(body,draft.body ?? "") ||
                 to != nil || cc != nil || bcc != nil || reply != nil ||
@@ -600,6 +628,7 @@ public struct Composition: Sendable {
     var sourceCreationMode: Mode?
     public var sourceReviewID: UUID? { sourceReview?.id }
     public var isAdoptedDraft: Bool { source?.createdBinding != nil }
+    public internal(set) var adoptedSaveCount = 0
     public internal(set) var sourceCreationWindow: UUID?
 
     public enum State: Sendable {
@@ -642,7 +671,17 @@ struct CompositionProof: LedgerProof {
         self.changesBody = changesBody
     }
 
+    struct Confirmed: Sendable {
+        let updatedAt: String
+        let bodyRevision: String?
+        let attachmentRevision: Int
+    }
+
     func confirms(_ bytes: Data, owner: String, now: Int = Int(Date().timeIntervalSince1970)) -> Bool {
+        committedReceipt(bytes,owner:owner,now:now) != nil
+    }
+
+    func committedReceipt(_ bytes: Data, owner: String, now: Int = Int(Date().timeIntervalSince1970)) -> Confirmed? {
         struct Receipt: Decodable {
             let version, expiresAt, attachmentRevision: Int
             let outcome, ownerUserId, entityKind, folder, id, operationId, requestSha256, updatedAt: String
@@ -654,15 +693,16 @@ struct CompositionProof: LedgerProof {
               Set(row.keys) == ["version","outcome","ownerUserId","entityKind","folder","id","operationId",
                                 "requestSha256","updatedAt","bodyRevision","attachmentRevision","expiresAt"],
               let envelope = try? JSONDecoder().decode(StrictEnvelope<Result>.self,from:bytes),
-              envelope.ok, identifier(envelope.requestId) else { return false }
+              envelope.ok, identifier(envelope.requestId) else { return nil }
         let r = envelope.data.operation
         guard r.version == 1, r.outcome == "committed",
               exact(r.ownerUserId,owner), r.entityKind == "draft", r.folder == "drafts", exact(r.id,draftID),
               r.operationId == operation, r.requestSha256 == hash, r.expiresAt == expires,
               r.attachmentRevision == attachmentRevision, r.bodyRevision.map(identifier) ?? true,
               let before = MailSummaryTimestamp.parse(previous), let after = MailSummaryTimestamp.parse(r.updatedAt),
-              after > before else { return false }
-        return changesBody ? previousBody == nil || r.bodyRevision != previousBody : r.bodyRevision == previousBody
+              after > before else { return nil }
+        guard changesBody ? previousBody == nil || r.bodyRevision != previousBody : r.bodyRevision == previousBody else { return nil }
+        return .init(updatedAt:r.updatedAt,bodyRevision:r.bodyRevision,attachmentRevision:r.attachmentRevision)
     }
 
     static func rejection(_ data: Data, status: Int) -> Bool {
@@ -739,12 +779,14 @@ public struct DraftCreation: Sendable {
 
     static func choices(_ bytes: Data, directory: VerifiedCollection.Directory) throws -> [Sender] {
         struct List: Decodable { let version: Int; let ownerUserId: String; let senders: [Sender] }
-        let map = try content(bytes)
+        let map = try content(bytes,strict:true)
         guard Set(map.keys) == ["version","ownerUserId","senders"],
               let rows = map["senders"] as? [Object], (1...100).contains(rows.count),
               rows.allSatisfy({ Set($0.keys) == ["addressId","domainId","name","email","revision"] })
         else { throw invalid }
-        let value: List = try decode(map)
+        let envelope = try JSONDecoder().decode(StrictEnvelope<List>.self,from:bytes)
+        guard envelope.ok, identifier(envelope.requestId) else { throw invalid }
+        let value = envelope.data
         guard value.version == 1, identifier(value.ownerUserId), exact(value.ownerUserId,directory.owner),
               Set(value.senders.map(\.id)).count == rows.count,
               Set(value.senders.map(\.email)).count == rows.count else { throw invalid }

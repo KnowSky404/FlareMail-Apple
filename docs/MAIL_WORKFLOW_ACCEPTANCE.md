@@ -154,5 +154,6 @@ patch. No adopted editor for an unknown or prior receipt or mismatched snapshot;
 no automatic create/save/send. Forward-only volatile original source evidence
 is for a later separately verified file-copy flow, not a copy offer. Verify
 actual synthetic New/Reply/Forward editor transitions, stale/revoked state,
-Bcc privacy, explicit patch/receipt and device UI. Deployment, selected
+Bcc privacy, two distinct explicit saves in the same editor, confirmed but
+unmatched readback, patch receipt and device UI. Deployment, selected
 attachment copy and provider delivery remain outside this acceptance.

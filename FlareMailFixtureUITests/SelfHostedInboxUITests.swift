@@ -2311,6 +2311,11 @@ final class SelfHostedInboxUITests: XCTestCase {
                 start.press(forDuration: 0.05, thenDragTo: end)
             }
             _ = try XCTUnwrap(item.exists && item.isHittable ? item : nil, id)
+        } else if id == "dc-review" {
+            // Recipient-first form may virtualize the review action below
+            // the body editor. Reveal it rather than requiring it to already
+            // exist in the initial accessibility tree.
+            _ = try XCTUnwrap(revealFormElement(app,item) ? item : nil,id)
         } else {
             _ = try XCTUnwrap(item.waitForExistence(timeout: 8) ? item : nil, id)
             _ = try XCTUnwrap(revealFormElement(app, item) ? item : nil, id)
@@ -2648,7 +2653,7 @@ final class SelfHostedInboxUITests: XCTestCase {
     @MainActor func testCompositionEditReviewAndSave() throws {
         let app = try compositionApp("drafts")
         let subject = app.textFields["dc-subject"]
-        XCTAssertTrue(subject.waitForExistence(timeout: 8))
+        _ = try XCTUnwrap(revealFormElement(app,subject) ? subject : nil)
         subject.tap()
         subject.typeText("plus")
         try compositionTap(app,"dc-review")
@@ -2811,11 +2816,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
     }
 
-    @MainActor private func editUnifiedDraft(_ app: XCUIApplication, expected: String, forward: Bool = false) throws {
+    @MainActor private func editUnifiedDraft(_ app: XCUIApplication, expected: String, forward: Bool = false, twice: Bool = false) throws {
         XCTAssertTrue(app.staticTexts["dc-adopted"].waitForExistence(timeout:8))
         XCTAssertTrue(app.navigationBars["Edit draft"].exists)
+        let sender = app.descendants(matching:.any).matching(identifier:"dc-current-sender").firstMatch
+        XCTAssertTrue(sender.waitForExistence(timeout:8))
+        XCTAssertTrue(sender.label.contains("owner@example.test") || (sender.value as? String ?? "").contains("owner@example.test"))
         let subject = app.textFields["dc-subject"]
-        XCTAssertTrue(subject.waitForExistence(timeout:8))
+        _ = try XCTUnwrap(revealFormElement(app,subject) ? subject : nil)
         XCTAssertEqual(subject.value as? String,expected)
         XCTAssertFalse(app.buttons["Send"].exists)
         XCTAssertFalse(app.buttons["create-confirm"].exists)
@@ -2838,6 +2846,17 @@ final class SelfHostedInboxUITests: XCTestCase {
         try compositionTap(app,"dc-confirm")
         XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
         XCTAssertFalse(app.buttons["Send"].exists)
+        XCTAssertTrue(app.navigationBars["Edit draft"].exists)
+        _ = try XCTUnwrap(revealFormElement(app,subject) ? subject : nil)
+        XCTAssertTrue((subject.value as? String)?.contains("plus") == true)
+        if twice {
+            subject.tap();subject.typeText(" again")
+            try compositionTap(app,"dc-review")
+            try compositionTap(app,"dc-confirm")
+            XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
+            _ = try XCTUnwrap(revealFormElement(app,subject) ? subject : nil)
+            XCTAssertTrue((subject.value as? String)?.contains("again") == true)
+        }
         try compositionTap(app,"dc-close")
     }
 
@@ -2854,7 +2873,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         let confirm = app.buttons["create-confirm"]
         _ = try XCTUnwrap(revealFormElement(app,confirm) ? confirm : nil)
         confirm.tap()
-        try editUnifiedDraft(app,expected:"probe")
+        try editUnifiedDraft(app,expected:"probe",twice:true)
     }
 
     @MainActor func testUnifiedOrdinaryReplyEntersSameEditableDraft() throws {

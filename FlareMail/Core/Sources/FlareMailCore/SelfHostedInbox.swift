@@ -2619,6 +2619,41 @@ public final class SelfHostedInbox {
         }
     }
 
+    // Acknowledged one-shot PATCH is never retried. Continue the same adopted
+    // editor only after another current, exact, read-only draft selection.
+    private func reselectSavedDraft(_ original: Composition.Source, previous: Composition.Selection,
+                                    review: Composition.Review, receipt: CompositionProof.Confirmed,
+                                    check: () throws -> Void,
+                                    directory: () async throws -> (VerifiedCollection.Directory,Set<String>)) async throws -> (Composition.Source,Composition.Selection) {
+        guard let binding = original.createdBinding, let sender = review.edit.expectedSender(previous) else {
+            throw PREPasswordSession.Failure.invalidResponse
+        }
+        try check()
+        let (dir,_) = try await directory()
+        try check()
+        guard let option = dir.options.first(where:{ $0.kind == .address && $0.key.utf8.elementsEqual(sender.id.utf8) }),
+              option.domainID.utf8.elementsEqual(sender.domainId.utf8), option.name.utf8.elementsEqual(sender.email.utf8),
+              dir.permits(option,receiving:false) else { throw PREPasswordSession.Failure.invalidResponse }
+        let title = review.edit.subject.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
+        let target = Organization.Target(entityKind:"draft",id:original.target.id,folder:"drafts",addressId:sender.id,domainId:sender.domainId)
+        let source = Composition.Source(target:target,owner:original.owner,option:option,
+            subject:title.isEmpty ? "未命名草稿" : title,date:receipt.updatedAt,archive:nil,messageID:nil,
+            token:original.token,page:original.page,createdBinding:binding)
+        let response = try await session.compose(.selection(source.request()))
+        try check()
+        guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        let (fresh,_) = try await directory()
+        try check()
+        let selected = try Composition.Selection.parse(response.body,source:source,directory:fresh,strictReply:true)
+        guard selected.bodyRevision == receipt.bodyRevision, selected.attachmentRevision == receipt.attachmentRevision,
+              review.edit.matchesSaved(selected,previous:previous),
+              noPendingFiling(original.owner), filesAllowEdit(original.owner,source.target.id),
+              try OperationLedger<CompositionProof>(origin:origin.url,owner:original.owner,root:compositionRoot).load() == nil
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        try check()
+        return (source,selected)
+    }
+
     private func compositionCurrent(_ source: Composition.Source) -> Bool {
         if let binding = source.createdBinding {
             guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
@@ -2895,8 +2930,28 @@ public final class SelfHostedInbox {
             }
             let result = try await session.compose(route)
             try check()
-            if result.status == 200, proof.confirms(result.body,owner:dir.owner) {
+            if result.status == 200, let receipt = proof.committedReceipt(result.body,owner:dir.owner) {
                 try ledger.finish(proof)
+                pending = false // the write is confirmed even if readback fails
+                if case .save(let review) = step, let source, source.createdBinding != nil, let previous {
+                    do {
+                        let (updated,fresh) = try await reselectSavedDraft(source,previous:previous,review:review,
+                            receipt:receipt,check:check,directory:directory)
+                        try check()
+                        composition.source = updated
+                        composition.selection = fresh
+                        composition.adoptedSaveCount += 1
+                        composition.rejected = false
+                        composition.stamp = UUID()
+                        finish(.editing)
+                        return
+                    } catch {
+                        if !retired, !(await session.authenticated) { await signOut(); return }
+                        guard composition.stamp == stamp, generation == connection else { return }
+                        // Receipt remains confirmed; don't speculate about a
+                        // changed draft or reissue the PATCH. Use Drafts.
+                    }
+                }
                 composition.selection = nil
                 finish(.confirmed)
             } else if case .save = step, CompositionProof.rejection(result.body,status:result.status) {
