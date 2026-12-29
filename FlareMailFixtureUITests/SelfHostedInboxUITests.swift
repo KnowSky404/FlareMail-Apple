@@ -2255,9 +2255,11 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   paging: Bool = false, restore: Bool = false,
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
-                                                  enableChanges: Bool = true, singleReply: Bool = false) throws -> XCUIApplication {
+                                                  enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         if singleReply { app.launchArguments.append("--fixture-single-reply") }
+        if readerReply { app.launchArguments.append("--fixture-reader-reply") }
+        if historicalReply { app.launchArguments.append("--fixture-historical-reply") }
         if composition { app.launchArguments.append("--fixture-composition") }
         if draftFiles { app.launchArguments.append("--fixture-draft-files") }
         if let createExpiry { app.launchArguments += ["--fixture-create-401",createExpiry.uuidString] }
@@ -2634,6 +2636,45 @@ final class SelfHostedInboxUITests: XCTestCase {
         receipt.name = "Single reply — unsent draft confirmed"
         receipt.lifetime = .keepAlways
         add(receipt)
+        try compositionTap(app,"dc-close")
+    }
+
+    @MainActor func testOrdinaryReaderHistoricalReplyAndCompactDraft() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,singleReply:true,readerReply:true,historicalReply:true)
+        selectWorkspaceTab(app,"Mail")
+        let row = app.staticTexts["Field notes"].firstMatch
+        _ = try XCTUnwrap(row.waitForExistence(timeout:8) ? row : nil)
+        row.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout:8))
+        let reply = app.buttons["mail-reader-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout:8))
+        reply.tap()
+        XCTAssertTrue(app.navigationBars["Reply"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["https://draft-expiry.synthetic.example"].exists)
+        XCTAssertFalse(app.staticTexts["email:mail-1"].exists)
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        XCTAssertEqual(app.staticTexts["dc-result"].label,"Re: Field notes")
+        XCTAssertTrue(app.staticTexts["answer@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["sender@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        let preview = XCTAttachment(screenshot:app.screenshot())
+        preview.name = "Ordinary Reader historical Reply — verified recipient"
+        preview.lifetime = .keepAlways; add(preview)
+        let button = app.buttons["dc-create"]
+        let bar = app.navigationBars["Reply"]
+        for _ in 0..<6 {
+            if button.exists && button.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:330)).press(forDuration:0.08,
+                thenDragTo:anchor.withOffset(CGVector(dx:0,dy:32)))
+        }
+        _ = try XCTUnwrap(button.exists && button.isHittable ? button : nil)
+        button.tap()
+        app.alerts.buttons["Create draft"].tap()
+        XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["Send"].exists)
         try compositionTap(app,"dc-close")
     }
 

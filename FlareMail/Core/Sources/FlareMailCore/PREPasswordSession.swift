@@ -1333,7 +1333,7 @@ extension PREPasswordSession {
         #if FLAREMAIL_DRAFT_SIMULATION
         case simulationPreview(SimulationCommand), simulationConfirm(SimulationReview), simulationLookup(SimulationProof)
         #endif
-        case selection(Data), preview(Data), replyAvailability(Data), save(Composition.Review), lookup(CompositionProof)
+        case selection(Data), preview(Data), replyAvailability(Data), historicalReplyAvailability(Data), historicalReplyPreview(Data), save(Composition.Review), lookup(CompositionProof)
         case fileChange(DraftAttachments.Review), fileLookup(FileProof)
         case createSenders, create(DraftCreation.Review), createLookup(CreateProof), createSource(Composition.SourceReview)
     }
@@ -1397,12 +1397,14 @@ extension PREPasswordSession {
             request.url = base.appending(path:"create")
             request.setValue(proof.operation,forHTTPHeaderField:"X-Composition-Operation-Id")
             request.setValue(proof.hash,forHTTPHeaderField:"X-Composition-Request-SHA256")
-        case .selection(let data), .preview(let data), .replyAvailability(let data):
+        case .selection(let data), .preview(let data), .replyAvailability(let data), .historicalReplyAvailability(let data), .historicalReplyPreview(let data):
             guard !data.isEmpty, data.count <= 8192 else { throw Failure.invalidResponse }
             switch route {
             case .selection: request.url = base.appending(path:"selection")
             case .preview: request.url = base.appending(path:"preview")
             case .replyAvailability: request.url = base.appending(path:"reply/availability")
+            case .historicalReplyAvailability: request.url = base.appending(path:"reply/historical/availability")
+            case .historicalReplyPreview: request.url = base.appending(path:"reply/historical/preview")
             default: throw Failure.invalidResponse
             }
             request.httpMethod = "POST"

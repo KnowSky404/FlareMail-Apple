@@ -17,6 +17,13 @@ private let singleReplyDC = inboxreplyAllDC
     .replacingOccurrences(of:#""mode":"replyAll""#,with:#""mode":"reply""#)
     .replacingOccurrences(of:"sender@example.test",with:"answer@example.test")
     .replacingOccurrences(of:#""cc":[{"name":"Copy","email":"copy@example.test"}]"#,with:#""cc":[]"#)
+private let historicalProofDC = String(repeating:"ab",count:32)
+private let historicalAvailabilityDC = singleReplyAvailabilityDC.replacingOccurrences(of:#""available":true"#,with:#""verificationRequired":true"#)
+private let historicalReplyDC = singleReplyDC.replacingOccurrences(of:#""localOnly":true"#,with:"\"localOnly\":true,\"historicalProof\":\"\(historicalProofDC)\"")
+private let ordinaryInboxDC = inboxDC.replacingOccurrences(of:#""limit":20"#,with:#""limit":40"#)
+    .replacingOccurrences(of:#""identityFilter":{"kind":"address","id":"addr"}"#,with:#""identityFilter":null"#)
+    .replacingOccurrences(of:#""read":false"#,with:#""read":true"#)
+private let ordinaryDetailDC = #"{"ok":true,"requestId":"fixture","data":{"detail":{"body":"Sample body","date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","attachments":[]}}}"#
 private let inboxforwardDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"},"revision":"3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6","mode":"forward","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[],"cc":[],"subject":"Fwd: Field notes","body":"\n\n---------- Forwarded message ----------\nSample body","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"ce18fe83-a65f-407c-be75-02149de7d1fe"}"#
 private let sentSelectionDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","subject":"Sent tickets","archivedAt":null,"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"attachments":[]},"requestId":"1b576dab-1be3-490b-8bcb-8fb2d2e20317"}"#
 private let sentreplyAllDC = #"{"ok":true,"data":{"version":1,"ownerUserId":"owner","target":{"entityKind":"message","id":"sent.1","folder":"sent","addressId":"addr","domainId":"domain"},"revision":"dd84672589f27f934fd33672343f8de47542565c06c2065e68e850e1af196e77","mode":"replyAll","includeText":true,"localOnly":true,"draft":{"from":{"name":"Owner","email":"owner@example.test","addressId":"addr","domainId":"domain","canSend":true,"canReceive":true},"to":[{"name":"","email":"reader@example.test"}],"cc":[],"subject":"Re: Sent tickets","body":"\n\n> <b>One</b>","inReplyTo":null,"references":null,"attachments":[]}},"requestId":"f6f355ab-e867-4621-b211-70fefe73f4a0"}"#
@@ -724,6 +731,12 @@ private actor NewServer {
                                                 mode:.reply,quote:true,draft:draft)
     #expect(single.count == 239)
     #expect(CreateProof.sum(single) == "80240150208c89b3e7b26868cbedee7409c99c54fb3adbe00495a13bdac72f95")
+    var historical = draft
+    historical.historicalProof = historicalProofDC
+    let history = Composition.SourceReview.framed(owner:"u",target:target,revision:String(repeating:"0",count:64),
+                                                mode:.reply,quote:true,draft:historical)
+    #expect(CreateProof.sum(history) == "e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268")
+
 }
 
 @Test @MainActor func swipeCompositionRequiresCurrentVerifiedIdentityAndNoEditor() async throws {
@@ -776,6 +789,9 @@ private actor SourceServer {
     init(host: String = "source.synthetic.example") { regular = NewServer(host:host) }
     var mode = ""
     var posts = 0, checks = 0, previews = 0, selections = 0, availabilityChecks = 0
+    var historicalChecks = 0, historicalPreviews = 0
+    var readerCase: String?
+    func useReader(_ value: String) { readerCase = value }
     var capability = "404"
     func setCapability(_ value: String) { capability = value }
     var receipt: String?
@@ -789,6 +805,25 @@ private actor SourceServer {
         if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") == true {
             #expect(request.httpMethod == "GET")
             return ok(inboxDC)
+        }
+        if let readerCase {
+            if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") != true,
+               url.query?.contains("folder=inbox") == true {
+                var wire = ordinaryInboxDC
+                if readerCase == "legacy" { wire = wire.replacingOccurrences(of:#", "ownerUserId":"owner""#,with:"") }
+                if readerCase == "legacy" { wire = wire.replacingOccurrences(of:#""ownerUserId":"owner","#,with:"") }
+                if readerCase == "badSummaryBOM" { wire = wire.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#) }
+                if readerCase == "badSummaryComma" { wire = String(wire.dropLast()) + ",}" }
+                return ok(wire)
+            }
+            if url.path == "/api/workspace/messages/email:mail-1/detail" {
+                var detail = ordinaryDetailDC
+                if readerCase == "wrongRecipient" { detail = detail.replacingOccurrences(of:"owner@example.test",with:"other@example.test") }
+                if readerCase == "wrongMessageID" { detail = detail.replacingOccurrences(of:"notes@example.test",with:"different@example.test") }
+                if readerCase == "wrongDate" { detail = detail.replacingOccurrences(of:"2026-08-20",with:"2026-08-21") }
+                if readerCase == "badDetailBOM" { detail = detail.replacingOccurrences(of:#""recipientAddressId":"addr""#,with:#""recipientAddressId":"\ufeffaddr""#) }
+                return ok(detail)
+            }
         }
         if url.path == "/api/workspace/mail-identities", mode == "aliases" {
             return ok(dcDirectory.replacingOccurrences(of:#""addresses":["#,with:
@@ -804,7 +839,7 @@ private actor SourceServer {
             if let status = Int(mode) { return .init(status:status,body:Data()) }
             return ok(receipt)
         }
-        if !["/selection","/preview","/create/from-source","/reply/availability"].contains(where:{ url.path == path + $0 }) {
+        if !["/selection","/preview","/create/from-source","/reply/availability","/reply/historical/availability","/reply/historical/preview"].contains(where:{ url.path == path + $0 }) {
             return try await regular.reply(request)
         }
         #expect(request.httpMethod == "POST" && url.host == regular.base.host && url.query == nil)
@@ -837,21 +872,31 @@ private actor SourceServer {
             #expect(Set(fields.keys) == ["ownerUserId","target","revision"])
             #expect(fields["revision"] as? String == "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6")
             #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/json")
+            if capability.hasPrefix("history") { return .init(status:409,body:bytes(conflictDC)) }
             if let code = Int(capability) { return .init(status:code,body:Data()) }
             if capability == "invalid" { return ok(singleReplyAvailabilityDC.replacingOccurrences(of:"3fa385c1",with:"aaaaaaaa")) }
             if capability == "escapedBOM" { return ok(singleReplyAvailabilityDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)) }
             if capability == "late" { await withCheckedContinuation { hold = $0 } }
             return ok(singleReplyAvailabilityDC)
         }
+        if url.path == path + "/reply/historical/availability" {
+            historicalChecks += 1
+            #expect(Set(fields.keys) == ["ownerUserId","target","revision"])
+            guard capability.hasPrefix("history") && capability != "historyDenied" else { return .init(status:409,body:bytes(conflictDC)) }
+            return ok(capability == "historyBad" ? historicalAvailabilityDC.replacingOccurrences(of:#""verificationRequired":true"#,with:#""verificationRequired":1"#) : historicalAvailabilityDC)
+        }
         let forward = fields["mode"] as? String == "forward"
         let single = fields["mode"] as? String == "reply"
         let include = try #require(fields["includeText"] as? Bool)
         #expect(single || include)
         #expect((fields["attachments"] as? [String])?.isEmpty == true)
-        if url.path == path + "/preview" {
-            previews += 1
+        if url.path == path + "/preview" || url.path == path + "/reply/historical/preview" {
+            let historical = url.path.hasSuffix("/historical/preview")
+            if historical { historicalPreviews += 1; #expect(single) } else { previews += 1 }
             if single {
-                var wire = singleReplyDC
+                var wire = historical ? historicalReplyDC : singleReplyDC
+                if historical && mode == "changedProof" { wire = wire.replacingOccurrences(of:historicalProofDC,with:String(repeating:"cd",count:32)) }
+                if historical && mode == "badProof" { wire = wire.replacingOccurrences(of:historicalProofDC,with:historicalProofDC.uppercased()) }
                 if mode == "singleRecipientBOM" { wire = wire.replacingOccurrences(of:"answer@example.test",with:#"\ufeffanswer@example.test"#) }
                 if mode == "singleRecipientChanged" { wire = wire.replacingOccurrences(of:"answer@example.test",with:"wrong@example.test") }
                 if mode == "singleWithCopy" { wire = wire.replacingOccurrences(of:#""cc":[]"#,with:#""cc":[{"name":"","email":"copy@example.test"}]"#) }
@@ -864,7 +909,9 @@ private actor SourceServer {
         }
         posts += 1
         #expect(data.count <= 8192 && !data.starts(with:[0xef,0xbb,0xbf]))
-        #expect(Set(fields.keys) == ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"])
+        let isHistorical = fields["historicalProof"] != nil
+        let allowed: Set<String> = ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"]
+        #expect(Set(fields.keys) == (isHistorical ? allowed.union(["historicalProof"]) : allowed))
         let id = try #require(fields["operationId"] as? String)
         let issued = try #require(Int(id.prefix(10)))
         let sum = CreateProof.sum(data)
@@ -872,8 +919,14 @@ private actor SourceServer {
         if single {
             // Independent Python UTF-8 length-framing vectors, not a digest of
             // the client model or request. The mode is literally "reply".
-            #expect(fields["candidateDigest"] as? String == (include
-                ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db" : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f"))
+            if isHistorical {
+                #expect(fields["historicalProof"] as? String == historicalProofDC)
+                #expect(fields["candidateDigest"] as? String == (include
+                    ? "444aac007afc3fc7fcbcd1a231fd059dcf36d6efb005465bccfaa2d91ce0043b" : "0b4be25608959d99d63e4c31a831b38b47e82c54dbe16423beb3b642ec449d8b"))
+            } else {
+                #expect(fields["candidateDigest"] as? String == (include
+                    ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db" : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f"))
+            }
         }
         let format = ISO8601DateFormatter()
         format.formatOptions.insert(.withFractionalSeconds)
@@ -999,6 +1052,88 @@ private actor SourceServer {
                 #expect(try ledger.load() == nil)
             }
         }
+    }
+}
+
+@Test func historicalReplyStrictWireAndDigest() throws {
+    let inbound = try selection(inboxDC,inboxSelectionDC,.inbox)
+    #expect(Composition.ReplyAvailability.mayCheckHistorical(bytes(conflictDC)))
+    for invalid in ["{}",String(conflictDC.dropLast())+",}",conflictDC.replacingOccurrences(of:"COMPOSITION_CONFLICT",with:"COMPOSITION_INVALID"),
+                    conflictDC.replacingOccurrences(of:"COMPOSITION_CONFLICT",with:#"\ufeffCOMPOSITION_CONFLICT"#)] {
+        #expect(!Composition.ReplyAvailability.mayCheckHistorical(bytes(invalid)))
+    }
+    #expect(try Composition.ReplyAvailability.parse(bytes(historicalAvailabilityDC),selection:inbound,historical:true).historical)
+    for bad in [singleReplyAvailabilityDC,historicalAvailabilityDC.replacingOccurrences(of:"true}}",with:"1}}"),
+                historicalAvailabilityDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#),
+                String(historicalAvailabilityDC.dropLast())+",}"] {
+        #expect(throws:(any Error).self) { try Composition.ReplyAvailability.parse(bytes(bad),selection:inbound,historical:true) }
+    }
+    let parsed = try Composition.Candidate.parse(bytes(historicalReplyDC),source:inbound,mode:.reply,quote:true,pins:[],own:["owner@example.test"],historical:true)
+    #expect(parsed.historicalProof == historicalProofDC)
+    #expect(parsed.to.map(\.email) == ["answer@example.test"] && parsed.cc.isEmpty)
+    #expect(throws:(any Error).self) { try Composition.Candidate.parse(bytes(historicalReplyDC),source:inbound,mode:.reply,quote:true,pins:[],own:[]) }
+    for invalid in [singleReplyDC,historicalReplyDC.replacingOccurrences(of:historicalProofDC,with:historicalProofDC.uppercased()),
+                    historicalReplyDC.replacingOccurrences(of:historicalProofDC,with:#"\ufeff"#+historicalProofDC),
+                    historicalReplyDC.replacingOccurrences(of:"answer@example.test",with:"owner@example.test"),String(historicalReplyDC.dropLast())+",}"] {
+        #expect(throws:(any Error).self) { try Composition.Candidate.parse(bytes(invalid),source:inbound,mode:.reply,quote:true,pins:[],own:["owner@example.test"],historical:true) }
+    }
+}
+
+@Test @MainActor func ordinaryReaderSingleReplyAndHistoricalScope() async throws {
+    for scenario in ["normal","history","historyDenied","historyBad","badProof","changedProof","manual","legacy","badSummaryBOM","badSummaryComma","wrongRecipient","wrongMessageID","wrongDate","badDetailBOM","readOnly","revoke","changedPage"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let host = "reader-reply.synthetic.example"
+        let server = SourceServer(host:host)
+        await server.useReader(scenario)
+        await server.setCapability(scenario.hasPrefix("history") ? scenario : (["badProof","changedProof"].contains(scenario) ? "history" : scenario == "manual" ? "404" : "ok"))
+        let origin = try SelfHostedOrigin("https://"+host)
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session)
+        model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        if scenario != "readOnly" { model.setMailboxEditsEnabled(true) }
+        await model.open(messageID:"email:mail-1",in:.inbox)
+        let page = try #require(model.reader?.fixtureTriagePageToken), grant = model.mailboxSwipeConsentToken
+        #expect(await server.previews == 0); #expect(await server.historicalPreviews == 0); #expect(await server.posts == 0)
+        let eligible = !["legacy","badSummaryBOM","badSummaryComma","wrongRecipient","wrongMessageID","wrongDate","badDetailBOM","readOnly"].contains(scenario)
+        #expect(model.canStartReaderReply(rowID:"email:mail-1",page:page,grant:grant) == eligible)
+        let window = model.composition.windowID
+        await model.openReaderReply(rowID:"email:mail-1",page:page,grant:grant,windowID:window)
+        if !eligible { #expect(await server.selections == 0); #expect(await server.posts == 0); continue }
+        #expect(await server.previews == 0); #expect(await server.historicalPreviews == 0); #expect(await server.posts == 0)
+        if ["historyDenied","historyBad","manual"].contains(scenario) {
+            #expect(model.composition.state == .unavailable)
+            #expect(await server.posts == 0)
+            continue
+        }
+        #expect(model.composition.state == .source)
+        let stamp = model.composition.stamp
+        await model.previewComposition(.replyAll,quote:true,files:[],stamp:stamp)
+        #expect(await server.previews == 0); #expect(await server.historicalPreviews == 0)
+        if scenario == "badProof" { await server.set("badProof") }
+        if scenario == "revoke" { model.setMailboxEditsEnabled(false); model.setMailboxEditsEnabled(true) }
+        if scenario == "changedPage" { await model.open(messageID:"email:mail-1",in:.inbox) }
+        await model.previewComposition(.reply,quote:true,files:[],stamp:stamp)
+        if ["revoke","changedPage","badProof"].contains(scenario) {
+            #expect(model.composition.sourceReviewID == nil && model.creation.phase == .idle)
+            #expect(await server.posts == 0)
+            continue
+        }
+        #expect(model.composition.state == .candidate)
+        #expect(model.composition.candidate?.to.map(\.email) == ["answer@example.test"])
+        #expect(await server.posts == 0)
+        let review = try #require(model.composition.sourceReviewID)
+        if scenario == "changedProof" { await server.set("changedProof") }
+        await model.confirmSourceDraft(review)
+        if scenario == "changedProof" { #expect(await server.posts == 0) }
+        else {
+            #expect(model.creation.phase == .committed)
+            #expect(await server.posts == 1)
+        }
+        if scenario == "history" || scenario == "changedProof" {
+            #expect(await server.availabilityChecks == 1); #expect(await server.historicalChecks == 3); #expect(await server.historicalPreviews == 2); #expect(await server.previews == 0)
+        } else { #expect(await server.historicalChecks == 0); #expect(await server.historicalPreviews == 0) }
     }
 }
 

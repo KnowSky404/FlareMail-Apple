@@ -34,6 +34,29 @@ private func encode(_ map: Object, limit: Int = 8192) throws -> Data {
 }
 
 public struct Composition: Sendable {
+    // Stored only in memory, from the accepted ordinary reader. No display
+    // sender or guessed address is involved. The grant must remain current.
+    struct ReaderEvidence: Sendable, Equatable {
+        let owner, id, address, recipient, subject, date: String
+        let messageID: String?
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            zip([lhs.owner,lhs.id,lhs.address,lhs.recipient,lhs.subject,lhs.date],
+                [rhs.owner,rhs.id,rhs.address,rhs.recipient,rhs.subject,rhs.date]).allSatisfy { exact($0.0,$0.1) } &&
+                lhs.messageID.map { Array($0.utf8) } == rhs.messageID.map { Array($0.utf8) }
+        }
+        func source(directory: VerifiedCollection.Directory, page: UUID, grant: UUID) throws -> Source {
+            let matching = directory.options.filter { $0.kind == .address && exact($0.name,recipient) }
+            guard exact(directory.owner,owner), matching.count == 1, let option = matching.first,
+                  exact(option.key,address), option.owner.map({ exact($0,owner) }) == true,
+                  directory.permits(option,receiving:true), directory.permits(option,receiving:false) else { throw invalid }
+            let target = Organization.Target(entityKind:"inbound",id:id,folder:"inbox",addressId:address,domainId:option.domainID)
+            guard target.valid, identifier(owner), safe(subject), subject.utf8.count <= 4096 else { throw invalid }
+            return .init(target:target,owner:owner,option:option,subject:subject,date:date,archive:nil,
+                         messageID:messageID,token:UUID(),page:page,readerBinding:.init(evidence:self,grant:grant))
+        }
+    }
+    struct ReaderBinding: Sendable { let evidence: ReaderEvidence; let grant: UUID }
+
     struct Source: Sendable {
         let target: Organization.Target
         let owner: String
@@ -41,6 +64,7 @@ public struct Composition: Sendable {
         let subject, date: String
         let archive, messageID: String?
         let token, page: UUID
+        var readerBinding: ReaderBinding? = nil
 
         func request() throws -> Data {
             guard target.valid, identifier(owner), target.addressId == option.key, target.domainId == option.domainID,
@@ -269,6 +293,7 @@ public struct Composition: Sendable {
     // active source/revision. It never carries an address or authorizes a write.
     struct ReplyAvailability: Sendable, Equatable {
         private let selection: Selection
+        let historical: Bool
 
         static func eligible(_ selection: Selection) -> Bool {
             selection.target.valid && selection.target.entityKind == "inbound" &&
@@ -282,7 +307,7 @@ public struct Composition: Sendable {
                                "revision":selection.revision])
         }
 
-        static func parse(_ bytes: Data, selection: Selection) throws -> Self {
+        static func parse(_ bytes: Data, selection: Selection, historical: Bool = false) throws -> Self {
             guard bytes.count <= 8192, eligible(selection) else { throw invalid }
             let data = try content(bytes,strict:true,limit:8192)
             try check(data, owner:selection.ownerUserId, target:selection.target, revision:selection.revision)
@@ -290,17 +315,32 @@ public struct Composition: Sendable {
                 let version: Int
                 let ownerUserId, revision, mode: String
                 let target: Organization.Target
-                let available: Bool
+                let available, verificationRequired: Bool?
             }
             let envelope = try JSONDecoder().decode(StrictEnvelope<Header>.self,from:bytes)
             let header = envelope.data
-            guard Set(data.keys) == ["version","ownerUserId","target","revision","mode","available"],
+            let marker = historical ? "verificationRequired" : "available"
+            guard Set(data.keys) == ["version","ownerUserId","target","revision","mode",marker],
                   envelope.ok, identifier(envelope.requestId), header.version == 1,
                   exact(header.ownerUserId,selection.ownerUserId), exact(header.revision,selection.revision),
-                  sameTarget(header.target,selection.target), exact(header.mode,Mode.reply.rawValue), header.available,
-                  let available = data["available"] as? NSNumber, CFGetTypeID(available) == CFBooleanGetTypeID()
+                  sameTarget(header.target,selection.target), exact(header.mode,Mode.reply.rawValue),
+                  (historical ? header.verificationRequired : header.available) == true,
+                  let available = data[marker] as? NSNumber, CFGetTypeID(available) == CFBooleanGetTypeID()
             else { throw invalid }
-            return .init(selection:selection)
+            return .init(selection:selection,historical:historical)
+        }
+
+        static func mayCheckHistorical(_ bytes: Data) -> Bool {
+            struct Failure: Decodable {
+                struct Detail: Decodable { let code: String }
+                let ok: Bool; let requestId: String; let error: Detail
+            }
+            guard let root = try? strictWireObject(bytes,limit:8192),
+                  Set(root.keys) == ["ok","requestId","error"],
+                  let raw = root["ok"] as? NSNumber, CFGetTypeID(raw) == CFBooleanGetTypeID(), !raw.boolValue,
+                  let failure = try? JSONDecoder().decode(Failure.self,from:bytes), !failure.ok,
+                  identifier(failure.requestId), exact(failure.error.code,"COMPOSITION_CONFLICT") else { return false }
+            return true
         }
 
         func matches(_ current: Selection) -> Bool { selection == current && Self.eligible(current) }
@@ -320,6 +360,8 @@ public struct Composition: Sendable {
         public let subject, body: String
         public let inReplyTo, references: String?
         public let attachments: [File]
+        // This proof is carried at the response envelope, not in draft fields.
+        var historicalProof: String? = nil
 
         static func request(_ source: Selection, mode: Mode, quote: Bool, pins: [Pin]) throws -> Data {
             guard !source.isDraft, pins.count <= 3, Set(pins.map(\.file.id)).count == pins.count,
@@ -338,12 +380,14 @@ public struct Composition: Sendable {
         }
 
         static func parse(_ bytes: Data, source: Selection, mode: Mode, quote: Bool, pins: [Pin],
-                          own: Set<String>) throws -> Self {
+                          own: Set<String>, historical: Bool = false) throws -> Self {
+            guard !historical || mode == .reply else { throw invalid }
             struct Header: Decodable { let version: Int; let localOnly, includeText: Bool; let mode: String }
             let data = try content(bytes,strict:mode == .reply)
             try check(data, owner:source.ownerUserId, target:source.target, revision:source.revision)
             let header: Header = try decode(data)
-            guard Set(data.keys) == ["version","ownerUserId","target","revision","localOnly","mode","includeText","draft"],
+            let keys: Set<String> = ["version","ownerUserId","target","revision","localOnly","mode","includeText","draft"]
+            guard Set(data.keys) == (historical ? keys.union(["historicalProof"]) : keys),
                   header.version == 1, header.localOnly, header.includeText == quote, header.mode == mode.rawValue,
                   let draft = data["draft"] as? Object,
                   Set(draft.keys) == ["from","to","cc","subject","body","inReplyTo","references","attachments"],
@@ -351,13 +395,14 @@ public struct Composition: Sendable {
                   let files = draft["attachments"] as? [Object], files.count == pins.count else { throw invalid }
             try checkPeople(draft["to"])
             try checkPeople(draft["cc"])
-            let result: Self
+            var result: Self
             if mode == .reply {
                 struct Reply: Decodable {
                     let version: Int
                     let ownerUserId, revision, mode: String
                     let target: Organization.Target
                     let localOnly, includeText: Bool
+                    let historicalProof: String?
                     let draft: Candidate
                 }
                 let envelope = try JSONDecoder().decode(StrictEnvelope<Reply>.self,from:bytes)
@@ -367,6 +412,10 @@ public struct Composition: Sendable {
                       sameTarget(raw.target,source.target), exact(raw.mode,Mode.reply.rawValue),
                       raw.localOnly, raw.includeText == quote else { throw invalid }
                 result = raw.draft
+                if historical {
+                    guard let proof = raw.historicalProof, digest(proof) else { throw invalid }
+                    result.historicalProof = proof
+                }
             } else {
                 result = try decode(draft)
             }
@@ -428,6 +477,7 @@ public struct Composition: Sendable {
         let epoch: UUID
         let aliases: Set<String>
         let proof: CreateProof
+        let historicalProof: String?
         let bytes: Data
 
         static func framed(owner: String, target: Organization.Target, revision: String,
@@ -440,7 +490,7 @@ public struct Composition: Sendable {
                 data.append(contentsOf:value.utf8)
             }
             let from = draft.from
-            for field in ["flaremail-candidate-v1",owner,target.entityKind,target.id,target.folder,
+            for field in [draft.historicalProof == nil ? "flaremail-candidate-v1" : "flaremail-candidate-historical-v1",owner,target.entityKind,target.id,target.folder,
                           target.addressId,target.domainId,revision,mode.rawValue,quote ? "1" : "0",
                           from.addressId,from.domainId,from.name,from.email,
                           from.canSend ? "1" : "0",from.canReceive ? "1" : "0"] { append(field) }
@@ -453,6 +503,7 @@ public struct Composition: Sendable {
             append(draft.inReplyTo)
             append(draft.references)
             append("0")
+            if let proof = draft.historicalProof { append(proof) }
             return data
         }
 
@@ -462,6 +513,7 @@ public struct Composition: Sendable {
             guard t.valid, ["inbox","sent"].contains(t.folder), t == selection.target,
                   source.archive == nil, selection.archivedAt == nil, selection.ownerUserId == source.owner,
                   draft.attachments.isEmpty, draft.body.utf8.count <= 1024*1024,
+                  draft.historicalProof.map({ mode == .reply && digest($0) }) ?? true,
                   draft.from == selection.from, exact(draft.from.name,selection.from.name),
                   (draft.inReplyTo ?? "").utf8.count + (draft.references ?? "").utf8.count <= 8192
             else { throw invalid }
@@ -484,11 +536,14 @@ public struct Composition: Sendable {
             self.aliases = aliases
             self.mode = mode
             self.quote = quote
+            historicalProof = draft.historicalProof
             let frames = Self.framed(owner:source.owner,target:t,revision:selection.revision,
                                      mode:mode,quote:quote,draft:draft)
-            bytes = try encode(["ownerUserId":source.owner,"operationId":operation,"target":t.fields,
+            var fields: Object = ["ownerUserId":source.owner,"operationId":operation,"target":t.fields,
                                 "revision":selection.revision,"mode":mode.rawValue,"includeText":quote,
-                                "candidateDigest":CreateProof.sum(frames),"attachments":[] as [String]])
+                                "candidateDigest":CreateProof.sum(frames),"attachments":[] as [String]]
+            if let historicalProof { fields["historicalProof"] = historicalProof }
+            bytes = try encode(fields)
             proof = CreateProof(operation:operation,hash:CreateProof.sum(bytes))
             guard proof.current else { throw invalid }
         }

@@ -1500,6 +1500,18 @@ private actor CompositionFixture {
         guard let url = request.url else { return nil }
         func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
         if url.path == "/api/workspace/mail-identities" { return ok(dcDirectory) }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-reader-reply") {
+            if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") != true,
+               url.query?.contains("folder=inbox") == true {
+                return ok(inboxDC.replacingOccurrences(of:#""limit":20"#,with:#""limit":40"#)
+                    .replacingOccurrences(of:#""identityFilter":{"kind":"address","id":"addr"}"#,with:#""identityFilter":null"#)
+                    .replacingOccurrences(of:#""fromEmail":"sender@example.test""#,with:#""fromName":"Sender","fromEmail":"sender@example.test","preview":"Sample body""#)
+                    .replacingOccurrences(of:#""read":false"#,with:#""read":true"#))
+            }
+            if url.path == "/api/workspace/messages/email:mail-1/detail" {
+                return ok(#"{"ok":true,"requestId":"fixture","data":{"detail":{"body":"Sample body","date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","attachments":[]}}}"#)
+            }
+        }
         if url.query?.contains("identity=address") == true {
             if url.path == "/api/workspace/mailbox/metrics" { return ok(dcMetrics) }
             if url.path == "/api/workspace/mailbox" {
@@ -1511,7 +1523,9 @@ private actor CompositionFixture {
         guard url.path.hasPrefix(path) else { return nil }
         let invalid = PREPasswordSession.Reply(status:400,body:Data())
         let singleReplySupported = ProcessInfo.processInfo.arguments.contains("--fixture-single-reply")
-        if url.path == path + "/reply/availability" {
+        let historical = ProcessInfo.processInfo.arguments.contains("--fixture-historical-reply")
+        let hProof = String(repeating:"ab",count:32)
+        if url.path == path + "/reply/availability" || url.path == path + "/reply/historical/availability" {
             guard singleReplySupported else { return .init(status:404,body:Data()) }
             guard request.httpMethod == "POST", url.query == nil,
                   request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == nil,
@@ -1523,6 +1537,13 @@ private actor CompositionFixture {
                   input["revision"] as? String == "3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6",
                   input["target"] as? [String:String] == ["entityKind":"inbound","id":"email:mail-1","folder":"inbox","addressId":"addr","domainId":"domain"]
             else { return invalid }
+            if historical && url.path.hasSuffix("/reply/availability") {
+                return .init(status:409,body:Data(#"{"ok":false,"requestId":"fixture","error":{"code":"COMPOSITION_CONFLICT","message":"Unavailable"}}"#.utf8))
+            }
+            if url.path.hasSuffix("/historical/availability") {
+                guard historical else { return invalid }
+                return ok(inboxSingleAvailabilityDC.replacingOccurrences(of:#""available":true"#,with:#""verificationRequired":true"#))
+            }
             return ok(inboxSingleAvailabilityDC)
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
@@ -1554,7 +1575,10 @@ private actor CompositionFixture {
                   let issued = Int(operation.prefix(10))
             else { return invalid }
             if source {
-                guard Set(input.keys) == ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"],
+                let isHistorical = input["historicalProof"] != nil
+                let allowed: Set<String> = ["ownerUserId","operationId","target","revision","mode","includeText","candidateDigest","attachments"]
+                guard Set(input.keys) == (isHistorical ? allowed.union(["historicalProof"]) : allowed),
+                      !isHistorical || (historical && input["historicalProof"] as? String == hProof),
                       input["ownerUserId"] as? String == "owner", let mode = input["mode"] as? String,
                       (["replyAll","forward"].contains(mode) || (singleReplySupported && mode == "reply")),
                       let include = input["includeText"] as? Bool, mode == "reply" || include == (mode == "forward"),
@@ -1563,9 +1587,9 @@ private actor CompositionFixture {
                 if mode == "reply" {
                     // Independent UTF-8 frame digest for this fixture's reply
                     // target, including the exact selected quote choice.
-                    guard input["candidateDigest"] as? String == (include
-                        ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db"
-                        : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f")
+                    let digest = isHistorical ? (include ? "444aac007afc3fc7fcbcd1a231fd059dcf36d6efb005465bccfaa2d91ce0043b" : "0b4be25608959d99d63e4c31a831b38b47e82c54dbe16423beb3b642ec449d8b") :
+                        (include ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db" : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f")
+                    guard input["candidateDigest"] as? String == digest
                     else { return invalid }
                 }
             } else {
@@ -1589,7 +1613,7 @@ private actor CompositionFixture {
         guard let data = request.httpBody, let body = try? checkedWireObject(data),
               let target = body["target"] as? [String:String] else { return invalid }
         if url.path == path + "/selection" { return ok(target["id"] == "draft-1" ? draftSelectionDC : inboxSelectionDC) }
-        if url.path == path + "/preview", request.httpMethod == "POST",
+        if (url.path == path + "/preview" || url.path == path + "/reply/historical/preview"), request.httpMethod == "POST",
            let include = body["includeText"] as? Bool, let mode = body["mode"] as? String {
             if mode == "replyAll" && !include { return ok(inboxreplyAllDC) }
             if singleReplySupported && mode == "reply" {
@@ -1600,6 +1624,10 @@ private actor CompositionFixture {
                 if include {
                     wire = wire.replacingOccurrences(of:#""includeText":false"#,with:#""includeText":true"#)
                         .replacingOccurrences(of:#""body":"""#,with:#""body":"\n\n> Sample body""#)
+                }
+                if url.path.hasSuffix("/historical/preview") {
+                    guard historical else { return invalid }
+                    wire = wire.replacingOccurrences(of:#""localOnly":true"#,with:"\"localOnly\":true,\"historicalProof\":\"\(hProof)\"")
                 }
                 return ok(wire)
             }

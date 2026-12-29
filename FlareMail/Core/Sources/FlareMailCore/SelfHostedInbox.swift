@@ -1873,6 +1873,7 @@ public final class SelfHostedInbox {
             let data = try await session.organizationDirectory()
             try check()
             var verified = Organization()
+            if sourceWindow != nil, composition.source?.readerBinding != nil { _ = try strictWireObject(data,limit:128*1024) }
             try verified.checkDirectory(data)
             let directory = try VerifiedCollection.Directory(data)
             guard creation.owner == nil || creation.owner == directory.owner,
@@ -2327,30 +2328,76 @@ public final class SelfHostedInbox {
         guard fresh == selected, fresh.archivedAt == nil else { throw PREPasswordSession.Failure.invalidResponse }
         if review.mode == .reply {
             guard validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
-            _ = try await verifyReplyAvailability(fresh)
+            guard let expected = composition.replyAvailability, expected.historical == (review.historicalProof != nil),
+                  try await verifyReplyAvailability(fresh,requiring:expected,check:check) == expected else { throw PREPasswordSession.Failure.invalidResponse }
             try check()
         }
         let request = try Composition.Candidate.request(fresh,mode:review.mode,quote:review.quote,pins:[])
-        let result = try await session.compose(.preview(request))
+        let result = try await session.compose(review.historicalProof == nil ? .preview(request) : .historicalReplyPreview(request))
         try check()
         guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
         let data = try await session.organizationDirectory()
         try check()
         var validator = Organization()
+        if source.readerBinding != nil { _ = try strictWireObject(data,limit:128*1024) }
         try validator.checkDirectory(data)
         let current = try VerifiedCollection.Directory(data)
         let own = Set(try IdentityCounts.catalog(data).filter { $0.kind == .address }.map { $0.name.lowercased() })
         guard own == review.aliases, current.owner == source.owner, fresh.from.matches(current)
         else { throw PREPasswordSession.Failure.invalidResponse }
         let candidate = try Composition.Candidate.parse(result.body,source:fresh,mode:review.mode,
-                                                         quote:review.quote,pins:[],own:own)
+                                                         quote:review.quote,pins:[],own:own,historical:review.historicalProof != nil)
         let frozen = try Composition.SourceReview(source:source,selection:fresh,draft:candidate,mode:review.mode,
                                                    quote:review.quote,aliases:own,epoch:review.epoch,
                                                    operation:review.proof.operation)
         guard frozen.bytes == review.bytes else { throw PREPasswordSession.Failure.invalidResponse }
     }
 
+    private func readerReplyEvidence(rowID: String, page: UUID, grant: UUID) -> Composition.ReaderEvidence? {
+        guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              folder == .inbox, activeSearch.isEmpty, !automaticReadNeedsRefresh(rowID:rowID),
+              binaryExport == nil, fixtureTriageScope == grant, let reader, case .ready = reader.state,
+              reader.fixtureTriagePageToken == page, reader.body != nil,
+              let list = reader.page, list.folder == .inbox, let index = reader.selection,
+              list.messages.indices.contains(index), let evidence = reader.replyEvidence,
+              evidence.id.utf8.elementsEqual(rowID.utf8),
+              list.messages[index].id.utf8.elementsEqual(rowID.utf8) else { return nil }
+        return evidence
+    }
+
+    public func canStartReaderReply(rowID: String, page: UUID, grant: UUID) -> Bool {
+        composition.state == .idle && readerReplyEvidence(rowID:rowID,page:page,grant:grant) != nil
+    }
+
+    public func openReaderReply(rowID: String, page: UUID, grant: UUID, windowID: UUID) async {
+        guard composition.windowID == windowID, canStartReaderReply(rowID:rowID,page:page,grant:grant),
+              let evidence = readerReplyEvidence(rowID:rowID,page:page,grant:grant), !Task.isCancelled else { return }
+        let connection = generation
+        composition.state = .loading
+        do {
+            let wire = try await session.organizationDirectory()
+            guard generation == connection, composition.windowID == windowID, !Task.isCancelled,
+                  readerReplyEvidence(rowID:rowID,page:page,grant:grant) == evidence else { throw CancellationError() }
+            // Both the strict shape and the complete active send/receive
+            // directory must be verified before building a target.
+            _ = try strictWireObject(wire,limit:128*1024)
+            var validator = Organization()
+            try validator.checkDirectory(wire)
+            let source = try evidence.source(directory:VerifiedCollection.Directory(wire),page:page,grant:grant)
+            guard compositionCurrent(source) else { throw CancellationError() }
+            composition.source = source
+            composition.owner = source.owner
+            await compositionStep(.open)
+        } catch {
+            if !(await session.authenticated), !retired { await signOut() }
+            if composition.windowID == windowID { composition.state = .unavailable }
+        }
+    }
+
     private func compositionCurrent(_ source: Composition.Source) -> Bool {
+        if let binding = source.readerBinding {
+            return readerReplyEvidence(rowID:source.target.id,page:source.page,grant:binding.grant) == binding.evidence
+        }
         guard !retired, status == .ready, let page = identityCounts.mail,
               page.stamp == source.page, identityCounts.selected == source.option,
               !page.loading, !page.failed, page.reading == nil, page.criteria == nil,
@@ -2419,10 +2466,24 @@ public final class SelfHostedInbox {
         composition.state == .source && composition.stamp == stamp && validReplyAvailability
     }
 
-    private func verifyReplyAvailability(_ selection: Composition.Selection) async throws -> Composition.ReplyAvailability {
+    private func verifyReplyAvailability(_ selection: Composition.Selection,
+                                         requiring expected: Composition.ReplyAvailability? = nil,
+                                         check: () throws -> Void) async throws -> Composition.ReplyAvailability {
         guard mailboxEditsEnabled, fixtureTriageStatus != .pending else { throw PREPasswordSession.Failure.denied }
+        try check()
         let request = try Composition.ReplyAvailability.request(selection)
+        if expected?.historical == true {
+            let result = try await session.compose(.historicalReplyAvailability(request))
+            guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            return try Composition.ReplyAvailability.parse(result.body,selection:selection,historical:true)
+        }
         let result = try await session.compose(.replyAvailability(request))
+        if result.status == 409, expected == nil, Composition.ReplyAvailability.mayCheckHistorical(result.body) {
+            try check()
+            let historical = try await session.compose(.historicalReplyAvailability(request))
+            guard historical.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+            return try Composition.ReplyAvailability.parse(historical.body,selection:selection,historical:true)
+        }
         guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
         return try Composition.ReplyAvailability.parse(result.body,selection:selection)
     }
@@ -2432,6 +2493,7 @@ public final class SelfHostedInbox {
               let source = composition.source, compositionCurrent(source),
               let selection = composition.selection, !selection.isDraft,
               files.count <= 3, Set(files).count == files.count,
+              source.readerBinding == nil || mode == .reply,
               mode == .forward ? quote || !files.isEmpty : files.isEmpty,
               mode != .reply || canPrepareSingleReply(stamp:stamp) else { return }
         let chosen = files.compactMap { id in selection.attachments.first { $0.canReference && $0.id.utf8.elementsEqual(id.utf8) } }
@@ -2478,6 +2540,7 @@ public final class SelfHostedInbox {
             let data = try await session.organizationDirectory()
             try check()
             var verified = Organization()
+            if source?.readerBinding != nil { _ = try strictWireObject(data,limit:128*1024) }
             try verified.checkDirectory(data)
             let directory = try VerifiedCollection.Directory(data)
             guard composition.owner == nil || composition.owner == directory.owner else {
@@ -2497,7 +2560,7 @@ public final class SelfHostedInbox {
             try check()
             guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
             let (dir,_) = try await directory()
-            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir)
+            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:source.readerBinding != nil)
             guard previous == nil || previous == observed else { throw PREPasswordSession.Failure.invalidResponse }
             let needsReplyCheck: Bool
             switch step {
@@ -2540,18 +2603,19 @@ public final class SelfHostedInbox {
                     // Older servers and invalid capability evidence must not
                     // hide the independently supported reply-all/forward modes.
                     if mailboxEditsEnabled, fixtureTriageStatus != .pending, strictReply {
-                        let available = try? await verifyReplyAvailability(current)
+                        let available = try? await verifyReplyAvailability(current,check:check)
                         try check()
                         guard await session.authenticated else { throw PREPasswordSession.Failure.denied }
                         try check()
                         composition.replyAvailability = available
                     }
-                    finish(current.isDraft ? .editing : .source)
+                    finish(source.readerBinding != nil && !validReplyAvailability ? .unavailable : (current.isDraft ? .editing : .source))
                     return
                 case .preview(let mode,let quote,let files):
                     if mode == .reply {
                         guard strictReply, validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
-                        _ = try await verifyReplyAvailability(current)
+                        guard let expected = composition.replyAvailability,
+                              try await verifyReplyAvailability(current,requiring:expected,check:check) == expected else { throw PREPasswordSession.Failure.invalidResponse }
                         try check()
                     }
                     var pins: [Composition.Pin] = []
@@ -2561,14 +2625,15 @@ public final class SelfHostedInbox {
                     }
                     try check()
                     let payload = try Composition.Candidate.request(current,mode:mode,quote:quote,pins:pins)
-                    let result = try await session.compose(.preview(payload))
+                    let historical = mode == .reply && composition.replyAvailability?.historical == true
+                    let result = try await session.compose(historical ? .historicalReplyPreview(payload) : .preview(payload))
                     try check()
                     guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
                     let (_,fresh) = try await directory()
                     try check()
                     guard fresh == own else { throw PREPasswordSession.Failure.invalidResponse }
                     composition.candidate = try Composition.Candidate.parse(result.body,source:current,mode:mode,
-                                                                          quote:quote,pins:pins,own:fresh)
+                                                                          quote:quote,pins:pins,own:fresh,historical:historical)
                     if let epoch = previewEpoch, epoch == Self.creationEpochs[creationKey(source.owner)],
                        let candidate = composition.candidate, pins.isEmpty, creation.phase == .idle {
                         let op = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"

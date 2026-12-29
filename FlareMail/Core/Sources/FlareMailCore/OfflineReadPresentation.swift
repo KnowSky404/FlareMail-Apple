@@ -121,6 +121,7 @@ public final class OfflineReadPresentation {
 
     private(set) var binaryChoices: [Int:ExportSource] = [:]
     private(set) var inboundFiles: [Int: InboundFileTarget] = [:]
+    private(set) var replyEvidence: Composition.ReaderEvidence?
 
     public var offersFormatting: Bool { hasHTML && !closed && body != nil }
 
@@ -177,6 +178,7 @@ public final class OfflineReadPresentation {
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
             var binaries: [Int:ExportSource] = [:]
             var files: [Int: InboundFileTarget] = [:]
+            var reply: Composition.ReaderEvidence?
             #endif
             switch row.source {
             case .inbound:
@@ -184,6 +186,7 @@ public final class OfflineReadPresentation {
                 text = detail.body
                 #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
                 advertisedHTML = query?.isEmpty != false && row.allowsFormatting(detail)
+                if query?.isEmpty != false { reply = row.replyEvidence(detail) }
                 #endif
                 recipient = detail.envelopeRecipient
                 metadata = detail.attachments
@@ -218,6 +221,7 @@ public final class OfflineReadPresentation {
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
             inboundFiles = files
             binaryChoices = binaries
+            replyEvidence = reply
             #endif
             state = .ready
         } catch {
@@ -242,6 +246,7 @@ public final class OfflineReadPresentation {
         #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
         inboundFiles = [:]
         binaryChoices = [:]
+        replyEvidence = nil
         #endif
         hasOmittedAttachments = false
         recipientMetadata = .unavailable
@@ -260,6 +265,7 @@ public final class OfflineReadPresentation {
         #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
         inboundFiles = [:]
         binaryChoices = [:]
+        replyEvidence = nil
         #endif
         hasOmittedAttachments = false
         recipientMetadata = .unavailable
