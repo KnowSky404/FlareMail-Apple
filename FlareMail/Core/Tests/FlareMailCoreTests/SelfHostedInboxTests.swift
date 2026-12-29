@@ -403,3 +403,31 @@ private actor HostFixture {
     await model.signOut()
 }
 #endif
+
+@Test @MainActor func connectionReadyCallbackOnlyObservesVerifiedCurrentSession() async throws {
+    let origin = try SelfHostedOrigin("https://ready.synthetic.example")
+    let fixture = HostFixture(origin)
+    let session = try PREPasswordSession(origin: origin.url) { try await fixture.send($0) }
+    let model = SelfHostedInbox(origin: origin, session: session)
+    var calls = 0
+    await model.signIn(username: "fixture", password: "synthetic-only") {
+        #expect(model.status == .ready)
+        #expect(model.reader?.page != nil)
+        calls += 1
+    }
+    #expect(calls == 1)
+    await model.signIn(username: "fixture", password: "synthetic-only") { calls += 1 }
+    #expect(calls == 1)
+    await model.signOut()
+    await model.signIn(username: "fixture", password: "synthetic-only") { calls += 1 }
+    #expect(calls == 1)
+    let denied = try PREPasswordSession(origin: origin.url) { request in
+        if request.httpMethod == "POST" { return .init(status: 401, body: Data()) }
+        return .init(status: 200, body: Data("""
+            {"ok":true,"data":{"authenticated":false,"authMode":"local","authConfigured":true}}
+            """.utf8))
+    }
+    let failure = SelfHostedInbox(origin: origin, session: denied)
+    await failure.signIn(username: "fixture", password: "wrong") { calls += 1 }
+    #expect(failure.status == .wrongCredentials && calls == 1)
+}
