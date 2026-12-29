@@ -65,8 +65,16 @@ struct InboundFileScope: Sendable {
             }
 
             init(from decoder: Decoder) throws {
+                try self.init(from:decoder,allowingInboxRevision:false)
+            }
+
+            // Only a separately validated Inbox-v3 reader is allowed to
+            // decode the extra revision field. Legacy readers stay strict.
+            init(from decoder: Decoder,allowingInboxRevision: Bool) throws {
                 let keys = try decoder.container(keyedBy: SentAttachmentSummary.Key.self)
-                guard keys.allKeys.allSatisfy({ Field(rawValue: $0.stringValue) != nil })
+                guard keys.allKeys.allSatisfy({
+                    Field(rawValue:$0.stringValue) != nil || (allowingInboxRevision && $0.stringValue == "inboxRevision")
+                }), !allowingInboxRevision || keys.allKeys.count == 8
                 else { throw PREPasswordSession.Failure.invalidResponse }
                 let fields = try decoder.container(keyedBy: Field.self)
                 id = try fields.decode(String.self, forKey: .id)

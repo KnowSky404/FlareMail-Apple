@@ -288,6 +288,39 @@ struct OriginalFileChoice: Sendable {
                     contentType:file.contentType,size:file.size,sha256:nil)
     }
 
+    /// Inbox-v3 verifies the active parent and the managed recipient scope.
+    /// A nil i3 pin is legitimate for binary files; the explicit fc1 copy
+    /// selection will re-check ready state and the full immutable object.
+    static func scopedInbox(_ evidence: ForwardInboxEvidence,index: Int,
+                            selection: Composition.Selection,source: Composition.Source,observation: UUID) -> Self? {
+        let scope = evidence.scope
+        guard selection.target.entityKind == "inbound", selection.target.folder == "inbox",
+              exactFile(selection.ownerUserId,scope.ownerUserId), exactFile(selection.target.id,scope.id),
+              exactFile(selection.from.addressId,scope.recipientAddressId), exactFile(selection.from.domainId,scope.domainId),
+              exactFile(selection.from.email,scope.envelopeRecipient), exactFile(source.date,scope.sentAt),
+              let messageID = source.messageID, exactFile(messageID,evidence.messageID),
+              evidence.files.indices.contains(index) else { return nil }
+        let observed = evidence.files[index]
+        let file = observed.metadata
+        guard !file.inline, file.contentId == nil, file.contentType != "text/plain" || observed.inboxRevision != nil,
+              exactFile(file.downloadUrl,"/api/workspace/messages/email%3A\(scope.id.dropFirst(6))/attachments/\(file.id)")
+        else { return nil }
+        return Self(selection:selection,source:source,observation:observation,id:file.id,filename:file.filename,
+                    contentType:file.contentType,size:file.size,sha256:nil)
+    }
+
+    /// A subsequent independently verified read gets a new observation ID.
+    /// Match every actual file/source pin, not the observation nonce. The
+    /// originally selected choice remains bound to its own review and fc1.
+    func sameCurrentFile(_ observed: OriginalFileChoice) -> Bool {
+        sourceToken == observed.sourceToken && sourcePage == observed.sourcePage &&
+            target == observed.target && owner == observed.owner && revision == observed.revision &&
+            sender == observed.sender && exactFile(sender.name,observed.sender.name) &&
+            exactFile(sender.email,observed.sender.email) && exactFile(id,observed.id) &&
+            exactFile(filename,observed.filename) && exactFile(contentType,observed.contentType) &&
+            size == observed.size && sha256 == observed.sha256 && selectionBody == observed.selectionBody
+    }
+
     static func sent(_ target: SentDetailTarget, content: SentMessageContent, index: Int,
                      selection: Composition.Selection, source: Composition.Source) -> Self? {
         guard !target.isSearch, content.exportProjection, selection.target.entityKind == "message", selection.target.folder == "sent",
