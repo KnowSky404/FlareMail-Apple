@@ -5516,7 +5516,7 @@ private struct CompositionPanel: View {
                     .accessibilityIdentifier("dc-close")
                 }
                 #if FLAREMAIL_REAL_V2
-                if current, page.state == .editing, !model.realSend.blocksEditor, !enteringBlind, let edit {
+                if current, page.state == .editing, !model.realSend.blocksEditor, !page.forwardCopy.blocksEditing, !enteringBlind, let edit {
                     if dirty {
                         ToolbarItem(placement:.confirmationAction) {
                             Button("Save") { invalid = !model.reviewComposition(edit,stamp:page.stamp) }

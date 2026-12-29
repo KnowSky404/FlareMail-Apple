@@ -2675,7 +2675,7 @@ final class SelfHostedInboxUITests: XCTestCase {
                 // Without a realized lazy control, the sheet navigation bar
                 // is still an exact foreground anchor, never the mailbox list.
                 let lists = app.collectionViews.containing(NSPredicate(format:
-                    "identifier IN %@", ["dc-current-sender","dc-subject","dc-replace-to","dc-email-to","dc-review"]))
+                    "identifier IN %@", ["dc-current-sender","dc-subject","dc-replace-to","dc-email-to","dc-review","rs-preview-subject","rs-preview-body","rs-confirm","rs-bcc-email"]))
                 let lower: XCUICoordinate, upper: XCUICoordinate
                 if lists.count == 1, !lists.element.frame.isEmpty {
                     let list = lists.element, frame = list.frame
@@ -3109,20 +3109,21 @@ final class SelfHostedInboxUITests: XCTestCase {
         bcc.tap();bcc.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"wrong@example.test".count));bcc.typeText("blind@example.test")
         _ = try XCTUnwrap(revealEditDraftControl(app,preflight) ? preflight : nil);preflight.tap()
         let title = app.staticTexts["rs-preview-subject"]
-        XCTAssertTrue(title.waitForExistence(timeout:8));XCTAssertEqual(title.label,"probe real send")
-        XCTAssertTrue(app.staticTexts["blind@example.test"].exists)
-        XCTAssertTrue(app.staticTexts["reader@example.test"].exists)
+        let blind = app.staticTexts["blind@example.test"], to = app.staticTexts["reader@example.test"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,to) ? to : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,blind) ? blind : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,title) ? title : nil);XCTAssertEqual(title.label,"probe real send")
         let content = app.staticTexts["rs-preview-body"]
-        XCTAssertTrue(content.waitForExistence(timeout:4));XCTAssertTrue(content.label.contains("Synthetic signature"))
+        _ = try XCTUnwrap(revealEditDraftControl(app,content) ? content : nil);XCTAssertTrue(content.label.contains("Synthetic signature"))
         let shot = XCTAttachment(screenshot:app.screenshot());shot.name = "Real v2 exact review (synthetic Bcc)";shot.lifetime = .keepAlways;add(shot)
         let cancel = app.buttons["rs-cancel"]
         _ = try XCTUnwrap(revealEditDraftControl(app,cancel) ? cancel : nil);cancel.tap()
-        XCTAssertTrue(send.waitForExistence(timeout:8));XCTAssertFalse(app.staticTexts["rs-submitted"].exists)
+        XCTAssertTrue(send.waitForExistence(timeout:8));XCTAssertFalse(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.exists)
         send.tap();XCTAssertTrue(bcc.waitForExistence(timeout:8));bcc.tap();bcc.typeText("blind@example.test")
         _ = try XCTUnwrap(revealEditDraftControl(app,preflight) ? preflight : nil);preflight.tap()
         let confirm = app.buttons["rs-confirm"]
         _ = try XCTUnwrap(revealEditDraftControl(app,confirm) ? confirm : nil);confirm.tap()
-        XCTAssertTrue(app.staticTexts["rs-submitted"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
         XCTAssertFalse(send.exists || confirm.exists)
         let result = XCTAttachment(screenshot:app.screenshot());result.name = "Provider submitted, not delivered (synthetic)";result.lifetime = .keepAlways;add(result)
     }
@@ -3149,17 +3150,18 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(create.exists && create.isHittable ? create : nil);create.tap();app.alerts.buttons["Create draft"].tap()
         let start = app.buttons["rs-start"]
         XCTAssertTrue(start.waitForExistence(timeout:10));XCTAssertTrue(start.isEnabled);start.tap()
-        XCTAssertTrue(app.staticTexts["rs-preview-subject"].waitForExistence(timeout:8))
-        XCTAssertTrue(app.staticTexts["answer@example.test"].exists)
+        let recipient = app.staticTexts["answer@example.test"], title = app.staticTexts["rs-preview-subject"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,recipient) ? recipient : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,title) ? title : nil)
         let confirm = app.buttons["rs-confirm"]
         _ = try XCTUnwrap(revealEditDraftControl(app,confirm) ? confirm : nil);confirm.tap()
-        XCTAssertTrue(app.staticTexts["rs-unknown"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-unknown").firstMatch.waitForExistence(timeout:10))
         XCTAssertFalse(start.exists || confirm.exists)
         try compositionTap(app,"dc-close")
         selectWorkspaceTab(app,"Drafts")
         let recover = app.buttons["rs-recover"]
         _ = try XCTUnwrap(revealFormElement(app,recover) ? recover : nil);recover.tap()
-        XCTAssertTrue(app.staticTexts["rs-submitted"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
         XCTAssertFalse(app.buttons["rs-confirm"].exists)
     }
 

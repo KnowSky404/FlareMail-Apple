@@ -2530,6 +2530,9 @@ public final class SelfHostedInbox {
     }
 
     private func forwardCopyContext(window: UUID, requiringOriginal: Bool = true) throws -> ForwardCopyContext {
+        #if FLAREMAIL_REAL_V2
+        guard !realSend.blocksEditor else { throw PREPasswordSession.Failure.denied }
+        #endif
         guard window == composition.windowID, composition.state == .editing,
               !retired, status == .ready, mailboxEditsEnabled, !Task.isCancelled,
               let source = composition.source, let draft = composition.selection,
@@ -4629,8 +4632,8 @@ extension SelfHostedInbox {
 
     private func sendScopeCurrent(_ scope: RealSendComposer.Scope) -> Bool {
         guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
-              composition.state == .editing, composition.windowID == scope.window,
-              composition.stamp == scope.stamp, generation == scope.connection,
+              composition.state == .editing, !composition.forwardCopy.blocksEditing,
+              composition.windowID == scope.window, composition.stamp == scope.stamp, generation == scope.connection,
               fixtureTriageScope == scope.grant, let source = composition.source,
               let selected = composition.selection, source.target == scope.source.target,
               RealSendWire.exact(source.owner,scope.source.owner), compositionCurrent(source),
@@ -4681,7 +4684,7 @@ extension SelfHostedInbox {
     /// Read-only, strict capability. An absent old-server route never becomes
     /// a disabled legacy Send button. This performs no preflight or mutation.
     public func probeRealSend(window: UUID) async {
-        guard composition.windowID == window, composition.state == .editing,
+        guard composition.windowID == window, composition.state == .editing, !composition.forwardCopy.blocksEditing,
               let source = composition.source, let selection = composition.selection,
               source.target.entityKind == "draft", selection.isDraft, compositionCurrent(source),
               mailboxEditsEnabled, !realSend.blocksEditor, !Task.isCancelled else { return }
