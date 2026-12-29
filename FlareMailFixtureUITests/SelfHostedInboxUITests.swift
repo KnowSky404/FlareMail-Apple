@@ -2650,8 +2650,21 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(reply.waitForExistence(timeout:8))
         reply.tap()
         XCTAssertTrue(app.navigationBars["Reply"].waitForExistence(timeout:8))
-        XCTAssertFalse(app.staticTexts["https://draft-expiry.synthetic.example"].exists)
-        XCTAssertFalse(app.staticTexts["email:mail-1"].exists)
+        // The existing underlying reader may still be in the AX tree with
+        // its own origin. Test the preparation panel's own disclosure.
+        let details = app.buttons["Technical details"].firstMatch
+        let origin = app.staticTexts["dc-technical-origin"]
+        let source = app.staticTexts["dc-technical-reference"]
+        XCTAssertTrue(details.waitForExistence(timeout:8))
+        XCTAssertFalse(origin.exists && origin.isHittable)
+        XCTAssertFalse(source.exists && source.isHittable)
+        details.tap()
+        XCTAssertTrue(origin.waitForExistence(timeout:8))
+        XCTAssertEqual(origin.label,"https://draft-expiry.synthetic.example")
+        XCTAssertEqual(source.label,"email:mail-1")
+        details.tap()
+        XCTAssertFalse(origin.exists && origin.isHittable)
+        XCTAssertFalse(source.exists && source.isHittable)
         try compositionTap(app,"dc-preview")
         XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
         XCTAssertEqual(app.staticTexts["dc-result"].label,"Re: Field notes")
@@ -2676,6 +2689,27 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
         XCTAssertFalse(app.buttons["Send"].exists)
         try compositionTap(app,"dc-close")
+    }
+
+    @MainActor func testOrdinaryReplyUnavailableOffersEmptyManualCompose() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,readerReply:true)
+        selectWorkspaceTab(app,"Mail")
+        let row = app.staticTexts["Field notes"].firstMatch
+        _ = try XCTUnwrap(row.waitForExistence(timeout:8) ? row : nil)
+        row.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout:8))
+        let reply = app.buttons["mail-reader-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout:8))
+        reply.tap()
+        XCTAssertTrue(app.staticTexts["dc-unavailable"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["dc-preview"].exists)
+        XCTAssertFalse(app.buttons["dc-create"].exists)
+        try compositionTap(app,"dc-manual-compose")
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.buttons["create-from-addr"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["answer@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
     }
 
     // On iPad the short Organize sheet can virtualize the second row when the

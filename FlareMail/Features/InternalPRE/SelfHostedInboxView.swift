@@ -639,6 +639,16 @@ struct SelfHostedInboxView: View {
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, token in
             if let summaryTarget, summaryTarget.pageToken != token { self.summaryTarget = nil }
             if case .messageLabel = drawerBrowser { drawerBrowser = nil }
+            if let editor = readerReplyEditor, editor.opening.readerReply?.page != token {
+                editor.model.closeComposition(windowID:editor.id)
+                readerReplyEditor = nil; manualComposeAfterReply = nil
+            }
+        }
+        .onChange(of: model?.mailboxSwipeConsentToken) { _, grant in
+            if let editor = readerReplyEditor, editor.opening.readerReply?.grant != grant {
+                editor.model.closeComposition(windowID:editor.id)
+                readerReplyEditor = nil; manualComposeAfterReply = nil
+            }
         }
         .sheet(item: $editingLabels, onDismiss: { browserPresentationActive = false }) { target in
             if let review = target.review {
@@ -5331,7 +5341,9 @@ private struct CompositionPanel: View {
                             LabeledContent("From") { Text(verbatim:item.from.email) }
                             DisclosureGroup("Technical details") {
                                 Text(verbatim:model.origin.url.absoluteString).font(.caption)
+                                    .accessibilityIdentifier("dc-technical-origin")
                                 Text(verbatim:item.reference).font(.caption.monospaced())
+                                    .accessibilityIdentifier("dc-technical-reference")
                             }
                         }
                     }
