@@ -819,7 +819,7 @@ private actor SourceServer {
         func ok(_ wire: String) -> PREPasswordSession.Reply { .init(status:200,body:bytes(wire)) }
         if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") == true {
             #expect(request.httpMethod == "GET")
-            return ok(inboxDC)
+            return ok(mode == "historyNoParent" ? inboxDC.replacingOccurrences(of:#""messageId":"<notes@example.test>""#,with:#""messageId":null"#) : inboxDC)
         }
         if let readerCase {
             if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") != true,
@@ -910,6 +910,9 @@ private actor SourceServer {
             if historical { historicalPreviews += 1; #expect(single) } else { previews += 1 }
             if single {
                 var wire = historical ? historicalReplyDC : singleReplyDC
+                if historical && mode == "historyNoParent" {
+                    wire = wire.replacingOccurrences(of:#""inReplyTo":"<notes@example.test>","references":"<notes@example.test>""#,with:#""inReplyTo":null,"references":null"#)
+                }
                 if historical && mode == "changedProof" { wire = wire.replacingOccurrences(of:historicalProofDC,with:String(repeating:"cd",count:32)) }
                 if historical && mode == "badProof" { wire = wire.replacingOccurrences(of:historicalProofDC,with:historicalProofDC.uppercased()) }
                 if mode == "singleRecipientBOM" { wire = wire.replacingOccurrences(of:"answer@example.test",with:#"\ufeffanswer@example.test"#) }
@@ -936,8 +939,14 @@ private actor SourceServer {
             // the client model or request. The mode is literally "reply".
             if isHistorical {
                 #expect(fields["historicalProof"] as? String == historicalProofDC)
-                #expect(fields["candidateDigest"] as? String == (include
-                    ? "444aac007afc3fc7fcbcd1a231fd059dcf36d6efb005465bccfaa2d91ce0043b" : "0b4be25608959d99d63e4c31a831b38b47e82c54dbe16423beb3b642ec449d8b"))
+                if mode == "historyNoParent" {
+                    // Independent 26-frame Python SHA256 with both thread fields null.
+                    #expect(fields["candidateDigest"] as? String == (include
+                        ? "5e0868a71a77a418fb84da1820d24cf035c40e5f1c1fcb1d5604c7b9b56aa1a0" : "dc6c0ef7ba731998e6e967d217ca1ac458cd06e03033e3e064fc9f9421a765cd"))
+                } else {
+                    #expect(fields["candidateDigest"] as? String == (include
+                        ? "444aac007afc3fc7fcbcd1a231fd059dcf36d6efb005465bccfaa2d91ce0043b" : "0b4be25608959d99d63e4c31a831b38b47e82c54dbe16423beb3b642ec449d8b"))
+                }
             } else {
                 #expect(fields["candidateDigest"] as? String == (include
                     ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db" : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f"))
@@ -2335,7 +2344,7 @@ private actor AdoptedLocalFilesServer {
     private var fileReceipt: Data?
     private var fileOperation: String?
     private var fileHash: String?
-    var posts = 0, lookups = 0, exports = 0, textSaves = 0, capabilityReads = 0
+    var posts = 0, lookups = 0, exports = 0, textSaves = 0, capabilityReads = 0, lineageReads = 0
     var mutation = ""
     var hold: CheckedContinuation<Void,Never>?
     init(host: String) { base = UnifiedServer(host:host) }
@@ -2503,6 +2512,17 @@ private actor AdoptedLocalFilesServer {
                 "expiresAt":issued+86400
             ]]])
         }
+        #if FLAREMAIL_REAL_V2
+        if url.path == "/api/workspace/composition/v2/draft-lineage" {
+            lineageReads += 1
+            let scope = try DraftLineageSessionTransport.inspect(request,origin:try SelfHostedOrigin("https://"+base.host))
+            guard case .classification(let owner,let target,let revision) = scope else { throw PREPasswordSession.Failure.invalidResponse }
+            let (_,current) = try version()
+            #expect(owner == "owner" && current["revision"] as? String == revision && current["target"] as? [String:String] == target.fields)
+            return try wire(["ok":true,"requestId":"fixture","data":["version":1,"action":"draft-lineage","ownerUserId":owner,
+                "target":target.fields,"revision":revision,"kind":"manual"]])
+        }
+        #endif
         if url.path == "/api/workspace/composition/v2/send/preflight",request.httpMethod == "GET" {
             capabilityReads += 1
             #expect(request.httpBody == nil)
@@ -2555,7 +2575,7 @@ private actor AdoptedLocalFilesServer {
         #if FLAREMAIL_REAL_V2
         await model.probeRealSend(window:editor)
         #expect(model.realSend.phase == .idle)
-        #expect(await server.capabilityReads == 0)
+        #expect(await server.capabilityReads == 0);#expect(await server.lineageReads == 0)
         #endif
         if scenario == "forward" {
             await model.loadForwardOriginalFiles(window:editor,edit:clean)
@@ -2683,7 +2703,7 @@ private actor AdoptedLocalFilesServer {
             await model.probeRealSend(window:editor)
             #expect(model.realSend.offersSend)
             #expect(model.realSend.requirement == nil)
-            #expect(await server.capabilityReads == 1)
+            #expect(await server.capabilityReads == 1);#expect(await server.lineageReads == 1)
         }
         #endif
         #expect(model.reviewComposition(dirty,stamp:model.composition.stamp))
@@ -2709,12 +2729,12 @@ private actor AdoptedLocalFilesServer {
             await model.probeRealSend(window:editor)
             #expect(model.realSend.offersSend)
             #expect(model.realSend.requirement == nil)
-            #expect(await server.capabilityReads == 2)
+            #expect(await server.capabilityReads == 2);#expect(await server.lineageReads == 2)
         } else {
-            #expect(await server.capabilityReads == 0)
+            #expect(await server.capabilityReads == 0);#expect(await server.lineageReads == 0)
         }
         #else
-        #expect(await server.capabilityReads == 0)
+        #expect(await server.capabilityReads == 0);#expect(await server.lineageReads == 0)
         #endif
         #expect(try ledger.load() == nil)
     }
@@ -2732,6 +2752,8 @@ private actor ComposerRealServer {
     var scenario = ""
     var counts = [0,0,0,0]
     var selectionReads = 0
+    var lineageReads = 0
+    var lastSelection: Data?
     var proof: RealSendProof?
     var previewHash: String?
     var operation: String?
@@ -2741,16 +2763,43 @@ private actor ComposerRealServer {
     func set(_ name: String) { scenario = name }
     func tally() -> [Int] { counts }
     func selectionCount() -> Int { selectionReads }
+    func lineageCount() -> Int { lineageReads }
     func setOriginalProof(_ value: RealSendProof) { proof = value }
     func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
-        guard request.url?.path.hasPrefix(RealSendWire.path) == true else {
-            if request.url?.path == "/api/workspace/composition/v1/selection" { selectionReads += 1 }
-            return scenario.hasPrefix("reopened") ? try await reopened.reply(request) : try await upstream.reply(request)
-        }
-        let checked = try RealSendTransport.inspect(request,origin:origin)
         func envelope(_ values: [String:Any]) throws -> PREPasswordSession.Reply {
             .init(status:200,body:try JSONSerialization.data(withJSONObject:["ok":true,"data":values,"requestId":"fixture"]))
         }
+        if request.url?.path == "/api/workspace/composition/v2/draft-lineage" {
+            lineageReads += 1
+            let query = try DraftLineageSessionTransport.inspect(request,origin:origin)
+            guard case .classification(let owner,let target,let revision) = query else { throw PREPasswordSession.Failure.invalidResponse }
+            let raw = try strictWireObject(try #require(lastSelection))
+            let selected = try #require(raw["data"] as? [String:Any])
+            #expect(owner == "owner" && selected["target"] as? [String:String] == target.fields && selected["revision"] as? String == revision)
+            let kind: String
+            switch scenario {
+            case "forward","reopenedForward": kind = "forward"
+            case "reply","replyNoParent","replyThreadChanged","reopenedReply","lineageKindMismatch": kind = "reply"
+            case "replyAll","reopenedReplyAll": kind = "replyAll"
+            case "reopenedUnknown","lineageUnknown": kind = "unknown"
+            case "lineageChangesBeforeReview" where lineageReads > 1: kind = "unknown"
+            case "lineageChangesBeforeConfirm" where lineageReads > 2: kind = "forward"
+            default: kind = "manual"
+            }
+            let echoedOwner = scenario == "lineageMalformed" ? "foreign" : owner
+            if ["lineageMissing","reopenedPending"].contains(scenario) { return .init(status:404,body:Data()) }
+            if scenario == "revokeDuringLineage" && lineageReads == 2 { await withCheckedContinuation { hold = $0 } }
+            return try envelope(["version":1,"action":"draft-lineage","ownerUserId":echoedOwner,
+                                 "target":target.fields,"revision":revision,"kind":kind])
+        }
+        guard request.url?.path.hasPrefix(RealSendWire.path) == true else {
+            let response = scenario.hasPrefix("reopened") ? try await reopened.reply(request) : try await upstream.reply(request)
+            if request.url?.path == "/api/workspace/composition/v1/selection" {
+                selectionReads += 1;lastSelection = response.body
+            }
+            return response
+        }
+        let checked = try RealSendTransport.inspect(request,origin:origin)
         func accepted(_ proof: RealSendProof) throws -> PREPasswordSession.Reply {
             let time = "2026-12-29T00:00:00.000Z"
             return try envelope(["operation":["version":2,"action":"real-send","simulation":false,
@@ -2763,7 +2812,7 @@ private actor ComposerRealServer {
         switch checked.kind {
         case .capability:
             counts[0] += 1
-            if scenario == "unavailable" { return .init(status:503,body:Data()) }
+            if ["unavailable","reopenedPending"].contains(scenario) { return .init(status:503,body:Data()) }
             if scenario == "malformed" { return try envelope(["version":2,"action":"real-send","simulation":false,"available":1]) }
             return try envelope(["version":2,"action":"real-send","simulation":false,"available":true])
         case .preflight:
@@ -2772,7 +2821,13 @@ private actor ComposerRealServer {
             let target = try #require(raw["target"] as? [String:String])
             let id = try #require(target["id"]), op = try #require(raw["operationId"] as? String)
             let revision = try #require(raw["revision"] as? String)
-            let stored = try strictWireObject(try #require(await upstream.initial))
+            let stored: [String:Any]
+            if scenario.hasPrefix("reopened") {
+                let data = try strictWireObject(try #require(lastSelection))
+                var value = try #require(data["data"] as? [String:Any])
+                value["bcc"] = [["name":"","email":"blind@example.test"]]
+                stored = value
+            } else { stored = try strictWireObject(try #require(await upstream.initial)) }
             let bcc = stored["bcc"] as? [[String:String]] ?? []
             guard raw["bcc"] as? [[String:String]] == bcc else { return .init(status:409,body:Data()) }
             let to = try #require(stored["to"] as? [[String:String]]), cc = try #require(stored["cc"] as? [[String:String]])
@@ -2818,7 +2873,9 @@ private actor ComposerRealServer {
 }
 
 @Test @MainActor func realSendComposerAdoptedReviewAndRecovery() async throws {
-    for scenario in ["success","unavailable","malformed","dirty","bccWrong","cancel","stale","revoke","lost","wrongReceipt","manualThread","ownerChangedBeforeReview","revokeDuringPreflight","revokeAfterReserve"] {
+    for scenario in ["success","unavailable","malformed","dirty","bccWrong","cancel","stale","revoke","lost","wrongReceipt","manualThread","ownerChangedBeforeReview","revokeDuringPreflight","revokeAfterReserve",
+                     "lineageUnknown","lineageMissing","lineageMalformed","lineageKindMismatch",
+                     "lineageChangesBeforeReview","lineageChangesBeforeConfirm","revokeDuringLineage"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let server = ComposerRealServer(), origin = server.origin
@@ -2835,28 +2892,39 @@ private actor ComposerRealServer {
         let draft = try #require(model.composition.selection), store = try RealSendStore(origin:origin,owner:"owner",root:root)
         await server.set(scenario);await model.probeRealSend(window:editor)
         if ["unavailable","malformed"].contains(scenario) {
-            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [1,0,0,0]);continue
+            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [1,0,0,0])
+            #expect(await server.lineageCount() == 0);continue
         }
-        try #require(model.realSend.offersSend)
+        if ["lineageUnknown","lineageMissing","lineageMalformed","lineageKindMismatch"].contains(scenario) {
+            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [1,0,0,0])
+            #expect(await server.lineageCount() == 1);#expect(try store.pending() == nil);continue
+        }
+        try #require(model.realSend.offersSend);#expect(await server.lineageCount() == 1)
         var edit = Composition.Edit(draft)
         if scenario == "dirty" { edit.subject = "Unsaved title" }
         let bcc = [Composition.Person(email:scenario == "bccWrong" ? "wrong@example.test" : "blind@example.test")]
         if scenario == "ownerChangedBeforeReview" { await server.upstream.set("ownerBOM") }
-        if scenario == "revokeDuringPreflight" {
-            let preparing = Task { await model.prepareRealSend(window:editor,edit:edit,bcc:bcc) }
+        if ["revokeDuringPreflight","revokeDuringLineage"].contains(scenario) {
+            let frozenEdit = edit
+            let preparing = Task { await model.prepareRealSend(window:editor,edit:frozenEdit,bcc:bcc) }
             for _ in 0..<200 where !(await server.isHolding()) { try await Task.sleep(for:.milliseconds(5)) }
             try #require(await server.isHolding())
             model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
             await server.release();await preparing.value
             #expect(model.realSend.preview == nil && model.realSend.phase == .idle)
-            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
+            #expect(await server.tally() == [1,scenario == "revokeDuringLineage" ? 0 : 1,0,0])
+            #expect(await server.lineageCount() == 2);#expect(try store.pending() == nil);continue
         }
         await model.prepareRealSend(window:editor,edit:edit,bcc:bcc)
         if scenario == "ownerChangedBeforeReview" {
             #expect(model.realSend.preview == nil && model.realSend.inputRejected)
             #expect(await server.tally() == [1,0,0,0]);continue
         }
-        if scenario == "dirty" { #expect(await server.tally() == [1,0,0,0]);continue }
+        if scenario == "dirty" { #expect(await server.tally() == [1,0,0,0]);#expect(await server.lineageCount() == 1);continue }
+        if scenario == "lineageChangesBeforeReview" {
+            #expect(model.realSend.phase == .unavailable && model.realSend.preview == nil)
+            #expect(await server.tally() == [1,0,0,0]);#expect(await server.lineageCount() == 2);#expect(try store.pending() == nil);continue
+        }
         if ["bccWrong","manualThread"].contains(scenario) {
             #expect(model.realSend.phase == .ready && model.realSend.inputRejected && model.realSend.preview == nil)
             #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
@@ -2885,10 +2953,12 @@ private actor ComposerRealServer {
             #expect(await server.tally() == [1,1,1,1]);#expect(try store.pending() == nil);continue
         }
         await model.confirmRealSend(window:editor,reviewID:review.id)
-        if ["stale","revoke"].contains(scenario) {
-            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
+        if ["stale","revoke","lineageChangesBeforeConfirm"].contains(scenario) {
+            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil)
+            if scenario == "lineageChangesBeforeConfirm" { #expect(model.realSend.phase == .blocked && model.realSend.preview == nil);#expect(await server.lineageCount() == 3) }
+            continue
         }
-        #expect(await server.tally() == [1,1,1,0])
+        #expect(await server.tally() == [1,1,1,0]);#expect(await server.lineageCount() == 3)
         #expect(!model.noPendingRealSendForDraft("owner",draft.reference))
         #expect(model.noPendingRealSendForDraft("owner","unrelated-draft"))
         await model.confirmRealSend(window:editor,reviewID:review.id)
@@ -2911,8 +2981,8 @@ private actor ComposerRealServer {
         #expect(try store.completedProof(draftID:draft.reference) != nil)
     }
 }
-@Test @MainActor func realSendComposerOnlyCurrentManualOrExactSingleReplyLineage() async throws {
-    for scenario in ["forward","replyAll","reply","replyThreadChanged","reopened","reopenedPending"] {
+@Test @MainActor func realSendComposerAuthoritativeLineageIncludesForwardAndReopened() async throws {
+    for scenario in ["forward","replyAll","reply","replyNoParent","replyThreadChanged","reopened","reopenedForward","reopenedReply","reopenedUnknown","reopenedReplyAll","reopenedPending"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let server = ComposerRealServer(host:"real-v2-lineage.synthetic.example"), origin = server.origin
@@ -2922,7 +2992,8 @@ private actor ComposerRealServer {
         let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
         await model.signIn(username:"fixture",password:"synthetic-only");model.setMailboxEditsEnabled(true)
         let editor = model.composition.windowID
-        await server.upstream.configureSource(false)
+        await server.upstream.configureSource(scenario == "replyNoParent")
+        if scenario == "replyNoParent" { await server.upstream.upstream.set("historyNoParent") }
         await model.showCountIdentities()
         let option = try #require(model.identityCounts.options.first { $0.kind == .address })
         await model.showCounts(for:option);await model.showIdentityMail(scenario.hasPrefix("reopened") ? .drafts : .inbox)
@@ -2933,7 +3004,19 @@ private actor ComposerRealServer {
             let id = try #require(model.composition.sourceReviewID);await model.confirmSourceDraft(id)
             try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:editor))
         }
+        if scenario == "forward" {
+            let initial = try #require(model.composition.selection)
+            var edit = Composition.Edit(initial)
+            edit.subject = "Updated subject";edit.body = "Updated body"
+            edit.to = [.init(email:"forward@example.test")];edit.cc = []
+            try #require(model.reviewComposition(edit,stamp:model.composition.stamp))
+            await model.confirmComposition(try #require(model.composition.review?.id))
+            try #require(model.composition.state == .editing)
+        }
         let draft = try #require(model.composition.selection)
+        if scenario == "replyNoParent" {
+            #expect(model.composition.source?.createdBinding?.sendLineage == .unthreadedReply)
+        }
         let before = await server.selectionCount()
         if scenario == "reopenedPending" {
             let proof = RealSendProof(scope:RealSendWire.scope(origin,"owner"),operation:"real-v1.12345678-1234-4abc-8def-123456789abc",
@@ -2942,35 +3025,41 @@ private actor ComposerRealServer {
             await server.setOriginalProof(proof)
         }
         await model.probeRealSend(window:editor)
-        if ["forward","replyAll","reopened"].contains(scenario) {
-            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [0,0,0,0])
-            #expect(await server.selectionCount() == before)
-            await model.probeRealSend(window:editor);#expect(await server.selectionCount() == before);continue
+        if ["replyAll","reopenedUnknown","reopenedReplyAll"].contains(scenario) {
+            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [1,0,0,0])
+            #expect(await server.selectionCount() == before + 1);#expect(await server.lineageCount() == 1)
+            continue
         }
         if scenario == "reopenedPending" {
             #expect(model.realSend.phase == .unknown && !model.realSend.offersSend)
             #expect(await server.selectionCount() == before + 1)
-            #expect(await server.tally() == [0,0,0,0])
+            #expect(await server.tally() == [0,0,0,0]);#expect(await server.lineageCount() == 0)
             await model.lookupRealSendReceipt(window:editor)
             #expect(model.realSend.phase == .submitted);#expect(await server.tally() == [0,0,0,1]);continue
         }
         try #require(model.realSend.offersSend)
-        await model.prepareRealSend(window:editor,edit:.init(draft),bcc:[])
+        let bcc = scenario.hasPrefix("reopened") ? [Composition.Person(email:"blind@example.test")] : []
+        await model.prepareRealSend(window:editor,edit:.init(draft),bcc:bcc)
         if scenario == "replyThreadChanged" {
             #expect(model.realSend.inputRejected && model.realSend.preview == nil)
             #expect(await server.tally() == [1,1,0,0]);continue
         }
-        let review = try #require(model.realSend.preview);#expect(review.to.first?.email == "answer@example.test")
+        let review = try #require(model.realSend.preview)
+        let expected = scenario == "forward" ? "forward@example.test" : scenario.hasPrefix("reopened") ? "reader@example.test" : "answer@example.test"
+        #expect(review.to.first?.email == expected && review.bcc == bcc)
         await model.confirmRealSend(window:editor,reviewID:review.id)
         #expect(model.realSend.phase == .submitted);#expect(await server.tally() == [1,1,1,0])
+        #expect(await server.lineageCount() == 3)
     }
     // Even a source preview with no thread must never be classified manual.
     var noParent = try selection(inboxDC,inboxSelectionDC,.inbox)
     noParent.parent = nil
     let noThread = Composition.Candidate(from:noParent.from,to:[.init(email:"reader@example.test")],cc:[],
         subject:"Re: Field notes",body:"verified text",inReplyTo:nil,references:nil,attachments:[])
-    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.reply,source:noParent,candidate:noThread) == nil)
-    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.forward,source:noParent,candidate:noThread) == nil)
+    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.reply,source:noParent,candidate:noThread) == .unthreadedReply)
+    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.forward,source:noParent,candidate:noThread) == .forward)
+    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.replyAll,source:noParent,candidate:noThread) == .replyAll)
+    #expect(RealSendComposer.Lineage.unthreadedReply.kind == .reply)
     #expect(RealSendComposer.Lineage.verified(manual:true,mode:.reply,source:nil,candidate:nil) == nil)
     #expect(RealSendComposer.Lineage.manual.matches(parent:nil,references:nil))
     #expect(!RealSendComposer.Lineage.manual.matches(parent:"<x@example.test>",references:"<x@example.test>"))

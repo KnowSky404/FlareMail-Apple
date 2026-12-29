@@ -1607,6 +1607,48 @@ private actor CompositionFixture {
     #if FLAREMAIL_REAL_V2
     private var realExpectedConfirmation: Data?
     private var realSendReceipt: (proof:RealSendProof,bytes:Data)?
+    private var unifiedKind: DraftLineageKind?
+    private var unifiedFilePins: [[String:Any]] {
+        forwardCopyFixture ? forwardCopied : adoptedFilesFixture ? adoptedFilePins : []
+    }
+
+    private func realFixtureJSON(_ value: [String:Any]) -> PREPasswordSession.Reply {
+        guard let bytes = try? JSONSerialization.data(withJSONObject:value) else { return .init(status:409,body:Data()) }
+        return .init(status:200,body:bytes)
+    }
+
+    private func realLineageResponse(_ request: URLRequest) -> PREPasswordSession.Reply {
+        let invalid = PREPasswordSession.Reply(status:409,body:Data())
+        guard ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2"),
+              let origin = try? SelfHostedOrigin("https://draft-expiry.synthetic.example"),
+              let route = try? DraftLineageSessionTransport.inspect(request,origin:origin),
+              case .classification(let owner,let target,let revision) = route,
+              let receipt = unifiedReceipt, let root = try? strictWireObject(receipt),
+              let operation = (root["data"] as? [String:Any])?["operation"] as? [String:Any],
+              let id = operation["id"] as? String, owner == "owner",
+              target.fields == ["entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain"],
+              revision == unifiedRevision, let kind = unifiedKind else { return invalid }
+        let classified = ProcessInfo.processInfo.arguments.contains("--fixture-real-send-lineage-unknown") ? DraftLineageKind.unknown : kind
+        return realFixtureJSON(["ok":true,"requestId":"ui","data":["version":1,"action":"draft-lineage",
+            "ownerUserId":owner,"target":target.fields,"revision":revision,"kind":classified.rawValue]])
+    }
+
+    // Current list projection of an actual synthetic committed draft. This
+    // supplies the same exact current coordinates after closing the composer.
+    private func realReopenedDraftList() -> PREPasswordSession.Reply? {
+        guard ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2"),
+              let receipt = unifiedReceipt, let raw = try? strictWireObject(receipt),
+              let operation = (raw["data"] as? [String:Any])?["operation"] as? [String:Any],
+              let initial = unifiedInitial, let draft = try? strictWireObject(initial),
+              let id = operation["id"] as? String, let date = operation["updatedAt"] as? String,
+              let title = draft["subject"] as? String,
+              var root = try? strictWireObject(Data(draftsDC.utf8)), var data = root["data"] as? [String:Any],
+              var page = data["page"] as? [String:Any], var row = (page["messages"] as? [[String:Any]])?.first
+        else { return nil }
+        row["id"] = id; row["subject"] = title; row["sentAt"] = date
+        page["messages"] = [row]; data["page"] = page; root["data"] = data
+        return realFixtureJSON(root)
+    }
 
     // Synthetic-only in-process response fixture. No provider, network or
     // credentials. The final review hashes actual frozen fixture roles/text.
@@ -1631,7 +1673,10 @@ private actor CompositionFixture {
                   let id = committed["id"] as? String, let op = route.operation,
                   route.draftID == id, route.owner == "owner", input["revision"] as? String == unifiedRevision,
                   input["expectedUpdatedAt"] as? String == committed["updatedAt"] as? String,
-                  input["attachmentRevision"] as? Int == 0, (input["attachmentIds"] as? [String])?.isEmpty == true,
+                  input["bodyRevision"] as? NSObject == committed["bodyRevision"] as? NSObject,
+                  input["attachmentRevision"] as? Int == committed["attachmentRevision"] as? Int,
+                  input["attachmentIds"] as? [String] == unifiedFilePins.compactMap({ $0["id"] as? String }),
+                  let kind = unifiedKind, kind.allowsRealReview,
                   let rawSubject = draft["subject"] as? String, let rawBody = draft["body"] as? String,
                   let to = draft["to"] as? [[String:String]], let cc = draft["cc"] as? [[String:String]], !to.isEmpty,
                   input["to"] as? [[String:String]] == to, input["cc"] as? [[String:String]] == cc,
@@ -1646,7 +1691,14 @@ private actor CompositionFixture {
             func role(_ values: [[String:String]]) -> [String?] { [String(values.count)] + values.flatMap{ [$0["name"],$0["email"]] } }
             var frames: [String?] = ["flaremail-confirmed-real-v2","owner",op,"draft",id,"drafts","addr","domain",unifiedRevision,identity,"Owner","owner@example.test"]
             for people in [to,cc,bcc,[]] { frames += role(people) }
-            frames += [subject,text,message,parent,references,"0",payload,objects]
+            frames += [subject,text,message,parent,references,String(unifiedFilePins.count)]
+            for pin in unifiedFilePins {
+                guard let id = pin["id"] as? String, let name = pin["filename"] as? String,
+                      let mime = pin["contentType"] as? String, let size = pin["size"] as? Int,
+                      let sha = pin["sha256"] as? String else { return invalid }
+                frames += [id,name,mime,String(size),sha]
+            }
+            frames += [payload,objects]
             var framed = Data()
             for value in frames {
                 if let value { framed.append(Data("\(value.utf8.count):".utf8));framed.append(Data(value.utf8)) }
@@ -1654,7 +1706,7 @@ private actor CompositionFixture {
             }
             let digest = SHA256.hash(data:framed).map { String(format:"%02x",$0) }.joined()
             var confirm = Data(bytes.dropLast());confirm.append(Data(",\"confirm\":true,\"previewSha256\":\"\(digest)\"}".utf8));realExpectedConfirmation = confirm
-            return encoded(["preview":["version":2,"simulation":false,"ownerUserId":"owner","entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain","revision":unifiedRevision,"identityRevision":identity,"operationId":op,"from":["name":"Owner","email":"owner@example.test"],"to":to,"cc":cc,"bccCount":bcc.count,"replyTo":[],"subject":subject,"text":text,"messageId":message,"inReplyTo":parent as Any? ?? NSNull(),"references":references as Any? ?? NSNull(),"attachments":[],"payloadSha256":payload,"objectPinsSha256":objects,"previewSha256":digest]])
+            return encoded(["preview":["version":2,"simulation":false,"ownerUserId":"owner","entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain","revision":unifiedRevision,"identityRevision":identity,"operationId":op,"from":["name":"Owner","email":"owner@example.test"],"to":to,"cc":cc,"bccCount":bcc.count,"replyTo":[],"subject":subject,"text":text,"messageId":message,"inReplyTo":parent as Any? ?? NSNull(),"references":references as Any? ?? NSNull(),"attachments":unifiedFilePins,"payloadSha256":payload,"objectPinsSha256":objects,"previewSha256":digest]])
         case .confirmation:
             guard realSendReceipt == nil, request.httpBody == realExpectedConfirmation,
                   let op = route.operation, let id = route.draftID, let hash = route.requestSHA, let preview = route.previewSHA else { return invalid }
@@ -1781,28 +1833,40 @@ private actor CompositionFixture {
         guard let url = request.url else { return nil }
         #if FLAREMAIL_REAL_V2
         if url.path.hasPrefix(RealSendWire.path) { return realSendResponse(request) }
+        if url.path == "/api/workspace/composition/v2/draft-lineage" { return realLineageResponse(request) }
         #endif
         func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
+        #if FLAREMAIL_REAL_V2
+        let unthreaded = ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2") &&
+            ProcessInfo.processInfo.arguments.contains("--fixture-real-send-unthreaded-reply")
+        #else
+        let unthreaded = false
+        #endif
+        let currentInbox = unthreaded ? inboxDC.replacingOccurrences(of:#""messageId":"<notes@example.test>""#,with:#""messageId":null"#) : inboxDC
         if url.path == "/api/workspace/mail-identities" { return ok(dcDirectory) }
         if let reply = forwardResponse(request) { return reply }
         if let reply = adoptedFileResponse(request) { return reply }
         if ProcessInfo.processInfo.arguments.contains("--fixture-reader-reply") {
             if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") != true,
                url.query?.contains("folder=inbox") == true {
-                return ok(inboxDC.replacingOccurrences(of:#""limit":20"#,with:#""limit":40"#)
+                return ok(currentInbox.replacingOccurrences(of:#""limit":20"#,with:#""limit":40"#)
                     .replacingOccurrences(of:#""identityFilter":{"kind":"address","id":"addr"}"#,with:#""identityFilter":null"#)
                     .replacingOccurrences(of:#""fromEmail":"sender@example.test""#,with:#""fromName":"Sender","fromEmail":"sender@example.test","preview":"Sample body""#)
                     .replacingOccurrences(of:#""read":false"#,with:#""read":true"#))
             }
             if url.path == "/api/workspace/messages/email:mail-1/detail" {
-                return ok(#"{"ok":true,"requestId":"fixture","data":{"detail":{"body":"Sample body","date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","attachments":[]}}}"#)
+                let detail = #"{"ok":true,"requestId":"fixture","data":{"detail":{"body":"Sample body","date":"2026-08-20T00:00:00Z","messageId":"<notes@example.test>","envelopeRecipient":"owner@example.test","recipientAddressId":"addr","attachments":[]}}}"#
+                return ok(unthreaded ? detail.replacingOccurrences(of:#""messageId":"<notes@example.test>""#,with:#""messageId":null"#) : detail)
             }
         }
         if url.query?.contains("identity=address") == true {
             if url.path == "/api/workspace/mailbox/metrics" { return ok(dcMetrics) }
             if url.path == "/api/workspace/mailbox" {
+                #if FLAREMAIL_REAL_V2
+                if url.query?.contains("folder=drafts") == true, let reopened = realReopenedDraftList() { return reopened }
+                #endif
                 let drafts = draftsDC.replacingOccurrences(of:"2026-08-19T00:00:00Z",with:fileTime)
-                return ok(url.query?.contains("folder=drafts") == true ? drafts : inboxDC)
+                return ok(url.query?.contains("folder=drafts") == true ? drafts : currentInbox)
             }
         }
         let path = "/api/workspace/composition/v1"
@@ -1907,7 +1971,8 @@ private actor CompositionFixture {
                 if mode == "reply" {
                     // Independent UTF-8 frame digest for this fixture's reply
                     // target, including the exact selected quote choice.
-                    let digest = isHistorical ? (include ? "444aac007afc3fc7fcbcd1a231fd059dcf36d6efb005465bccfaa2d91ce0043b" : "0b4be25608959d99d63e4c31a831b38b47e82c54dbe16423beb3b642ec449d8b") :
+                    let digest = isHistorical && unthreaded ? (include ? "5e0868a71a77a418fb84da1820d24cf035c40e5f1c1fcb1d5604c7b9b56aa1a0" : "dc6c0ef7ba731998e6e967d217ca1ac458cd06e03033e3e064fc9f9421a765cd") :
+                        isHistorical ? (include ? "444aac007afc3fc7fcbcd1a231fd059dcf36d6efb005465bccfaa2d91ce0043b" : "0b4be25608959d99d63e4c31a831b38b47e82c54dbe16423beb3b642ec449d8b") :
                         (include ? "53d3c4aba77849416901661b722630bab642611875a6de715a7a1716fcc8c3db" : "01ea853dc47174171affaa511959fb2b40497f6bbd2a9364509a81ed3fff1a0f")
                     guard input["candidateDigest"] as? String == digest
                     else { return invalid }
@@ -1931,6 +1996,9 @@ private actor CompositionFixture {
                 if !source { unifiedInitial = bytes }
                 guard unifiedReceipt == nil, unifiedInitial != nil else { return invalid }
                 unifiedReceipt = Data(json.utf8)
+                #if FLAREMAIL_REAL_V2
+                unifiedKind = source ? (input["mode"] as? String).flatMap(DraftLineageKind.init(rawValue:)) : .manual
+                #endif
                 return ok(json)
             }
             if source, ["forward","reply"].contains(input["mode"] as? String ?? "") { return ok(json) }
@@ -2007,6 +2075,7 @@ private actor CompositionFixture {
                 if url.path.hasSuffix("/historical/preview") {
                     guard historical else { return invalid }
                     wire = wire.replacingOccurrences(of:#""localOnly":true"#,with:"\"localOnly\":true,\"historicalProof\":\"\(hProof)\"")
+                    if unthreaded { wire = wire.replacingOccurrences(of:#""inReplyTo":"<notes@example.test>","references":"<notes@example.test>""#,with:#""inReplyTo":null,"references":null"#) }
                 }
                 return rememberPreview(wire)
             }

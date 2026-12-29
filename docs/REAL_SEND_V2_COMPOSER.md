@@ -10,19 +10,24 @@ readiness from a version string or enable the flag for distribution here.
 ## Native workflow
 
 1. New, verified reply or forward adopts the exact committed saved draft.
-   Interim Send is limited to a genuine new manual draft created in this
-   active window, or a strictly verified single reply with canonical non-null
-   parent and References from the source candidate in the same adopted
-   window. The server preflight must echo that exact thread (manual: both
-   null). Forward (often unthreaded), Reply all, null-thread replies and all
-   reopened existing drafts remain editable but **cannot Send** until durable
-   server lineage exists; null RFC thread never proves manual origin. Explicit
-   receipt lookup remains available. The current
-   editor ID, grant, model generation, password session epoch and strict
-   saved selection are pinned. A fresh directory/selection validates Owner,
-   sender, revision, visible recipients, body and ordered file pins. Only
-   exact positive v2 capability reveals Send; unsupported/old servers do not
-   offer any legacy send action.
+   An ordinary reopened managed Drafts row can also request send review.
+   Both require the actual authenticated Owner, password-session epoch,
+   current editor ID, revision, sender, visible recipients, body and ordered
+   file pins, exact v2 capability, and a fresh typed server
+   [draft lineage](DRAFT_LINEAGE_V2_CORE.md) classification. Only schema 56
+   server-owned manual, single reply or forward classifications can offer
+   Send. Unknown, Reply all, missing/old or conflicting classification
+   remains editable but unsendable; there is no local or legacy fallback.
+   A still-active just-created draft additionally checks its observed local
+   creation mode; canonical source reply must retain its exact reviewed
+   thread. Manual and forward are unthreaded; a server-owned reply may be
+   canonical threaded or legitimately unthreaded. Null RFC thread is never
+   a classification. Both preflight and final reservation require a fresh
+   directory/selection and a fresh matching classifier, with no active
+   attachment sheet, original-file copy or other conflicting operation.
+   Explicit original send-receipt recovery remains available independently
+   of capability and classification; old unknown draft provenance cannot
+   grant new send authority.
 2. Save local changes explicitly through the existing PATCH workflow before
    sending. A new empty draft is allowed, but an empty To, subject or body,
    unsupported attachments or a conflicting operation prevents send review.
@@ -37,8 +42,8 @@ readiness from a version string or enable the flag for distribution here.
    save the draft. Bcc is never guessed, persisted, or reconstructed in a
    reopened composer.
 4. “Send message” is a distinct explicit confirmation of the frozen review.
-   Fresh selection/Owner/epoch and conflicting mutation checks precede the
-   one durable reservation; the live handoff is consumed once. The current
+   Fresh selection/Owner/epoch, same server lineage and conflicting mutation
+   checks precede the one durable reservation; the live handoff is consumed once. The current
    editor is locked, and the exact-draft pending/completed receipt excludes
    conflicting edits, filing or attachment mutations in other windows.
    Unrelated drafts remain editable. No reissue, legacy fallback, automatic

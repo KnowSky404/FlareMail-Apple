@@ -2330,9 +2330,9 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor private func compositionApp(_ folder: String, singleReply: Bool = false, unifiedCompose: Bool = false,
-                                           forwardCopy: Bool = false) throws -> XCUIApplication {
+                                           forwardCopy: Bool = false, realSend: String? = nil) throws -> XCUIApplication {
         let app = try launchEditableFixture(audit: true, composition: true, singleReply: singleReply,
-                                            unifiedCompose:unifiedCompose,forwardCopy:forwardCopy)
+                                            unifiedCompose:unifiedCompose,forwardCopy:forwardCopy,realSend:realSend)
         selectWorkspaceTab(app, "Mail")
         for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-" + folder,"dc-open"] {
             try compositionTap(app,id)
@@ -3122,7 +3122,11 @@ final class SelfHostedInboxUITests: XCTestCase {
     }
 
     @MainActor func testUnifiedForwardOriginalCopyExplicitAndReceiptRecovery() throws {
-        let app = try compositionApp("inbox",unifiedCompose:true,forwardCopy:true)
+        _ = try forwardWithOriginalCopy()
+    }
+
+    @MainActor private func forwardWithOriginalCopy(realSend: String? = nil) throws -> XCUIApplication {
+        let app = try compositionApp("inbox",unifiedCompose:true,forwardCopy:true,realSend:realSend)
         try compositionTap(app,"Forward")
         let quote = app.switches["dc-quote"].switches.firstMatch
         XCTAssertTrue(quote.waitForExistence(timeout:8));quote.tap()
@@ -3151,6 +3155,14 @@ final class SelfHostedInboxUITests: XCTestCase {
         try reveal(subject)
         XCTAssertEqual(subject.value as? String,"Fwd: Field notes")
         subject.tap();subject.typeText(" plus")
+        if realSend != nil {
+            let replace = app.buttons["dc-replace-to"]
+            try reveal(replace,towardBottom:false);replace.tap()
+            let email = app.textFields["dc-email-to"].firstMatch
+            _ = try XCTUnwrap(revealEditDraftControl(app,email,towardBottom:false,requireVisibleCenter:true) ? email : nil)
+            email.tap();email.typeText("forward@example.test")
+            XCTAssertEqual(email.value as? String,"forward@example.test")
+        }
         let dirty = app.staticTexts["dc-original-dirty"]
         try reveal(dirty)
         XCTAssertTrue(choose.exists && !choose.isEnabled)
@@ -3168,21 +3180,21 @@ final class SelfHostedInboxUITests: XCTestCase {
         try tap("dc-original-file-0")
         let confirm = app.buttons["dc-original-confirm"]
         try reveal(confirm)
-        XCTAssertTrue(confirm.isEnabled && !app.buttons["Send"].exists)
+        XCTAssertTrue(confirm.isEnabled && !app.buttons["Send"].exists && !app.buttons["rs-start"].exists)
         let reviewed = XCTAttachment(screenshot:app.screenshot())
         reviewed.name = "One original attachment — explicit review"
         reviewed.lifetime = .keepAlways;add(reviewed)
         confirm.tap()
         let unknown = app.staticTexts["dc-original-unknown"]
         try reveal(unknown)
-        XCTAssertFalse(app.buttons["dc-original-confirm"].exists)
+        XCTAssertFalse(app.buttons["dc-original-confirm"].exists || app.buttons["rs-start"].exists)
         try tap("dc-original-lookup")
         let copied = app.descendants(matching:.any).matching(identifier:"dc-original-copied").firstMatch
         try reveal(copied)
         let added = app.staticTexts["diagram.png"].firstMatch
         try reveal(added,towardBottom:false)
         XCTAssertTrue(app.navigationBars["Edit draft"].exists)
-        XCTAssertFalse(app.buttons["Send"].exists)
+        if realSend == nil { XCTAssertFalse(app.buttons["Send"].exists || app.buttons["rs-start"].exists) }
         let visible = XCTAttachment(screenshot:app.screenshot())
         visible.name = "Same draft — verified copied attachment"
         visible.lifetime = .keepAlways;add(visible)
@@ -3209,11 +3221,62 @@ final class SelfHostedInboxUITests: XCTestCase {
         try reveal(subject)
         XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus again")
         try reveal(added)
-        XCTAssertFalse(app.buttons["Send"].exists)
-        try compositionTap(app,"dc-close")
+        if realSend == nil {
+            XCTAssertFalse(app.buttons["Send"].exists || app.buttons["rs-start"].exists)
+            try compositionTap(app,"dc-close")
+        }
+        return app
     }
 
     #if FLAREMAIL_REAL_V2
+    @MainActor func testRealV2ForwardWithCopiedAttachmentAndReopenedSend() throws {
+        let app = try forwardWithOriginalCopy(realSend:"")
+        let start = app.buttons["rs-start"]
+        func verifyFinalPreview() throws {
+            let ready = try XCTUnwrap(start.waitForExistence(timeout:10) && start.isEnabled ? start : nil)
+            ready.tap()
+            let recipient = app.staticTexts["forward@example.test"]
+            let title = app.staticTexts["rs-preview-subject"]
+            let body = app.staticTexts["rs-preview-body"]
+            for element in [recipient,title,body,app.staticTexts["diagram.png"].firstMatch] {
+                _ = try XCTUnwrap(revealEditDraftControl(app,element) ? element : nil)
+            }
+            XCTAssertEqual(title.label,"Fwd: Field notes plus again")
+            XCTAssertTrue(body.label.contains("Synthetic signature"))
+            let shot = XCTAttachment(screenshot:app.screenshot())
+            shot.name = "Verified forward review — exact copied attachment"
+            shot.lifetime = .keepAlways;add(shot)
+        }
+        // Same-window server-authoritative Forward is eligible; canceling
+        // the review never dispatches the mail. Closing drops adopted scope.
+        try verifyFinalPreview()
+        let cancel = app.buttons["rs-cancel"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,cancel) ? cancel : nil);cancel.tap()
+        XCTAssertTrue(start.waitForExistence(timeout:8))
+        try compositionTap(app,"dc-close")
+        XCTAssertTrue(app.navigationBars["Edit draft"].waitForNonExistence(timeout:8))
+        // Closing the adopted editor returns to the existing identity
+        // mailbox, not the top-level Mail drawer. Reopen the actual saved
+        // row through its current identity's counts and Drafts projection.
+        let counts = app.buttons["Back to counts"]
+        _ = try XCTUnwrap(counts.waitForExistence(timeout:8) && counts.isHittable ? counts : nil);counts.tap()
+        try compositionTap(app,"identity-drafts")
+        let savedRow = app.staticTexts["Fwd: Field notes plus again"]
+        _ = try XCTUnwrap(savedRow.waitForExistence(timeout:8) ? savedRow : nil)
+        let opens = app.buttons.matching(identifier:"dc-open")
+        XCTAssertEqual(opens.count,1)
+        try compositionTap(app,"dc-open")
+        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists)
+        // Reopened current managed row must independently classify and pin
+        // the same saved file and recipients, with no inferred provenance.
+        try verifyFinalPreview()
+        let confirm = app.buttons["rs-confirm"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,confirm) ? confirm : nil);confirm.tap()
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
+        XCTAssertFalse(start.exists || confirm.exists)
+    }
+
     @MainActor private func revealNewDraft(_ app: XCUIApplication,_ item: XCUIElement) throws {
         let bar = app.navigationBars["New plain-text draft"]
         _ = try XCTUnwrap(bar.waitForExistence(timeout:8) ? bar : nil)
@@ -3309,8 +3372,8 @@ final class SelfHostedInboxUITests: XCTestCase {
         let result = XCTAttachment(screenshot:app.screenshot());result.name = "Provider submitted, not delivered (synthetic)";result.lifetime = .keepAlways;add(result)
     }
 
-    @MainActor func testRealV2ReplyUnknownReceiptOnly() throws {
-        let app = try launchEditableFixture(audit:true,composition:true,singleReply:true,readerReply:true,historicalReply:true,unifiedCompose:true,realSend:"--fixture-real-send-unknown")
+    @MainActor private func realV2ReplyDraft(_ scenario: String) throws -> XCUIApplication {
+        let app = try launchEditableFixture(audit:true,composition:true,singleReply:true,readerReply:true,historicalReply:true,unifiedCompose:true,realSend:scenario)
         selectWorkspaceTab(app,"Mail")
         let row = app.staticTexts["Field notes"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:8));row.tap()
@@ -3329,13 +3392,32 @@ final class SelfHostedInboxUITests: XCTestCase {
             anchor.withOffset(CGVector(dx:0,dy:275)).press(forDuration:0.08,thenDragTo:anchor.withOffset(CGVector(dx:0,dy:36)))
         }
         _ = try XCTUnwrap(create.exists && create.isHittable ? create : nil);create.tap();app.alerts.buttons["Create draft"].tap()
+        return app
+    }
+
+    @MainActor private func reviewRealV2Reply(_ app: XCUIApplication) throws {
         let start = app.buttons["rs-start"]
         XCTAssertTrue(start.waitForExistence(timeout:10));XCTAssertTrue(start.isEnabled);start.tap()
         let recipient = app.staticTexts["answer@example.test"], title = app.staticTexts["rs-preview-subject"]
         _ = try XCTUnwrap(revealEditDraftControl(app,recipient) ? recipient : nil)
         _ = try XCTUnwrap(revealEditDraftControl(app,title) ? title : nil)
+        XCTAssertEqual(title.label,"Re: Field notes")
+        XCTAssertFalse(app.staticTexts["sender@example.test"].exists || app.staticTexts["copy@example.test"].exists)
         let confirm = app.buttons["rs-confirm"]
         _ = try XCTUnwrap(revealEditDraftControl(app,confirm) ? confirm : nil);confirm.tap()
+    }
+
+    @MainActor func testRealV2HistoricalUnthreadedReplySend() throws {
+        let app = try realV2ReplyDraft("--fixture-real-send-unthreaded-reply")
+        try reviewRealV2Reply(app)
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons["rs-start"].exists || app.buttons["rs-confirm"].exists)
+    }
+
+    @MainActor func testRealV2ReplyUnknownReceiptOnly() throws {
+        let app = try realV2ReplyDraft("--fixture-real-send-unknown")
+        try reviewRealV2Reply(app)
+        let start = app.buttons["rs-start"], confirm = app.buttons["rs-confirm"]
         XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-unknown").firstMatch.waitForExistence(timeout:10))
         XCTAssertFalse(start.exists || confirm.exists)
         try compositionTap(app,"dc-close")
@@ -3344,6 +3426,13 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(revealFormElement(app,recover) ? recover : nil);recover.tap()
         XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
         XCTAssertFalse(app.buttons["rs-confirm"].exists)
+    }
+
+    @MainActor func testRealV2UnknownLineageHasNoSend() throws {
+        let app = try newRealV2Draft("--fixture-real-send-lineage-unknown")
+        XCTAssertFalse(app.buttons["rs-start"].waitForExistence(timeout:4))
+        XCTAssertFalse(app.buttons["Send"].exists || app.buttons["rs-confirm"].exists)
+        XCTAssertTrue(app.navigationBars["Edit draft"].exists)
     }
 
     @MainActor func testRealV2OldServerHasNoSend() throws {
