@@ -2323,4 +2323,260 @@ private actor ForwardCopyModelServer {
     #expect(await server.lookups == 0)
 }
 
+#if FLAREMAIL_REAL_V2
+private actor ComposerRealServer {
+    let upstream: UnifiedServer
+    let reopened: DCServer
+    let origin: SelfHostedOrigin
+    init(host: String = "real-v2-composer.synthetic.example") {
+        upstream = UnifiedServer(host:host);reopened = DCServer(host:host)
+        origin = try! SelfHostedOrigin("https://" + host)
+    }
+    var scenario = ""
+    var counts = [0,0,0,0]
+    var selectionReads = 0
+    var proof: RealSendProof?
+    var previewHash: String?
+    var operation: String?
+    private var hold: CheckedContinuation<Void,Never>?
+    func isHolding() -> Bool { hold != nil }
+    func release() { hold?.resume();hold = nil }
+    func set(_ name: String) { scenario = name }
+    func tally() -> [Int] { counts }
+    func selectionCount() -> Int { selectionReads }
+    func setOriginalProof(_ value: RealSendProof) { proof = value }
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        guard request.url?.path.hasPrefix(RealSendWire.path) == true else {
+            if request.url?.path == "/api/workspace/composition/v1/selection" { selectionReads += 1 }
+            return scenario.hasPrefix("reopened") ? try await reopened.reply(request) : try await upstream.reply(request)
+        }
+        let checked = try RealSendTransport.inspect(request,origin:origin)
+        func envelope(_ values: [String:Any]) throws -> PREPasswordSession.Reply {
+            .init(status:200,body:try JSONSerialization.data(withJSONObject:["ok":true,"data":values,"requestId":"fixture"]))
+        }
+        func accepted(_ proof: RealSendProof) throws -> PREPasswordSession.Reply {
+            let time = "2026-12-29T00:00:00.000Z"
+            return try envelope(["operation":["version":2,"action":"real-send","simulation":false,
+                "ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":proof.draftID,
+                "operationId":proof.operation,"requestSha256":proof.hash,"previewSha256":proof.previewHash,
+                "outcome":"accepted","reservedAt":time,"claimedAt":time,"draftConsumed":true,
+                "handoffObserved":true,"observedAt":time,"messageId":proof.draftID,"reason":NSNull(),
+                "remoteStatus":202,"providerMessageId":"12345678-1234-4abc-8def-123456789abc","retryAllowed":false]])
+        }
+        switch checked.kind {
+        case .capability:
+            counts[0] += 1
+            if scenario == "unavailable" { return .init(status:503,body:Data()) }
+            if scenario == "malformed" { return try envelope(["version":2,"action":"real-send","simulation":false,"available":1]) }
+            return try envelope(["version":2,"action":"real-send","simulation":false,"available":true])
+        case .preflight:
+            counts[1] += 1
+            let raw = try strictWireObject(try #require(request.httpBody))
+            let target = try #require(raw["target"] as? [String:String])
+            let id = try #require(target["id"]), op = try #require(raw["operationId"] as? String)
+            let revision = try #require(raw["revision"] as? String)
+            let stored = try strictWireObject(try #require(await upstream.initial))
+            let bcc = stored["bcc"] as? [[String:String]] ?? []
+            guard raw["bcc"] as? [[String:String]] == bcc else { return .init(status:409,body:Data()) }
+            let to = try #require(stored["to"] as? [[String:String]]), cc = try #require(stored["cc"] as? [[String:String]])
+            #expect(raw["to"] as? [[String:String]] == to)
+            #expect(raw["cc"] as? [[String:String]] == cc)
+            let subject = try #require(stored["subject"] as? String), body = try #require(stored["body"] as? String)
+            let identity = String(repeating:"b",count:64), payload = String(repeating:"c",count:64), objects = String(repeating:"d",count:64)
+            let message = "<\(op)@example.test>", text = body.trimmingCharacters(in:.whitespacesAndNewlines) + "\n\nSynthetic signature"
+            let parent = ["manualThread","replyThreadChanged"].contains(scenario) ? "<wrong@example.test>" : stored["inReplyTo"] as? String
+            let refs = ["manualThread","replyThreadChanged"].contains(scenario) ? parent : stored["references"] as? String
+            var frames: [String?] = ["flaremail-confirmed-real-v2","owner",op,"draft",id,"drafts","addr","domain",revision,identity,"Owner","owner@example.test"]
+            for role in [to,cc,bcc,[]] { frames += [String(role.count)] + role.flatMap { [$0["name"],$0["email"]] } }
+            frames += [subject,text,message,parent,refs,"0",payload,objects]
+            var framed = Data()
+            for value in frames {
+                if let value { framed.append(Data("\(value.utf8.count):".utf8));framed.append(Data(value.utf8)) }
+                else { framed.append(Data("-:".utf8)) }
+            }
+            let digest = SHA256.hash(data:framed).map { String(format:"%02x",$0) }.joined()
+            previewHash = digest;operation = op
+            if scenario == "revokeDuringPreflight" { await withCheckedContinuation { hold = $0 } }
+            return try envelope(["preview":["version":2,"simulation":false,"ownerUserId":"owner","entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain","revision":revision,"identityRevision":identity,"operationId":op,
+                "from":["name":"Owner","email":"owner@example.test"],"to":to,"cc":cc,"bccCount":bcc.count,"replyTo":[],"subject":subject,"text":text,"messageId":message,"inReplyTo":parent as Any? ?? NSNull(),"references":refs as Any? ?? NSNull(),"attachments":[],"payloadSha256":payload,"objectPinsSha256":objects,"previewSha256":digest]])
+        case .confirmation:
+            counts[2] += 1
+            let raw = try strictWireObject(try #require(request.httpBody))
+            let confirmed = raw["confirm"] as? Bool, preview = raw["previewSha256"] as? String, operationEcho = raw["operationId"] as? String
+            #expect(confirmed == true && preview == previewHash && operationEcho == operation)
+            let expected = RealSendProof(scope:RealSendWire.scope(origin,"owner"),operation:try #require(checked.operation),hash:try #require(checked.requestSHA),draftID:try #require(checked.draftID),previewHash:try #require(checked.previewSHA),owner:"owner",addressID:"addr",domainID:"domain")
+            #expect(checked.matches(expected,origin:origin,owner:"owner"));proof = expected
+            if scenario == "revokeAfterReserve" { await withCheckedContinuation { hold = $0 } }
+            if scenario == "lost" { throw URLError(.networkConnectionLost) }
+            if scenario == "wrongReceipt" { return try envelope(["operation":["version":2]]) }
+            return try accepted(expected)
+        case .lookup:
+            counts[3] += 1
+            let expected = try #require(proof)
+            #expect(checked.matches(expected,origin:origin,owner:"owner"))
+            if scenario == "terminalLookupUnavailable" { return .init(status:503,body:Data()) }
+            return try accepted(expected)
+        }
+    }
+}
+
+@Test @MainActor func realSendComposerAdoptedReviewAndRecovery() async throws {
+    for scenario in ["success","unavailable","malformed","dirty","bccWrong","cancel","stale","revoke","lost","wrongReceipt","manualThread","ownerChangedBeforeReview","revokeDuringPreflight","revokeAfterReserve"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = ComposerRealServer(), origin = server.origin
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only")
+        model.setMailboxEditsEnabled(true)
+        let editor = model.composition.windowID
+        await model.openCreation()
+        var fields = DraftCreation.Fields();fields.senderID = "addr";fields.subject = "Sample title";fields.body = "Original body"
+        fields.to = [.init(name:"Visible",email:"visible@example.test")];fields.cc = [.init(email:"copy@example.test")];fields.bcc = [.init(email:"blind@example.test")]
+        try #require(model.reviewCreation(fields));await model.confirmCreation(try #require(model.creation.review?.id))
+        try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:editor))
+        let draft = try #require(model.composition.selection), store = try RealSendStore(origin:origin,owner:"owner",root:root)
+        await server.set(scenario);await model.probeRealSend(window:editor)
+        if ["unavailable","malformed"].contains(scenario) {
+            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [1,0,0,0]);continue
+        }
+        try #require(model.realSend.offersSend)
+        var edit = Composition.Edit(draft)
+        if scenario == "dirty" { edit.subject = "Unsaved title" }
+        let bcc = [Composition.Person(email:scenario == "bccWrong" ? "wrong@example.test" : "blind@example.test")]
+        if scenario == "ownerChangedBeforeReview" { await server.upstream.set("ownerBOM") }
+        if scenario == "revokeDuringPreflight" {
+            let preparing = Task { await model.prepareRealSend(window:editor,edit:edit,bcc:bcc) }
+            for _ in 0..<200 where !(await server.isHolding()) { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.isHolding())
+            model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
+            await server.release();await preparing.value
+            #expect(model.realSend.preview == nil && model.realSend.phase == .idle)
+            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
+        }
+        await model.prepareRealSend(window:editor,edit:edit,bcc:bcc)
+        if scenario == "ownerChangedBeforeReview" {
+            #expect(model.realSend.preview == nil && model.realSend.inputRejected)
+            #expect(await server.tally() == [1,0,0,0]);continue
+        }
+        if scenario == "dirty" { #expect(await server.tally() == [1,0,0,0]);continue }
+        if ["bccWrong","manualThread"].contains(scenario) {
+            #expect(model.realSend.phase == .ready && model.realSend.inputRejected && model.realSend.preview == nil)
+            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
+        }
+        let review = try #require(model.realSend.preview)
+        #expect(review.bcc == bcc && review.to == fields.to && review.cc == fields.cc)
+        #expect(review.text == "Original body\n\nSynthetic signature")
+        #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil)
+        if scenario == "cancel" {
+            model.cancelRealSendReview(window:editor);await model.confirmRealSend(window:editor,reviewID:review.id)
+            #expect(model.realSend.phase == .ready && model.realSend.preview == nil)
+            #expect(await server.tally() == [1,1,0,0]);continue
+        }
+        if scenario == "stale" { await server.upstream.set("bodyChanged") }
+        if scenario == "revoke" { model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true) }
+        if scenario == "revokeAfterReserve" {
+            let sending = Task { await model.confirmRealSend(window:editor,reviewID:review.id) }
+            for _ in 0..<200 where !(await server.isHolding()) { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.isHolding())
+            #expect(try store.pending() != nil)
+            model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
+            await server.release();await sending.value
+            #expect(model.realSend.phase == .idle && model.realSend.preview == nil)
+            #expect(try store.pending() != nil)
+            await model.lookupRealSendReceipt();#expect(model.realSendReceiptStatus == .submitted)
+            #expect(await server.tally() == [1,1,1,1]);#expect(try store.pending() == nil);continue
+        }
+        await model.confirmRealSend(window:editor,reviewID:review.id)
+        if ["stale","revoke"].contains(scenario) {
+            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
+        }
+        #expect(await server.tally() == [1,1,1,0])
+        #expect(!model.noPendingRealSendForDraft("owner",draft.reference))
+        #expect(model.noPendingRealSendForDraft("owner","unrelated-draft"))
+        await model.confirmRealSend(window:editor,reviewID:review.id)
+        #expect(await server.tally() == [1,1,1,0])
+        if ["lost","wrongReceipt"].contains(scenario) {
+            #expect(model.realSend.phase == .unknown && model.realSend.preview == nil)
+            #expect(try store.pending() != nil)
+            model.closeComposition(windowID:editor)
+            await model.lookupRealSendReceipt()
+            #expect(model.realSendReceiptStatus == .submitted)
+            #expect(await server.tally() == [1,1,1,1])
+        } else {
+            #expect(model.realSend.phase == .submitted)
+            await server.set("terminalLookupUnavailable")
+            await model.lookupRealSendReceipt(window:editor)
+            #expect(model.realSend.phase == .submitted && model.realSend.receiptCheckFailed)
+            #expect(await server.tally() == [1,1,1,1])
+        }
+        #expect(try store.pending() == nil)
+        #expect(try store.completedProof(draftID:draft.reference) != nil)
+    }
+}
+@Test @MainActor func realSendComposerOnlyCurrentManualOrExactSingleReplyLineage() async throws {
+    for scenario in ["forward","replyAll","reply","replyThreadChanged","reopened","reopenedPending"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = ComposerRealServer(host:"real-v2-lineage.synthetic.example"), origin = server.origin
+        // Separate origin isolates owner-scoped epoch tests from other suites.
+        await server.set(scenario)
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only");model.setMailboxEditsEnabled(true)
+        let editor = model.composition.windowID
+        await server.upstream.configureSource(false)
+        await model.showCountIdentities()
+        let option = try #require(model.identityCounts.options.first { $0.kind == .address })
+        await model.showCounts(for:option);await model.showIdentityMail(scenario.hasPrefix("reopened") ? .drafts : .inbox)
+        let row = try #require(model.identityCounts.mail?.rows.first);await model.openComposition(row)
+        if !scenario.hasPrefix("reopened") {
+            let mode: Composition.Mode = scenario == "forward" ? .forward : scenario == "replyAll" ? .replyAll : .reply
+            await model.previewComposition(mode,quote:true,files:[],stamp:model.composition.stamp)
+            let id = try #require(model.composition.sourceReviewID);await model.confirmSourceDraft(id)
+            try #require(await model.adoptCreatedDraft(creationWindowID:model.creation.windowID,editorWindowID:editor))
+        }
+        let draft = try #require(model.composition.selection)
+        let before = await server.selectionCount()
+        if scenario == "reopenedPending" {
+            let proof = RealSendProof(scope:RealSendWire.scope(origin,"owner"),operation:"real-v1.12345678-1234-4abc-8def-123456789abc",
+                hash:String(repeating:"a",count:64),draftID:draft.reference,previewHash:String(repeating:"b",count:64),owner:"owner",addressID:"addr",domainID:"domain")
+            try OperationLedger<RealSendProof>(origin:origin.url,owner:"owner",root:root).reserve(proof)
+            await server.setOriginalProof(proof)
+        }
+        await model.probeRealSend(window:editor)
+        if ["forward","replyAll","reopened"].contains(scenario) {
+            #expect(model.realSend.phase == .unavailable);#expect(await server.tally() == [0,0,0,0])
+            #expect(await server.selectionCount() == before)
+            await model.probeRealSend(window:editor);#expect(await server.selectionCount() == before);continue
+        }
+        if scenario == "reopenedPending" {
+            #expect(model.realSend.phase == .unknown && !model.realSend.offersSend)
+            #expect(await server.selectionCount() == before + 1)
+            #expect(await server.tally() == [0,0,0,0])
+            await model.lookupRealSendReceipt(window:editor)
+            #expect(model.realSend.phase == .submitted);#expect(await server.tally() == [0,0,0,1]);continue
+        }
+        try #require(model.realSend.offersSend)
+        await model.prepareRealSend(window:editor,edit:.init(draft),bcc:[])
+        if scenario == "replyThreadChanged" {
+            #expect(model.realSend.inputRejected && model.realSend.preview == nil)
+            #expect(await server.tally() == [1,1,0,0]);continue
+        }
+        let review = try #require(model.realSend.preview);#expect(review.to.first?.email == "answer@example.test")
+        await model.confirmRealSend(window:editor,reviewID:review.id)
+        #expect(model.realSend.phase == .submitted);#expect(await server.tally() == [1,1,1,0])
+    }
+    // Even a source preview with no thread must never be classified manual.
+    var noParent = try selection(inboxDC,inboxSelectionDC,.inbox)
+    noParent.parent = nil
+    let noThread = Composition.Candidate(from:noParent.from,to:[.init(email:"reader@example.test")],cc:[],
+        subject:"Re: Field notes",body:"verified text",inReplyTo:nil,references:nil,attachments:[])
+    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.reply,source:noParent,candidate:noThread) == nil)
+    #expect(RealSendComposer.Lineage.verified(manual:false,mode:.forward,source:noParent,candidate:noThread) == nil)
+    #expect(RealSendComposer.Lineage.verified(manual:true,mode:.reply,source:nil,candidate:nil) == nil)
+    #expect(RealSendComposer.Lineage.manual.matches(parent:nil,references:nil))
+    #expect(!RealSendComposer.Lineage.manual.matches(parent:"<x@example.test>",references:"<x@example.test>"))
+}
+#endif
 #endif

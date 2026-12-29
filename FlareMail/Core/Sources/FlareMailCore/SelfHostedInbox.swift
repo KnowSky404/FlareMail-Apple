@@ -2037,9 +2037,14 @@ public final class SelfHostedInbox {
             else { throw PREPasswordSession.Failure.invalidResponse }
             let title = expected.subject.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
             let target = Organization.Target(entityKind:"draft",id:id,folder:"drafts",addressId:sender.id,domainId:sender.domainId)
-            let source = Composition.Source(target:target,owner:owner,option:address,
+            var source = Composition.Source(target:target,owner:owner,option:address,
                 subject:title.isEmpty ? "未命名草稿" : title,date:savedAt,archive:nil,messageID:nil,token:UUID(),page:editorWindowID,
                 createdBinding:.init(window:editorWindowID,generation:connection,grant:grant,receiptID:id))
+            #if FLAREMAIL_REAL_V2
+            source.createdBinding?.sendLineage = .verified(manual:!sourceHandoff,
+                mode:sourceHandoff ? composition.sourceCreationMode : nil,
+                source:sourceHandoff ? composition.selection : nil,candidate:sourceHandoff ? composition.candidate : nil)
+            #endif
             let reply = try await session.compose(.selection(source.request()))
             try check()
             guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
@@ -2277,6 +2282,9 @@ public final class SelfHostedInbox {
     }
 
     private func filesAllowEdit(_ owner: String, _ draftID: String) -> Bool {
+        #if FLAREMAIL_REAL_V2
+        guard noPendingRealSendForDraft(owner,draftID) else { return false }
+        #endif
         do {
             guard let proof = try fileLedger(owner).load() else { return true }
             return proof.scope == creationKey(owner) && proof.draftID != draftID
@@ -2284,6 +2292,9 @@ public final class SelfHostedInbox {
     }
 
     private func canManageFiles(_ source: Composition.Source) -> Bool {
+        #if FLAREMAIL_REAL_V2
+        guard noPendingRealSendForDraft(source.owner,source.target.id) else { return false }
+        #endif
         guard source.target.entityKind == "draft", source.archive == nil, compositionCurrent(source),
               !liveTextOperation(creationKey(source.owner),id:source.target.id)
         else { return false }
@@ -2519,6 +2530,9 @@ public final class SelfHostedInbox {
     }
 
     private func forwardCopyContext(window: UUID, requiringOriginal: Bool = true) throws -> ForwardCopyContext {
+        #if FLAREMAIL_REAL_V2
+        guard !realSend.blocksEditor else { throw PREPasswordSession.Failure.denied }
+        #endif
         guard window == composition.windowID, composition.state == .editing,
               !retired, status == .ready, mailboxEditsEnabled, !Task.isCancelled,
               let source = composition.source, let draft = composition.selection,
@@ -2783,12 +2797,22 @@ public final class SelfHostedInbox {
 
     public private(set) var composition = Composition()
     var compositionRoot: URL?
+    #if FLAREMAIL_REAL_V2
+    public private(set) var realSend = RealSendComposer()
+    public private(set) var realSendReceiptStatus: RealSendComposer.Phase = .idle
+    private var realSendReceiptToken = UUID()
+    #endif
 
     public func closeComposition(windowID: UUID) {
         if composition.windowID == windowID { closeComposition() }
     }
 
     private func closeComposition() {
+        #if FLAREMAIL_REAL_V2
+        realSend = RealSendComposer()
+        realSendReceiptToken = UUID()
+        realSendReceiptStatus = .idle
+        #endif
         #if FLAREMAIL_DRAFT_SIMULATION
         if simulation.source != nil { simulation = DraftSimulation() }
         #endif
@@ -2973,11 +2997,17 @@ public final class SelfHostedInbox {
     }
 
     public func reviewComposition(_ edit: Composition.Edit, stamp: UUID) -> Bool {
+        #if FLAREMAIL_REAL_V2
+        guard !realSend.blocksEditor else { return false }
+        #endif
         guard composition.stamp == stamp, composition.state == .editing, !composition.forwardCopy.blocksEditing,
               let source = composition.source, compositionCurrent(source),
               let draft = composition.selection, draft.isDraft, filesAllowEdit(source.owner,source.target.id) else { return false }
         let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
         guard let review = try? Composition.Review(draft,edit:edit,operation:operation) else { return false }
+        #if FLAREMAIL_REAL_V2
+        realSend = RealSendComposer()
+        #endif
         composition.review = review
         composition.state = .review
         return true
@@ -2990,6 +3020,9 @@ public final class SelfHostedInbox {
     }
 
     public func confirmComposition(_ id: UUID) async {
+        #if FLAREMAIL_REAL_V2
+        guard !realSend.blocksEditor else { return }
+        #endif
         guard composition.state == .review, let review = composition.review, review.id == id,
               let source = composition.source, compositionCurrent(source) else { return }
         await compositionStep(.save(review))
@@ -4582,6 +4615,274 @@ extension SelfHostedInbox {
         simulation.frozen = nil
         if let store = simulationStore, simulation.ownsPending(store) { simulation.phase = .unknown }
         else { simulation.phase = .blocked }
+    }
+}
+#endif
+
+#if FLAREMAIL_REAL_V2 && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+extension SelfHostedInbox {
+    // Durable send pins never authorize another mutation of the same draft.
+    // Unrelated saved drafts remain usable even with an ambiguous send.
+    func noPendingRealSendForDraft(_ owner: String, _ id: String) -> Bool {
+        do {
+            let store = try RealSendStore(origin:origin,owner:owner,root:compositionRoot)
+            return try store.pending()?.draftID != id && store.lookupCompleted(draftID:id) == nil
+        } catch { return false }
+    }
+
+    private func sendScopeCurrent(_ scope: RealSendComposer.Scope) -> Bool {
+        guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              composition.state == .editing, !composition.forwardCopy.blocksEditing,
+              composition.windowID == scope.window, composition.stamp == scope.stamp, generation == scope.connection,
+              fixtureTriageScope == scope.grant, let source = composition.source,
+              let selected = composition.selection, source.target == scope.source.target,
+              RealSendWire.exact(source.owner,scope.source.owner), compositionCurrent(source),
+              source.createdBinding?.sendLineage == scope.source.createdBinding?.sendLineage,
+              RealSendWire.matches(selected,scope.selection) else { return false }
+        return true
+    }
+
+    private func sendMutationFree(_ owner: String, _ draftID: String) -> Bool {
+        guard noPendingRealSendForDraft(owner,draftID), !liveTextOperation(creationKey(owner),id:draftID),
+              noPendingFiling(owner), filesAllowEdit(owner,draftID) else { return false }
+        do {
+            // An ongoing creation may not yet have obtained its draft ID.
+            // Organization and restore evidence can lack item identifiers.
+            return try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:compositionRoot).load() == nil &&
+                OperationLedger<CompositionProof>(origin:origin.url,owner:owner,root:compositionRoot).load()?.draftID != draftID &&
+                RestoreLedger(origin:origin.url,owner:owner,root:restoreRoot ?? organizationRoot).load() == nil
+        } catch { return false }
+    }
+
+    private func sendRequirement(_ selected: Composition.Selection) -> RealSendComposer.Requirement? {
+        if selected.to?.isEmpty != false { return .recipients }
+        if RealSendWire.trimmed(selected.subject).isEmpty { return .subject }
+        if selected.body.map({ !RealSendWire.trimmed($0).isEmpty }) != true { return .body }
+        if !RealSendWire.supported(selected.attachments) { return .attachments }
+        return nil
+    }
+
+    private func sendFreshSelection(_ scope: RealSendComposer.Scope) async throws -> Composition.Selection {
+        guard sendScopeCurrent(scope), !Task.isCancelled,
+              try await session.realSendSessionEpoch() == scope.epoch else { throw CancellationError() }
+        let raw = try await session.organizationDirectory()
+        guard sendScopeCurrent(scope), !Task.isCancelled else { throw CancellationError() }
+        _ = try strictWireObject(raw,limit:128*1024)
+        var validation = Organization(); try validation.checkDirectory(raw)
+        let directory = try VerifiedCollection.Directory(raw)
+        guard RealSendWire.exact(directory.owner,scope.source.owner),
+              directory.permits(scope.source.option,receiving:false),
+              draftOwner.map({ RealSendWire.exact(directory.owner,$0) }) ?? true else { throw PREPasswordSession.Failure.denied }
+        let response = try await session.compose(.selection(scope.source.request()))
+        guard sendScopeCurrent(scope), !Task.isCancelled, response.status == 200,
+              try await session.realSendSessionEpoch() == scope.epoch else { throw CancellationError() }
+        let observed = try Composition.Selection.parse(response.body,source:scope.source,directory:directory,strictReply:true)
+        guard RealSendWire.matches(observed,scope.selection), sendScopeCurrent(scope) else { throw PREPasswordSession.Failure.invalidResponse }
+        return observed
+    }
+
+    /// Read-only, strict capability. An absent old-server route never becomes
+    /// a disabled legacy Send button. This performs no preflight or mutation.
+    public func probeRealSend(window: UUID) async {
+        guard composition.windowID == window, composition.state == .editing, !composition.forwardCopy.blocksEditing,
+              let source = composition.source, let selection = composition.selection,
+              source.target.entityKind == "draft", selection.isDraft, compositionCurrent(source),
+              mailboxEditsEnabled, !realSend.blocksEditor, !Task.isCancelled else { return }
+        if source.createdBinding?.sendLineage == nil {
+            // Held forwards/reopened drafts have no new-send authority. Do
+            // not perturb their editor or reselect on each saved revision
+            // unless this exact owner/draft has a local receipt to recover.
+            do {
+                let store = try RealSendStore(origin:origin,owner:source.owner,root:compositionRoot)
+                let pending = try store.pending()?.draftID == selection.reference
+                let completed = try store.completedProof(draftID:selection.reference) != nil
+                guard pending || completed else {
+                    if realSend.phase != .unavailable { realSend = RealSendComposer();realSend.phase = .unavailable }
+                    return
+                }
+            } catch {
+                if realSend.phase != .unavailable { realSend = RealSendComposer();realSend.phase = .unavailable }
+                return
+            }
+        }
+        realSend = RealSendComposer(); realSend.phase = .checking
+        let token = realSend.operation, connection = generation, grant = fixtureTriageScope, stamp = composition.stamp
+        do {
+            let epoch = try await session.realSendSessionEpoch()
+            let scope = RealSendComposer.Scope(window:window,stamp:stamp,connection:connection,grant:grant,epoch:epoch,source:source,selection:selection)
+            guard token == realSend.operation, sendScopeCurrent(scope) else { return }
+            // Current authenticated Owner is checked before the capability probe.
+            _ = try await sendFreshSelection(scope)
+            guard token == realSend.operation, sendScopeCurrent(scope) else { return }
+            let store = try RealSendStore(origin:origin,owner:source.owner,root:compositionRoot)
+            if let pending = try store.pending(), pending.draftID == selection.reference {
+                realSend.scope = scope; realSend.proof = pending; realSend.phase = .unknown; return
+            }
+            if try store.lookupCompleted(draftID:selection.reference) != nil {
+                realSend.scope = scope; realSend.phase = .unknown; return
+            }
+            guard source.createdBinding?.sendLineage != nil else {
+                // No durable lineage yet. Reopened drafts and forward may be
+                // edited, but must never be treated as a new manual send.
+                realSend = RealSendComposer(); realSend.phase = .unavailable; return
+            }
+            let probe = try RealSendCapability.Probe(origin:origin,owner:source.owner,generation:epoch)
+            let capability = try await session.realSendCapability(probe,owner:source.owner)
+            guard token == realSend.operation, sendScopeCurrent(scope), !Task.isCancelled else { return }
+            realSend.scope = scope; realSend.capability = capability; realSend.phase = .ready
+            let free = try store.pending() == nil && sendMutationFree(source.owner,selection.reference)
+            realSend.requirement = sendRequirement(selection) ?? (free ? nil : .locked)
+        } catch {
+            if !(await session.authenticated), !retired { await signOut(); return }
+            if token == realSend.operation { realSend = RealSendComposer(); realSend.phase = .unavailable }
+        }
+    }
+
+    /// Bcc must be explicit and exact for this review. The current draft
+    /// only reveals a presence bit; the server independently checks equality.
+    public func prepareRealSend(window: UUID, edit: Composition.Edit, bcc: [Composition.Person]) async {
+        guard realSend.phase == .ready, let scope = realSend.scope, scope.window == window,
+              let capability = realSend.capability, let lineage = scope.source.createdBinding?.sendLineage,
+              sendScopeCurrent(scope), !edit.hasChanges(from:scope.selection), !Task.isCancelled else { return }
+        guard sendRequirement(scope.selection) == nil, sendMutationFree(scope.source.owner,scope.selection.reference) else {
+            realSend.requirement = sendRequirement(scope.selection) ?? .locked; return
+        }
+        guard scope.selection.hasBcc == !bcc.isEmpty, Composition.Person.check(bcc),
+              Composition.Person.unique((scope.selection.to ?? []) + (scope.selection.cc ?? []) + bcc) else {
+            realSend.requirement = .blindRecipients; return
+        }
+        realSend.clearReview(); realSend.phase = .preparing; realSend.requirement = nil
+        let token = realSend.operation
+        do {
+            let fresh = try await sendFreshSelection(scope)
+            guard token == realSend.operation, sendScopeCurrent(scope), sendMutationFree(scope.source.owner,fresh.reference) else { throw CancellationError() }
+            let store = try RealSendStore(origin:origin,owner:scope.source.owner,root:compositionRoot)
+            let command = try store.prepare(selection:fresh,generation:scope.epoch,capability:capability,bcc:bcc)
+            let review = try await session.realSendPreflight(command,owner:scope.source.owner)
+            guard lineage.matches(parent:review.inReplyTo,references:review.references) else { throw PREPasswordSession.Failure.invalidResponse }
+            guard token == realSend.operation, !Task.isCancelled, sendScopeCurrent(scope),
+                  sendMutationFree(scope.source.owner,fresh.reference), try store.pending() == nil else { throw CancellationError() }
+            realSend.review = review; realSend.preview = .init(review); realSend.phase = .review
+        } catch {
+            if !(await session.authenticated), !retired { await signOut(); return }
+            guard token == realSend.operation, sendScopeCurrent(scope) else { return }
+            realSend.clearReview()
+            if case PREPasswordSession.Failure.unsupported = error {
+                realSend = RealSendComposer(); realSend.phase = .unavailable
+            } else {
+                realSend.phase = .ready; realSend.inputRejected = true
+            }
+        }
+    }
+
+    public func cancelRealSendReview(window: UUID) {
+        guard realSend.scope?.window == window, [.review,.preparing].contains(realSend.phase) else { return }
+        realSend.clearReview(); realSend.operation = UUID(); realSend.phase = .ready
+    }
+
+    public func confirmRealSend(window: UUID, reviewID: UUID) async {
+        guard realSend.phase == .review, let scope = realSend.scope, scope.window == window,
+              let review = realSend.review, review.id == reviewID,
+              scope.source.createdBinding?.sendLineage?.matches(parent:review.inReplyTo,references:review.references) == true,
+              sendScopeCurrent(scope), !Task.isCancelled else { return }
+        let token = realSend.operation, bcc = review.bcc
+        realSend.phase = .preparing
+        var reserved = false
+        do {
+            let fresh = try await sendFreshSelection(scope)
+            guard token == realSend.operation, realSend.phase == .preparing, sendScopeCurrent(scope),
+                  sendMutationFree(scope.source.owner,fresh.reference), !Task.isCancelled else { throw CancellationError() }
+            let store = try RealSendStore(origin:origin,owner:scope.source.owner,root:compositionRoot)
+            let handoff = try store.reserve(review,currentSelection:fresh,generation:scope.epoch,bcc:bcc)
+            reserved = true
+            realSend.proof = handoff.proof; realSend.clearReview(); realSend.phase = .sending
+            Self.draftDownloadOwners.invalidate(creationKey(scope.source.owner))
+            let result = try await session.realSendConfirm(handoff,currentSelection:fresh,generation:scope.epoch,bcc:bcc,owner:scope.source.owner,
+                isCurrent: { [weak self] in
+                    guard let self else { return false }
+                    return self.realSend.phase == .sending && self.realSend.operation == token &&
+                        self.realSend.proof == handoff.proof && self.sendScopeCurrent(scope)
+                })
+            guard token == realSend.operation, sendScopeCurrent(scope), !Task.isCancelled else { return }
+            let observed = try store.observe(handoff.proof,reply:result)
+            realSend.phase = sendObservationPhase(observed)
+            realSend.capability = nil
+        } catch {
+            if !(await session.authenticated), !retired { await signOut(); return }
+            guard token == realSend.operation, sendScopeCurrent(scope) else { return }
+            realSend.clearReview()
+            realSend.phase = reserved ? .unknown : .blocked
+        }
+    }
+
+    private func sendObservationPhase(_ result: RealSendObservation) -> RealSendComposer.Phase {
+        switch result {
+        case .unconfirmed: .unknown
+        case .receipt(let receipt):
+            switch receipt.outcome {
+            case .accepted: .submitted
+            case .rejected: .rejected
+            case .stopped: .stopped
+            case .unknown: .unknown
+            }
+        }
+    }
+
+    /// Explicit read-only recovery survives close/relaunch and does not depend
+    /// on provider capability. Never regenerate a command or retry its POST.
+    public func lookupRealSendReceipt(window: UUID? = nil) async {
+        guard !retired, status == .ready, !Task.isCancelled else { return }
+        let scope = window == nil ? nil : realSend.scope
+        if let window {
+            guard scope?.window == window, realSend.canCheckReceipt, !realSend.checkingReceipt else { return }
+        } else { guard realSendReceiptStatus != .checking else { return } }
+        let token = UUID(), connection = generation, previous = realSend.phase
+        let terminal = [.submitted,.rejected,.stopped].contains(previous)
+        realSendReceiptToken = token
+        var observedPending = false
+        if window == nil { realSendReceiptStatus = .checking }
+        else { realSend.checkingReceipt = true; realSend.receiptCheckFailed = false }
+        defer { if realSendReceiptToken == token, window != nil { realSend.checkingReceipt = false } }
+        func current() -> Bool {
+            realSendReceiptToken == token && generation == connection && !retired && status == .ready && !Task.isCancelled &&
+                (scope.map(sendScopeCurrent) ?? true)
+        }
+        do {
+            let epoch = try await session.realSendSessionEpoch()
+            let raw = try await session.organizationDirectory()
+            guard current(), try await session.realSendSessionEpoch() == epoch else { return }
+            _ = try strictWireObject(raw,limit:128*1024)
+            var validation = Organization(); try validation.checkDirectory(raw)
+            let owner = try VerifiedCollection.Directory(raw).owner
+            guard draftOwner.map({ RealSendWire.exact(owner,$0) }) ?? true,
+                  scope.map({ RealSendWire.exact(owner,$0.source.owner) }) ?? true else { throw PREPasswordSession.Failure.denied }
+            let store = try RealSendStore(origin:origin,owner:owner,root:compositionRoot)
+            let phase: RealSendComposer.Phase
+            if let pending = try store.pending(), scope == nil || pending.draftID == scope?.selection.reference {
+                observedPending = true
+                let reply = try await session.realSendLookup(pending,owner:owner,generation:epoch)
+                guard current() else { return }
+                phase = sendObservationPhase(try store.observe(pending,reply:reply))
+            } else if let scope, let proof = try store.completedProof(draftID:scope.selection.reference) {
+                // Recover only the stored exact completed proof through the
+                // typed transport; do not expose an arbitrary network URL.
+                let reply = try await session.realSendLookup(proof,owner:owner,generation:epoch)
+                guard current() else { return }
+                phase = sendObservationPhase(try store.observeCompleted(draftID:scope.selection.reference,reply:reply))
+            } else { phase = .noReceipt }
+            if window == nil { realSendReceiptStatus = phase }
+            else if terminal {
+                // An unavailable/inconsistent later GET cannot downgrade or
+                // replace an already acknowledged terminal observation.
+                realSend.receiptCheckFailed = phase != previous
+            } else { realSend.phase = phase == .noReceipt ? .unknown : phase; realSend.clearReview() }
+        } catch {
+            if !(await session.authenticated), !retired { await signOut(); return }
+            guard current() else { return }
+            if window == nil { realSendReceiptStatus = observedPending ? .unknown : .unavailable }
+            else if terminal { realSend.receiptCheckFailed = true }
+            else { realSend.phase = .unknown }
+        }
     }
 }
 #endif

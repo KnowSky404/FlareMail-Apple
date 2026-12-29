@@ -4,7 +4,7 @@ This tranche does not turn on a product feature, configure any account,
 change a build profile, enable real provider calls, deploy an environment,
 or release TestFlight. It adds a separate typed session boundary under
 `FLAREMAIL_REAL_V2 && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED`.
-The new flag is not present in any checked-in build configuration. It is
+The new flag is not present in any existing distribution build configuration. The dedicated `InternalFeatureRealV2UITest.xcconfig` is synthetic-only. It is
 incompatible with the legacy outbound, draft simulation and loopback TLS
 profiles. If the existing synthetic UI fixture profile is compiled with this
 flag, real v2 URLSession calls are denied; only its injected fixture exchange

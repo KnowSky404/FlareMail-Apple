@@ -2256,13 +2256,17 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
                                                   enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false,
-                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false) throws -> XCUIApplication {
+                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false, realSend: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         if singleReply { app.launchArguments.append("--fixture-single-reply") }
         if readerReply { app.launchArguments.append("--fixture-reader-reply") }
         if historicalReply { app.launchArguments.append("--fixture-historical-reply") }
         if unifiedCompose { app.launchArguments.append("--fixture-unified-compose") }
         if forwardCopy { app.launchArguments.append("--fixture-forward-copy") }
+        if let realSend {
+            app.launchArguments += ["--fixture-real-send-v2",UUID().uuidString]
+            if !realSend.isEmpty { app.launchArguments.append(realSend) }
+        }
         if composition { app.launchArguments.append("--fixture-composition") }
         if draftFiles { app.launchArguments.append("--fixture-draft-files") }
         if draftPreview { app.launchArguments.append("--fixture-draft-files-preview") }
@@ -2657,21 +2661,34 @@ final class SelfHostedInboxUITests: XCTestCase {
     /// Scroll only the Edit draft sheet, even if the target lazy cell is absent.
     @MainActor @discardableResult
     private func revealEditDraftControl(_ app: XCUIApplication, _ item: XCUIElement,
-                                        towardBottom: Bool = true) -> Bool {
-        if item.exists && item.isHittable { return true }
+                                        towardBottom: Bool = true,
+                                        requireVisibleCenter: Bool = false) -> Bool {
         let bar = app.navigationBars["Edit draft"]
+        func genuinelyVisible() -> Bool {
+            guard item.exists && item.isHittable else { return false }
+            guard requireVisibleCenter else { return true }
+            // On iPad, AX can report a scrolled text field as hittable even
+            // when its center is hidden behind the sheet's pinned title bar.
+            guard bar.exists else { return false }
+            let keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            let field = item.frame, title = bar.frame
+            return field.midY > title.maxY + 12 && field.midY < bottom - 12 &&
+                   field.midX > title.minX && field.midX < title.maxX
+        }
+        if genuinelyVisible() { return true }
         guard bar.waitForExistence(timeout:5) else { return false }
         let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.19,dy:1))
         for downward in [towardBottom,!towardBottom] {
             for _ in 0..<8 {
-                if item.exists && item.isHittable { return true }
+                if genuinelyVisible() { return true }
                 let keyboard = app.keyboards.firstMatch
                 let visibleBottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
                 // Pin a collection via controls unique to the current editor.
                 // Without a realized lazy control, the sheet navigation bar
                 // is still an exact foreground anchor, never the mailbox list.
                 let lists = app.collectionViews.containing(NSPredicate(format:
-                    "identifier IN %@", ["dc-current-sender","dc-subject","dc-replace-to","dc-email-to","dc-review"]))
+                    "identifier IN %@", ["dc-current-sender","dc-subject","dc-replace-to","dc-email-to","dc-review","rs-preview-subject","rs-preview-body","rs-confirm","rs-bcc-email"]))
                 let lower: XCUICoordinate, upper: XCUICoordinate
                 if lists.count == 1, !lists.element.frame.isEmpty {
                     let list = lists.element, frame = list.frame
@@ -2689,7 +2706,7 @@ final class SelfHostedInboxUITests: XCTestCase {
                 (downward ? lower : upper).press(forDuration:0.08,thenDragTo:downward ? upper : lower)
             }
         }
-        return item.exists && item.isHittable
+        return genuinelyVisible()
     }
 
     @MainActor private func tapEditDraftReview(_ app: XCUIApplication) throws {
@@ -3030,9 +3047,23 @@ final class SelfHostedInboxUITests: XCTestCase {
         let visible = XCTAttachment(screenshot:app.screenshot())
         visible.name = "Same draft — verified copied attachment"
         visible.lifetime = .keepAlways;add(visible)
-        try reveal(subject,towardBottom:false)
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject,towardBottom:false,
+                                                requireVisibleCenter:true) ? subject : nil,
+                          "Subject must be visible below the foreground title bar.")
         XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus")
-        subject.tap();subject.typeText(" again")
+        XCTAssertTrue(subject.isEnabled && subject.isHittable)
+        let fieldVisible = XCTAttachment(screenshot:app.screenshot())
+        fieldVisible.name = "Same draft — subject visible before second edit"
+        fieldVisible.lifetime = .keepAlways;add(fieldVisible)
+        let focused = app.textFields.matching(NSPredicate(format:"identifier == %@ AND hasKeyboardFocus == 1","dc-subject")).firstMatch
+        for _ in 0..<3 {
+            if focused.exists { break }
+            subject.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+            if focused.waitForExistence(timeout:1) { break }
+        }
+        XCTAssertTrue(focused.exists)
+        subject.typeText(" again")
+        XCTAssertEqual(subject.value as? String,"Fwd: Field notes plus again")
         try tapEditDraftReview(app)
         try compositionTap(app,"dc-confirm")
         XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
@@ -3042,6 +3073,149 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Send"].exists)
         try compositionTap(app,"dc-close")
     }
+
+    #if FLAREMAIL_REAL_V2
+    @MainActor private func revealNewDraft(_ app: XCUIApplication,_ item: XCUIElement) throws {
+        let bar = app.navigationBars["New plain-text draft"]
+        _ = try XCTUnwrap(bar.waitForExistence(timeout:8) ? bar : nil)
+        for downward in [true,false] {
+            for _ in 0..<8 {
+                if item.exists && item.isHittable { return }
+                let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.20,dy:1))
+                let keyboard = app.keyboards.firstMatch
+                let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+                let lower = anchor.withOffset(CGVector(dx:0,dy:min(275,max(78,bottom-bar.frame.maxY-30))))
+                let upper = anchor.withOffset(CGVector(dx:0,dy:36))
+                (downward ? lower : upper).press(forDuration:0.08,thenDragTo:downward ? upper : lower)
+            }
+        }
+        _ = try XCTUnwrap(item.exists && item.isHittable ? item : nil)
+    }
+
+    @MainActor private func newRealV2Draft(_ scenario: String, blind: Bool = false) throws -> XCUIApplication {
+        let app = try launchEditableFixture(audit:true,composition:true,unifiedCompose:true,realSend:scenario)
+        selectWorkspaceTab(app,"Mail")
+        // iPad's system navigation toolbar can collapse its New action
+        // into More depending on adaptive width. Still invoke that exact
+        // toolbar action, not the unrelated Drafts entry point.
+        let start = app.buttons["mail-new-message"]
+        if start.waitForExistence(timeout:2) && start.isHittable { start.tap() }
+        else {
+            let more = app.buttons["TopOverflowBarButtonItem"]
+            _ = try XCTUnwrap(more.waitForExistence(timeout:8) && more.isHittable ? more : nil)
+            more.tap()
+            let action = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","mail-new-message","New message")).firstMatch
+            if action.waitForExistence(timeout:4) && action.isHittable { action.tap() }
+            else {
+                let item = app.menuItems["New message"]
+                _ = try XCTUnwrap(item.waitForExistence(timeout:4) && item.isHittable ? item : nil);item.tap()
+            }
+        }
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForExistence(timeout:8))
+        let sender = app.buttons["create-from-addr"]
+        XCTAssertTrue(sender.waitForExistence(timeout:8));sender.tap()
+        let subject = app.textFields["create-subject"]
+        try revealNewDraft(app,subject);subject.tap();subject.typeText("probe real send")
+        let body = app.textViews["create-body"]
+        try revealNewDraft(app,body);body.tap();body.typeText("Synthetic message body")
+        let add = app.buttons.matching(identifier:"create-recipient-add").firstMatch
+        try revealNewDraft(app,add);add.tap()
+        let to = app.textFields["create-email"].firstMatch
+        try revealNewDraft(app,to);to.tap();to.typeText("reader@example.test")
+        if blind {
+            let toggle = app.switches["Show Bcc"].switches.firstMatch
+            try revealNewDraft(app,toggle);toggle.tap();XCTAssertEqual(toggle.value as? String,"1")
+            let addBlind = app.buttons["create-bcc-add"]
+            try revealNewDraft(app,addBlind);addBlind.tap()
+            let email = app.textFields["create-bcc-email"].firstMatch
+            try revealNewDraft(app,email);email.tap();email.typeText("blind@example.test")
+        }
+        app.buttons["create-review"].tap()
+        let confirm = app.buttons["create-confirm"]
+        try revealNewDraft(app,confirm);confirm.tap()
+        XCTAssertTrue(app.staticTexts["dc-adopted"].waitForExistence(timeout:8))
+        return app
+    }
+
+    @MainActor func testRealV2NewBlindReviewCancelAndSubmit() throws {
+        let app = try newRealV2Draft("",blind:true)
+        let send = app.buttons["rs-start"]
+        XCTAssertTrue(send.waitForExistence(timeout:10));XCTAssertTrue(send.isEnabled);send.tap()
+        let bcc = app.textFields["rs-bcc-email"]
+        XCTAssertTrue(bcc.waitForExistence(timeout:8));bcc.tap();bcc.typeText("wrong@example.test")
+        let preflight = app.buttons["rs-bcc-review"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,preflight) ? preflight : nil);preflight.tap()
+        XCTAssertTrue(app.staticTexts["rs-bcc-rejected"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["rs-confirm"].exists)
+        _ = try XCTUnwrap(revealEditDraftControl(app,bcc,towardBottom:false) ? bcc : nil)
+        bcc.tap();bcc.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:"wrong@example.test".count));bcc.typeText("blind@example.test")
+        _ = try XCTUnwrap(revealEditDraftControl(app,preflight) ? preflight : nil);preflight.tap()
+        let title = app.staticTexts["rs-preview-subject"]
+        let blind = app.staticTexts["blind@example.test"], to = app.staticTexts["reader@example.test"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,to) ? to : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,blind) ? blind : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,title) ? title : nil);XCTAssertEqual(title.label,"probe real send")
+        let content = app.staticTexts["rs-preview-body"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,content) ? content : nil);XCTAssertTrue(content.label.contains("Synthetic signature"))
+        let shot = XCTAttachment(screenshot:app.screenshot());shot.name = "Real v2 exact review (synthetic Bcc)";shot.lifetime = .keepAlways;add(shot)
+        let cancel = app.buttons["rs-cancel"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,cancel) ? cancel : nil);cancel.tap()
+        XCTAssertTrue(send.waitForExistence(timeout:8));XCTAssertFalse(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.exists)
+        send.tap();XCTAssertTrue(bcc.waitForExistence(timeout:8));bcc.tap();bcc.typeText("blind@example.test")
+        _ = try XCTUnwrap(revealEditDraftControl(app,preflight) ? preflight : nil);preflight.tap()
+        let confirm = app.buttons["rs-confirm"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,confirm) ? confirm : nil);confirm.tap()
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
+        XCTAssertFalse(send.exists || confirm.exists)
+        let result = XCTAttachment(screenshot:app.screenshot());result.name = "Provider submitted, not delivered (synthetic)";result.lifetime = .keepAlways;add(result)
+    }
+
+    @MainActor func testRealV2ReplyUnknownReceiptOnly() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,singleReply:true,readerReply:true,historicalReply:true,unifiedCompose:true,realSend:"--fixture-real-send-unknown")
+        selectWorkspaceTab(app,"Mail")
+        let row = app.staticTexts["Field notes"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:8));row.tap()
+        XCTAssertTrue(app.staticTexts["mail-reader-body"].waitForExistence(timeout:8))
+        let reply = app.buttons["mail-reader-reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout:8));reply.tap()
+        let quote = app.switches["dc-quote"].switches.firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout:8));quote.tap();XCTAssertEqual(quote.value as? String,"1")
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        let create = app.buttons["dc-create"]
+        let bar = app.navigationBars["Reply"]
+        for _ in 0..<6 {
+            if create.exists && create.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.20,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:275)).press(forDuration:0.08,thenDragTo:anchor.withOffset(CGVector(dx:0,dy:36)))
+        }
+        _ = try XCTUnwrap(create.exists && create.isHittable ? create : nil);create.tap();app.alerts.buttons["Create draft"].tap()
+        let start = app.buttons["rs-start"]
+        XCTAssertTrue(start.waitForExistence(timeout:10));XCTAssertTrue(start.isEnabled);start.tap()
+        let recipient = app.staticTexts["answer@example.test"], title = app.staticTexts["rs-preview-subject"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,recipient) ? recipient : nil)
+        _ = try XCTUnwrap(revealEditDraftControl(app,title) ? title : nil)
+        let confirm = app.buttons["rs-confirm"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,confirm) ? confirm : nil);confirm.tap()
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-unknown").firstMatch.waitForExistence(timeout:10))
+        XCTAssertFalse(start.exists || confirm.exists)
+        try compositionTap(app,"dc-close")
+        selectWorkspaceTab(app,"Drafts")
+        let recover = app.buttons["rs-recover"]
+        _ = try XCTUnwrap(revealFormElement(app,recover) ? recover : nil);recover.tap()
+        XCTAssertTrue(app.descendants(matching:.any).matching(identifier:"rs-submitted").firstMatch.waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons["rs-confirm"].exists)
+    }
+
+    @MainActor func testRealV2OldServerHasNoSend() throws {
+        let app = try newRealV2Draft("--fixture-real-send-unavailable")
+        // Capability probe may complete asynchronously but an unavailable old
+        // server must never show or fall back to a Send action.
+        XCTAssertFalse(app.buttons["rs-start"].waitForExistence(timeout:4))
+        XCTAssertFalse(app.buttons["Send"].exists || app.buttons["rs-confirm"].exists)
+        XCTAssertTrue(app.navigationBars["Edit draft"].exists)
+    }
+    #endif
 
     // On iPad the short Organize sheet can virtualize the second row when the
     // review actions appear. The last collection can be the underlying Inbox.

@@ -63,6 +63,9 @@ public struct Composition: Sendable {
     struct CreatedBinding: Sendable {
         let window, generation, grant: UUID
         let receiptID: String
+        #if FLAREMAIL_REAL_V2
+        var sendLineage: RealSendComposer.Lineage? = nil
+        #endif
     }
 
     struct Source: Sendable {

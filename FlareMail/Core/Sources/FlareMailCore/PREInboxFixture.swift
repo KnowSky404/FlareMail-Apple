@@ -1403,6 +1403,12 @@ extension SelfHostedInbox {
            let run = UUID(uuidString:arguments[flag+1]) {
             inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
         }
+        #if FLAREMAIL_REAL_V2
+        if let flag = arguments.firstIndex(of:"--fixture-real-send-v2"), arguments.indices.contains(flag+1),
+           let run = UUID(uuidString:arguments[flag+1]) {
+            inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
+        }
+        #endif
         return inbox
     }
 }
@@ -1502,6 +1508,75 @@ private actor CompositionFixture {
     private var unifiedInitial: Data?
     private var unifiedReceipt: Data?
     private var unifiedRevision = "5c2744c84f93931242ce3aef413955f48c202c1d525a649c4168daafb89d7141"
+    #if FLAREMAIL_REAL_V2
+    private var realExpectedConfirmation: Data?
+    private var realSendReceipt: (proof:RealSendProof,bytes:Data)?
+
+    // Synthetic-only in-process response fixture. No provider, network or
+    // credentials. The final review hashes actual frozen fixture roles/text.
+    private func realSendResponse(_ request: URLRequest) -> PREPasswordSession.Reply {
+        let invalid = PREPasswordSession.Reply(status:409,body:Data())
+        guard ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2"),
+              let origin = try? SelfHostedOrigin("https://draft-expiry.synthetic.example"),
+              let route = try? RealSendTransport.inspect(request,origin:origin) else { return .init(status:404,body:Data()) }
+        func encoded(_ value: [String:Any]) -> PREPasswordSession.Reply {
+            guard let bytes = try? JSONSerialization.data(withJSONObject:["ok":true,"requestId":"ui","data":value]) else { return invalid }
+            return .init(status:200,body:bytes)
+        }
+        switch route.kind {
+        case .capability:
+            if ProcessInfo.processInfo.arguments.contains("--fixture-real-send-unavailable") { return .init(status:503,body:Data()) }
+            return encoded(["version":2,"action":"real-send","simulation":false,"available":true])
+        case .preflight:
+            guard let bytes = request.httpBody, let input = try? strictWireObject(bytes),
+                  let original = unifiedInitial, let draft = try? strictWireObject(original),
+                  let saved = unifiedReceipt, let entry = try? strictWireObject(saved),
+                  let committed = (entry["data"] as? [String:Any])?["operation"] as? [String:Any],
+                  let id = committed["id"] as? String, let op = route.operation,
+                  route.draftID == id, route.owner == "owner", input["revision"] as? String == unifiedRevision,
+                  input["expectedUpdatedAt"] as? String == committed["updatedAt"] as? String,
+                  input["attachmentRevision"] as? Int == 0, (input["attachmentIds"] as? [String])?.isEmpty == true,
+                  let rawSubject = draft["subject"] as? String, let rawBody = draft["body"] as? String,
+                  let to = draft["to"] as? [[String:String]], let cc = draft["cc"] as? [[String:String]], !to.isEmpty,
+                  input["to"] as? [[String:String]] == to, input["cc"] as? [[String:String]] == cc,
+                  realSendReceipt == nil else { return invalid }
+            // Source drafts have no Bcc field; the selection exposes false.
+            let bcc = draft["bcc"] as? [[String:String]] ?? []
+            guard input["bcc"] as? [[String:String]] == bcc else { return invalid }
+            let subject = rawSubject.trimmingCharacters(in:.whitespacesAndNewlines), body = rawBody.trimmingCharacters(in:.whitespacesAndNewlines)
+            let parent = draft["inReplyTo"] as? String, references = draft["references"] as? String
+            let identity = String(repeating:"b",count:64), payload = String(repeating:"c",count:64), objects = String(repeating:"d",count:64)
+            let text = body + "\n\nSynthetic signature", message = "<\(op)@example.test>"
+            func role(_ values: [[String:String]]) -> [String?] { [String(values.count)] + values.flatMap{ [$0["name"],$0["email"]] } }
+            var frames: [String?] = ["flaremail-confirmed-real-v2","owner",op,"draft",id,"drafts","addr","domain",unifiedRevision,identity,"Owner","owner@example.test"]
+            for people in [to,cc,bcc,[]] { frames += role(people) }
+            frames += [subject,text,message,parent,references,"0",payload,objects]
+            var framed = Data()
+            for value in frames {
+                if let value { framed.append(Data("\(value.utf8.count):".utf8));framed.append(Data(value.utf8)) }
+                else { framed.append(Data("-:".utf8)) }
+            }
+            let digest = SHA256.hash(data:framed).map { String(format:"%02x",$0) }.joined()
+            var confirm = Data(bytes.dropLast());confirm.append(Data(",\"confirm\":true,\"previewSha256\":\"\(digest)\"}".utf8));realExpectedConfirmation = confirm
+            return encoded(["preview":["version":2,"simulation":false,"ownerUserId":"owner","entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain","revision":unifiedRevision,"identityRevision":identity,"operationId":op,"from":["name":"Owner","email":"owner@example.test"],"to":to,"cc":cc,"bccCount":bcc.count,"replyTo":[],"subject":subject,"text":text,"messageId":message,"inReplyTo":parent as Any? ?? NSNull(),"references":references as Any? ?? NSNull(),"attachments":[],"payloadSha256":payload,"objectPinsSha256":objects,"previewSha256":digest]])
+        case .confirmation:
+            guard realSendReceipt == nil, request.httpBody == realExpectedConfirmation,
+                  let op = route.operation, let id = route.draftID, let hash = route.requestSHA, let preview = route.previewSHA else { return invalid }
+            realExpectedConfirmation = nil
+            let proof = RealSendProof(scope:RealSendWire.scope(origin,"owner"),operation:op,hash:hash,draftID:id,previewHash:preview,owner:"owner",addressID:"addr",domainID:"domain")
+            guard proof.valid, route.matches(proof,origin:origin,owner:"owner") else { return invalid }
+            let time = "2026-12-29T00:00:00.000Z"
+            let response = encoded(["operation":["version":2,"action":"real-send","simulation":false,"ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":id,"operationId":op,"requestSha256":hash,"previewSha256":preview,"outcome":"accepted","reservedAt":time,"claimedAt":time,"draftConsumed":true,"handoffObserved":true,"observedAt":time,"messageId":id,"reason":NSNull(),"remoteStatus":202,"providerMessageId":"12345678-1234-4abc-8def-123456789abc","retryAllowed":false]])
+            guard response.status == 200 else { return invalid }
+            realSendReceipt = (proof,response.body)
+            return ProcessInfo.processInfo.arguments.contains("--fixture-real-send-unknown") ? .init(status:503,body:Data()) : response
+        case .lookup:
+            guard let receipt = realSendReceipt, route.matches(receipt.proof,origin:origin,owner:"owner") else { return .init(status:404,body:Data()) }
+            return .init(status:200,body:receipt.bytes)
+        }
+    }
+    #endif
+
 
     private var forwardCopyFixture: Bool { ProcessInfo.processInfo.arguments.contains("--fixture-forward-copy") }
     private var forwardCopied = [[String:Any]]()
@@ -1608,6 +1683,9 @@ private actor CompositionFixture {
 
     func respond(_ request: URLRequest) -> PREPasswordSession.Reply? {
         guard let url = request.url else { return nil }
+        #if FLAREMAIL_REAL_V2
+        if url.path.hasPrefix(RealSendWire.path) { return realSendResponse(request) }
+        #endif
         func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
         if url.path == "/api/workspace/mail-identities" { return ok(dcDirectory) }
         if let reply = forwardResponse(request) { return reply }

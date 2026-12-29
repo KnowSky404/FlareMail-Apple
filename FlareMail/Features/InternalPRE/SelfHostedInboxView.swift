@@ -1309,6 +1309,16 @@ struct SelfHostedInboxView: View {
                     }
                 }
                 .listRowBackground(FlareMailDesign.surface)
+                #if FLAREMAIL_REAL_V2
+                Section("Send receipts") {
+                    RealSendReceiptRows(phase:model.realSendReceiptStatus,showLookup:false) {
+                        Task { await model.lookupRealSendReceipt() }
+                    }
+                    Button("Check pending send receipt") { Task { await model.lookupRealSendReceipt() } }
+                        .accessibilityIdentifier("rs-recover")
+                        .disabled(model.realSendReceiptStatus == .checking)
+                }
+                #endif
                 #elseif FLAREMAIL_SELF_HOSTED_UI_TEST
                 Section {
                     landingHeader(fixtureLabel("Draft practice"), description: fixtureLabel("Synthetic draft practice. No real mailbox is modified."),
@@ -3489,6 +3499,9 @@ private struct NewDraftSheet: View {
                     TextField("Display name",text:person.name).focused($focused)
                     TextField("Email address",text:person.email).focused($focused)
                         .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        #if FLAREMAIL_REAL_V2
+                        .accessibilityIdentifier(blind ? "create-bcc-email" : "create-email")
+                        #endif
                     Button("Remove recipient") {
                         focused = false
                         if values.wrappedValue.indices.contains(i) { values.wrappedValue.remove(at:i) }
@@ -5351,6 +5364,44 @@ private struct CompositionOpening: Identifiable {
     var adopted = false
 }
 
+#if FLAREMAIL_REAL_V2
+private struct RealSendReceiptRows: View {
+    let phase: RealSendComposer.Phase
+    var showLookup = true
+    var checking = false
+    var recheckFailed = false
+    let lookup: () -> Void
+    var body: some View {
+        switch phase {
+        case .submitted:
+            Label("Submitted to mail provider. Delivery is not confirmed.",systemImage:"checkmark.circle")
+                .accessibilityIdentifier("rs-submitted")
+        case .rejected:
+            Label("Provider rejected this send. Do not repeat it.",systemImage:"xmark.circle")
+                .accessibilityIdentifier("rs-rejected")
+        case .stopped:
+            Label("Send stopped. Do not repeat it.",systemImage:"stop.circle")
+                .accessibilityIdentifier("rs-stopped")
+        case .unknown:
+            Label("Send result unknown. Check the original receipt only. Do not resend.",systemImage:"exclamationmark.triangle")
+                .accessibilityIdentifier("rs-unknown")
+        case .noReceipt:
+            Text("No pending send receipt on this device.").accessibilityIdentifier("rs-none")
+        case .checking:
+            ProgressView("Checking receipt…")
+        case .unavailable:
+            Text("Could not check the receipt. No send was attempted by this check.")
+        default: EmptyView()
+        }
+        if checking { ProgressView("Checking receipt…") }
+        if recheckFailed { Text("Receipt recheck unavailable. The known result is unchanged.").font(.footnote) }
+        if showLookup && [.unknown,.submitted,.rejected,.stopped].contains(phase) {
+            Button("Check send receipt",action:lookup).accessibilityIdentifier("rs-lookup").disabled(checking)
+        }
+    }
+}
+#endif
+
 private struct CompositionPanel: View {
     let model: SelfHostedInbox
     let opening: CompositionOpening
@@ -5374,6 +5425,10 @@ private struct CompositionPanel: View {
     @State private var candidateAccepted = false
     @State private var closing = false
     @State private var confirming = false
+    #if FLAREMAIL_REAL_V2
+    @State private var enteringBlind = false
+    @State private var blindInput: [Composition.Person] = []
+    #endif
     private var current: Bool { !closing && opening.id == model.composition.windowID }
     @State private var note = ""
     private var page: Composition { model.composition }
@@ -5402,28 +5457,21 @@ private struct CompositionPanel: View {
                         }
                     }
                     if let prior = page.pendingID {
-                        Text("Earlier operation for draft")
-                        Text(verbatim:prior)
+                        DisclosureGroup("Technical details") {
+                            LabeledContent("Earlier operation for draft") { Text(verbatim:prior) }
+                        }
                     }
                     switch page.state {
                     case .idle, .loading, .saving: ProgressView()
                     case .editing:
                         if let draft = page.selection, let binding = Binding($edit) {
-                            if page.isAdoptedDraft {
-                                if dirty {
-                                    Text("Unsaved changes. Nothing has been sent.").font(.footnote).foregroundStyle(.secondary)
-                                        .accessibilityIdentifier("dc-unsaved-edit")
-                                } else if page.adoptedSaveCount > 0 {
-                                    Text("Draft changes saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
-                                        .accessibilityIdentifier("dc-saved")
-                                } else {
-                                    Text("Draft saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
-                                        .accessibilityIdentifier("dc-adopted")
-                                }
-                            }
-                            if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
-                            editor(draft,binding).disabled(page.forwardCopy.blocksEditing)
-                            if page.hasForwardOrigin { originalFiles(draft,binding.wrappedValue) }
+                            #if FLAREMAIL_REAL_V2
+                            if model.realSend.blocksEditor || enteringBlind {
+                                realSendContent(binding.wrappedValue)
+                            } else { editableDraftContent(draft,binding) }
+                            #else
+                            editableDraftContent(draft,binding)
+                            #endif
                         }
                     case .review:
                         if let draft = page.selection, let review = page.review { confirmation(draft, review) }
@@ -5470,6 +5518,22 @@ private struct CompositionPanel: View {
                     }
                     .accessibilityIdentifier("dc-close")
                 }
+                #if FLAREMAIL_REAL_V2
+                if current, page.state == .editing, !model.realSend.blocksEditor, !page.forwardCopy.blocksEditing, !enteringBlind, let edit {
+                    if dirty {
+                        ToolbarItem(placement:.confirmationAction) {
+                            Button("Save") { invalid = !model.reviewComposition(edit,stamp:page.stamp) }
+                                .accessibilityIdentifier("dc-review")
+                        }
+                    } else if model.realSend.offersSend {
+                        ToolbarItem(placement:.confirmationAction) {
+                            Button { beginRealSend(edit) } label: { Label("Send",systemImage:"arrow.up.circle.fill") }
+                                .accessibilityIdentifier("rs-start")
+                                .disabled(model.realSend.requirement != nil && model.realSend.requirement != .blindRecipients)
+                        }
+                    }
+                }
+                #endif
             }
             .confirmationDialog("Discard local changes?", isPresented:$discarding, titleVisibility:.visible) {
                 Button("Discard local changes", role:.destructive) { close() }
@@ -5489,6 +5553,16 @@ private struct CompositionPanel: View {
             refreshEditBaselineIfNeeded()
             if page.state == .idle { close() }
         }
+        #if FLAREMAIL_REAL_V2
+        .task(id:page.state == .editing ? page.stamp : nil) {
+            if current, phase == .active, page.state == .editing { await model.probeRealSend(window:opening.id) }
+        }
+        .onChange(of:model.realSend.phase) { _, next in
+            if [.review,.sending,.unknown,.submitted,.rejected,.stopped,.blocked,.unavailable].contains(next) {
+                blindInput = []; enteringBlind = false
+            }
+        }
+        #endif
         .onChange(of: page.adoptedSaveCount) { _, _ in refreshEditBaselineIfNeeded() }
         .onChange(of: page.state) { _, next in
             if next == .confirmed { edit = nil }
@@ -5496,6 +5570,9 @@ private struct CompositionPanel: View {
             if next == .idle { close() }
         }
         .onChange(of: phase) { _, next in
+            #if FLAREMAIL_REAL_V2
+            if next != .active && (model.realSend.blocksEditor || enteringBlind) { close(); return }
+            #endif
             if next == .background || (next != .active && (page.state == .creating || confirming)) { close() }
         }
         .onDisappear { clearPanel() }
@@ -5527,6 +5604,9 @@ private struct CompositionPanel: View {
         invalid = false
         confirming = false
         candidateAccepted = false
+        #if FLAREMAIL_REAL_V2
+        blindInput = []; enteringBlind = false
+        #endif
         discarding = false
         model.closeComposition(windowID:opening.id)
     }
@@ -5613,6 +5693,159 @@ private struct CompositionPanel: View {
         identity.name.isEmpty ? identity.email : identity.name + " <" + identity.email + ">"
     }
 
+    @ViewBuilder private func editableDraftContent(_ draft: Composition.Selection, _ binding: Binding<Composition.Edit>) -> some View {
+        if page.isAdoptedDraft {
+            if dirty {
+                Text("Unsaved changes. Nothing has been sent.").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("dc-unsaved-edit")
+            } else if page.adoptedSaveCount > 0 {
+                Text("Draft changes saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("dc-saved")
+            } else {
+                Text("Draft saved. No mail sent.").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("dc-adopted")
+            }
+        }
+        #if FLAREMAIL_REAL_V2
+        if model.realSend.offersSend {
+            if dirty { Text("Save changes before sending.").font(.footnote).foregroundStyle(.secondary) }
+            else if let requirement = model.realSend.requirement {
+                Text(realSendRequirement(requirement)).font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("rs-requirement")
+                if requirement == .locked {
+                    Button("Refresh send availability") { task = Task { await model.probeRealSend(window:opening.id) } }
+                        .font(.footnote)
+                }
+            }
+            if model.realSend.inputRejected { Text("Could not verify this message for sending. Check recipients and the saved draft.").font(.footnote) }
+        } else if model.realSend.phase == .blocked {
+            Text("The draft changed or sending is locked. Close and refresh before another review.").font(.footnote)
+        }
+        #endif
+        if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
+        editor(draft,binding).disabled(page.forwardCopy.blocksEditing)
+        if page.hasForwardOrigin { originalFiles(draft,binding.wrappedValue) }
+    }
+
+    #if FLAREMAIL_REAL_V2
+    private func realSendRequirement(_ requirement: RealSendComposer.Requirement) -> LocalizedStringKey {
+        switch requirement {
+        case .recipients: "Add at least one To recipient before sending."
+        case .subject: "Enter a subject before sending."
+        case .body: "Enter message text before sending."
+        case .attachments: "Check attachment types and sizes before sending."
+        case .blindRecipients: "Re-enter the saved Bcc recipients before review."
+        case .locked: "Finish the earlier operation before sending."
+        }
+    }
+
+    private func beginRealSend(_ saved: Composition.Edit) {
+        guard current, !dirty, let draft = page.selection else { return }
+        if draft.hasBcc == true { blindInput = [.init()]; enteringBlind = true }
+        else { task = Task { await model.prepareRealSend(window:opening.id,edit:saved,bcc:[]) } }
+    }
+
+    @ViewBuilder private func realSendContent(_ saved: Composition.Edit) -> some View {
+        if enteringBlind && model.realSend.phase != .preparing {
+            Section("Verify Bcc") {
+                Text("For privacy, saved Bcc recipients are not returned. Re-enter their exact names and addresses, in order. This does not change the draft.").font(.footnote)
+                ForEach(blindInput.indices,id:\.self) { index in
+                    let person = Binding<Composition.Person>(get:{ blindInput.indices.contains(index) ? blindInput[index] : .init() },set:{ if blindInput.indices.contains(index) { blindInput[index] = $0 } })
+                    TextField("Display name",text:person.name).accessibilityIdentifier("rs-bcc-name")
+                    TextField("Email address",text:person.email).keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("rs-bcc-email")
+                    Button("Remove recipient",role:.destructive) { if blindInput.indices.contains(index) { blindInput.remove(at:index) } }
+                }
+                Button("Add recipient") { blindInput.append(.init()) }.disabled(blindInput.count >= 50)
+                if model.realSend.inputRejected || model.realSend.requirement == .blindRecipients {
+                    Text("Could not verify Bcc. Correct the entries or explicitly change the draft's Bcc and save it before sending.").font(.footnote)
+                        .accessibilityIdentifier("rs-bcc-rejected")
+                }
+                Button("Review message") {
+                    let entered = blindInput
+                    task = Task { await model.prepareRealSend(window:opening.id,edit:saved,bcc:entered) }
+                }.accessibilityIdentifier("rs-bcc-review").disabled(blindInput.isEmpty || blindInput.contains{ $0.email.isEmpty })
+                Button("Cancel") { blindInput = []; enteringBlind = false }.accessibilityIdentifier("rs-cancel-bcc")
+            }
+        } else if model.realSend.phase == .preparing {
+            ProgressView("Checking saved message…").accessibilityIdentifier("rs-preparing")
+            Button("Cancel review") { model.cancelRealSendReview(window:opening.id);task?.cancel();blindInput = [];enteringBlind = false }
+                .accessibilityIdentifier("rs-cancel")
+        } else if let review = model.realSend.preview, model.realSend.phase == .review {
+            Section("Review message") {
+                Text("Send exactly this message? Provider acceptance is not delivery confirmation.").font(.footnote)
+                LabeledContent("From") { Text(verbatim:personLabel(review.from)) }
+                finalRecipients("To",review.to)
+                if !review.cc.isEmpty { finalRecipients("Cc",review.cc) }
+                if !review.bcc.isEmpty { finalRecipients("Bcc",review.bcc) }
+                if !review.replyTo.isEmpty { finalRecipients("Reply-To",review.replyTo) }
+            }
+            Section("Subject and message") {
+                Text(verbatim:review.subject).font(.headline).accessibilityIdentifier("rs-preview-subject")
+                Text(verbatim:review.text).textSelection(.enabled).accessibilityIdentifier("rs-preview-body")
+            }
+            if !review.attachments.isEmpty {
+                Section("Attachments") {
+                    ForEach(review.attachments) { file in
+                        LabeledContent { Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)) } label: { Text(verbatim:file.filename) }
+                    }
+                }
+            }
+            Section {
+                Button("Send message") {
+                    task = Task { await model.confirmRealSend(window:opening.id,reviewID:review.id) }
+                }.accessibilityIdentifier("rs-confirm")
+                Button("Continue editing") { model.cancelRealSendReview(window:opening.id);blindInput = [];enteringBlind = false }
+                    .accessibilityIdentifier("rs-cancel")
+            }
+        } else if model.realSend.phase == .sending {
+            ProgressView("Submitting message…").accessibilityIdentifier("rs-submitting")
+            Text("Please do not repeat this send.").font(.footnote)
+        } else {
+            RealSendReceiptRows(phase:model.realSend.phase,checking:model.realSend.checkingReceipt,recheckFailed:model.realSend.receiptCheckFailed) {
+                task = Task { await model.lookupRealSendReceipt(window:opening.id) }
+            }
+        }
+    }
+
+    private func personLabel(_ person: Composition.Person) -> String {
+        person.name.isEmpty ? person.email : person.name + " <" + person.email + ">"
+    }
+
+    @ViewBuilder private func finalRecipients(_ title: LocalizedStringKey, _ values: [Composition.Person]) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            HStack {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Spacer();Text(values.count,format:.number).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(values.indices,id:\.self) { index in Text(verbatim:personLabel(values[index])) }
+        }
+    }
+
+    @ViewBuilder private func compactRecipients(_ title: LocalizedStringKey,key: String,current: [Composition.Person]?,changes: Binding<[Composition.Person]?>) -> some View {
+        if changes.wrappedValue != nil {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            recipientRows(key:key,current:current,changes:changes)
+        } else {
+            VStack(alignment:.leading,spacing:6) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                if let current {
+                    ForEach(current.indices,id:\.self) { index in Text(verbatim:personLabel(current[index])) }
+                    if current.isEmpty { Text("None").foregroundStyle(.secondary) }
+                } else { Text("Stored value unavailable. Preserved unless explicitly replaced.").font(.footnote) }
+                HStack {
+                    Button(current?.isEmpty == false ? LocalizedStringKey("Edit recipients") : LocalizedStringKey("Add recipient")) { changes.wrappedValue = current?.isEmpty == false ? current : [.init()] }
+                        .accessibilityIdentifier("dc-replace-\(key)").accessibilityLabel(Text(roleAction(key,replace:true)))
+                    if current?.isEmpty != true {
+                        Spacer();Button("Clear group",role:.destructive) { changes.wrappedValue = [] }
+                            .accessibilityIdentifier("dc-clear-\(key)").accessibilityLabel(Text(roleAction(key,replace:false)))
+                    }
+                }.buttonStyle(.borderless)
+            }
+        }
+    }
+    #endif
+
     @ViewBuilder private func editor(_ draft: Composition.Selection, _ form: Binding<Composition.Edit>) -> some View {
         let sender = (draft.options ?? []).first { $0.id == form.wrappedValue.sender && $0.canSend } ?? draft.from
         Section {
@@ -5627,9 +5860,15 @@ private struct CompositionPanel: View {
             }
             .accessibilityIdentifier("dc-current-sender")
             .accessibilityValue(Text(verbatim:identityLabel(sender)))
+            #if FLAREMAIL_REAL_V2
+            compactRecipients("To",key:"to",current:draft.to,changes:form.to)
+            compactRecipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
+            #endif
         }
+        #if !FLAREMAIL_REAL_V2
         recipients("To",key:"to",current:draft.to,changes:form.to)
         recipients("Cc",key:"cc",current:draft.cc,changes:form.cc)
+        #endif
         Section {
             TextField("Subject",text:form.subject).accessibilityIdentifier("dc-subject")
             TextEditor(text:form.body).frame(minHeight:120).accessibilityLabel("Plain text")
@@ -5652,11 +5891,15 @@ private struct CompositionPanel: View {
                         Text(verbatim:addresses[index].email)
                     }
                 } else { Text("Stored value unavailable. Preserved unless explicitly replaced.").font(.footnote) }
+                #if !FLAREMAIL_REAL_V2
                 Text("Reply-To is draft metadata. Existing Web sends do not transmit it.").font(.footnote)
+                #endif
             }
+            #if !FLAREMAIL_REAL_V2
             Button("Review draft changes") {
                 invalid = !model.reviewComposition(form.wrappedValue,stamp:page.stamp)
             }.accessibilityIdentifier("dc-review")
+            #endif
             if invalid { Text("Make a change and check the addresses, duplicates and field sizes.") }
             Text("Changes stay here until confirmed. Backgrounding closes this editor and discards local changes.")
                 .font(.footnote).foregroundStyle(.secondary)

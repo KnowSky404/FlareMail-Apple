@@ -140,3 +140,5 @@ swift test --package-path FlareMail/Core
 [Apache License 2.0](LICENSE)。独立的 FlareMail 服务端保留自身许可证，本仓库不复制服务端实现代码。
 
 维护者：[KnowSky404](https://github.com/KnowSky404)。
+
+真实发送 v2 为默认关闭的原生独占编译路径；统一草稿编辑器仅在隔离合成测试配置中验收明确核验、一次提交及原始回执查询。详见 [真实发送 v2 编辑器](docs/REAL_SEND_V2_COMPOSER.md)。不代表任何生产投递、PRE 或 TestFlight 已启用。
