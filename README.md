@@ -143,4 +143,4 @@ Report vulnerabilities privately according to [SECURITY.md](SECURITY.md). Never 
 
 Maintained by [KnowSky404](https://github.com/KnowSky404).
 
-Real-v2 native sending is dormant source under an exclusive flag; the common saved-draft editor supports explicit reviewed submission and original-receipt lookup only in the isolated synthetic test profile. See [real-v2 composer](docs/REAL_SEND_V2_COMPOSER.md). No production provider, deployed PRE or TestFlight delivery is asserted.
+Real-v2 native sending is dormant source under an exclusive flag; the common saved-draft editor supports explicit reviewed submission and original-receipt lookup only in the isolated synthetic test profile. Current schema 56 server lineage is mandatory for every new send review and confirmation, including a verified forward with copied attachments and an explicitly reopened current managed draft. Unknown and Reply all remain unsendable; no legacy fallback. See [real-v2 composer](docs/REAL_SEND_V2_COMPOSER.md). No production provider, deployed PRE or TestFlight delivery is asserted.
