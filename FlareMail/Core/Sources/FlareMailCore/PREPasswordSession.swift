@@ -1053,6 +1053,27 @@ extension PREPasswordSession {
                 // Reserve the exact recovery namespace and the typed recovery
                 // receipt GET. Existing binary file requests and ordinary
                 // file receipt GETs still use their unchanged branch below.
+                if path == FailedDraftFileRecovery.ModeProbe.path || url.path == FailedDraftFileRecovery.ModeProbe.path {
+                    #if !FLAREMAIL_DRAFT_SIMULATION && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
+                    try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:accepted)
+                    // Explicitly use the existing no-redirect, default trust delegate
+                    // for AsyncBytes tasks, as well as the ephemeral session.
+                    let (stream,response) = try await session.bytes(for:request,delegate:delegate)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse,http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    try FailedDraftFileRecovery.Transport.validateSuccess(http,request:request)
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < FailedDraftFileRecovery.Transport.responseLimit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status:200,body:data)
+                    #else
+                    throw Failure.denied
+                    #endif
+                }
                 if FailedDraftFileRecovery.Transport.handles(request) {
                     #if !FLAREMAIL_DRAFT_SIMULATION && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
                     _ = try FailedDraftFileRecovery.Transport.inspect(request,origin:accepted)
@@ -1074,6 +1095,26 @@ extension PREPasswordSession {
                     throw Failure.denied
                     #endif
                 }
+                #if !FLAREMAIL_DRAFT_SIMULATION
+                if FailedDraftFileRecovery.ActiveDetailTransport.handles(request) {
+                    try FailedDraftFileRecovery.ActiveDetailTransport.inspect(request,origin:accepted)
+                    // Explicitly use the existing no-redirect, default trust delegate
+                    // for AsyncBytes tasks, as well as the ephemeral session.
+                    let (stream,response) = try await session.bytes(for:request,delegate:delegate)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse,http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    try FailedDraftFileRecovery.ActiveDetailTransport.validateSuccess(http,request:request)
+                    let limit = FailedDraftFileRecovery.ActiveDetailTransport.limit
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < limit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status:200,body:data)
+                }
+                #endif
                 // The original synthetic editor cannot provide a creation receipt.
                 if url.path == "/api/workspace/drafts", request.httpMethod == "POST" { throw Failure.denied }
                 let scopedSentBody = url.query == "entityKind=message&folder=sent" &&
@@ -1106,22 +1147,36 @@ extension PREPasswordSession {
                     case "/api/workspace/collections/v1": maximum = 768 * 1024
                     default: maximum = url.path.hasSuffix("/body") ? 2 * 1024 * 1024 : 512 * 1024
                     }
-                    let (stream, response) = try await session.bytes(for: request)
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    let scopedDelegate: NoRedirects? = path == FailedDraftFileRecovery.ConflictTransport.path ? delegate : nil
+                    let (stream,response) = try await session.bytes(for:request,delegate:scopedDelegate)
+                    #else
+                    let (stream,response) = try await session.bytes(for:request)
+                    #endif
                     defer { stream.task.cancel() }
                     guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
                     let conflict = (url.path == "/api/workspace/composition/v1" || url.path == "/api/workspace/trash/restore/v1" ||
                                     url.path == "/api/workspace/organization/v1") && http.statusCode == 409
                     let rejected = url.path == "/api/workspace/composition/v1" &&
                         request.httpMethod == "PATCH" && http.statusCode == 400
-                    guard http.statusCode == 200 || conflict || rejected else { return Reply(status: http.statusCode, body: Data()) }
-                    guard http.mimeType == "application/json", http.expectedContentLength <= maximum,
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    let recoveryConflict = FailedDraftFileRecovery.ConflictTransport.permits(request,response:http,origin:accepted)
+                    let responseLimit = recoveryConflict ? FailedDraftFileRecovery.ConflictTransport.limit : maximum
+                    #else
+                    let recoveryConflict = false, responseLimit = maximum
+                    #endif
+                    guard http.statusCode == 200 || conflict || rejected || recoveryConflict else { return Reply(status: http.statusCode, body: Data()) }
+                    guard http.mimeType == "application/json", http.expectedContentLength <= responseLimit,
                           http.value(forHTTPHeaderField: "Content-Range") == nil else { throw Failure.invalidResponse }
                     var data = Data()
                     for try await byte in stream {
                         try Task.checkCancellation()
-                        guard data.count < maximum else { throw Failure.invalidResponse }
+                        guard data.count < responseLimit else { throw Failure.invalidResponse }
                         data.append(byte)
                     }
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    if recoveryConflict { data = FailedDraftFileRecovery.ConflictTransport.checkedBody(data) }
+                    #endif
                     return Reply(status: http.statusCode, body: data)
                 }
                 if url.path.hasSuffix("/inline/v1") {
@@ -1665,6 +1720,21 @@ extension PREPasswordSession {
         try Task.checkCancellation()
         guard authenticated, !closed else { throw Failure.denied }
         return generation
+    }
+
+    func failedFileRecoverySchema(owner: String,sessionEpoch: UUID) async throws -> Int {
+        try Task.checkCancellation()
+        guard authenticated,!closed,generation == sessionEpoch,RealSendWire.identifier(owner) else { throw Failure.denied }
+        let request = FailedDraftFileRecovery.ModeProbe.request(serviceOrigin)
+        try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:serviceOrigin)
+        let reply = try await exchange(request)
+        guard authenticated,!closed,generation == sessionEpoch else { throw Failure.superseded }
+        if reply.status == 401 {
+            generation = UUID(); authenticated = false; closed = true; invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        return try FailedDraftFileRecovery.ModeProbe.parse(reply,owner:owner)
     }
 
     private var failedRecoveryBlocked: Bool {

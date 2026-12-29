@@ -67,6 +67,178 @@ enum FailedDraftFileRecovery {
         }
     }
 
+    /// Authentication-bound transport-family discovery, not send capability.
+    enum ModeProbe {
+        static let path = "/api/workspace/send-mode"
+        static func request(_ origin: SelfHostedOrigin) -> URLRequest {
+            var request = URLRequest(url:origin.url.appending(path:path),cachePolicy:.reloadIgnoringLocalCacheData)
+            request.httpMethod = "GET"; headers(&request)
+            return request
+        }
+        static func inspect(_ candidate: URLRequest,origin: SelfHostedOrigin) throws {
+            let expected = request(origin)
+            guard candidate.url == expected.url, candidate.httpMethod == "GET",
+                  candidate.httpBody == nil, candidate.httpBodyStream == nil,
+                  candidate.cachePolicy == expected.cachePolicy,
+                  candidate.allHTTPHeaderFields == expected.allHTTPHeaderFields else { throw W.denied }
+        }
+        static func parse(_ reply: PREPasswordSession.Reply,owner: String) throws -> Int {
+            let data = try response(reply,keys:["version","ownerUserId","schemaVersion","mode"])
+            guard W.integer(data["version"]) == 1,W.identifier(owner),W.equal(data["ownerUserId"],owner),
+                  let version = W.integer(data["schemaVersion"]),schema(version),
+                  W.equal(data["mode"],"real-v2") else { throw W.denied }
+            return version
+        }
+    }
+
+    // A normal composition 409 is only a reason to investigate, never
+    // authority. Require the documented conflict code and positive, strict
+    // active-detail evidence before offering failed-file recovery.
+    static func compositionConflict(_ reply: PREPasswordSession.Reply) -> Bool {
+        CompositionProof.rejection(reply.body,status:reply.status) && reply.status == 409
+    }
+
+    /// Only this exact ordinary draft selection conflict may preserve a
+    /// bounded response body in the actual URLSession loader. No other
+    /// error gains response retention or authority.
+    enum ConflictTransport {
+        static let path = "/api/workspace/composition/v1/selection"
+        static let limit = 16*1024
+        static func permits(_ request: URLRequest,response: HTTPURLResponse,origin: SelfHostedOrigin) -> Bool {
+            let names = (request.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() }
+            guard names.count == 3,Set(names) == ["origin","content-type","cache-control"],
+                  let url = request.url,origin.contains(url),
+                  URLComponents(url:url,resolvingAgainstBaseURL:false)?.percentEncodedPath == path,
+                  url.query == nil,request.httpMethod == "POST",request.httpBodyStream == nil,
+                  request.cachePolicy == .reloadIgnoringLocalCacheData,
+                  request.value(forHTTPHeaderField:"Origin") == origin.url.absoluteString,
+                  request.value(forHTTPHeaderField:"Content-Type") == "application/json",
+                  request.value(forHTTPHeaderField:"Cache-Control") == "no-store",
+                  let bytes = request.httpBody, let fields = try? strictWireObject(bytes,limit:8192),
+                  Set(fields.keys) == ["ownerUserId","target"],let owner = fields["ownerUserId"] as? String,W.identifier(owner),
+                  let target = fields["target"] as? W.Object,Set(target.keys) == ["entityKind","folder","id","addressId","domainId"],
+                  W.equal(target["entityKind"],"draft"),W.equal(target["folder"],"drafts"),
+                  ["id","addressId","domainId"].allSatisfy({ (target[$0] as? String).map(safeID) == true }),
+                  response.statusCode == 409,response.url == url,response.mimeType == "application/json",
+                  response.expectedContentLength <= limit,response.value(forHTTPHeaderField:"Content-Range") == nil
+            else { return false }
+            let cache = response.value(forHTTPHeaderField:"Cache-Control")?.split(separator:",").map {
+                $0.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            } ?? []
+            return cache.contains("private") && cache.contains("no-store") && !cache.contains("public")
+        }
+        static func checkedBody(_ data: Data) -> Data {
+            guard data.count <= limit,compositionConflict(.init(status:409,body:data)) else { return Data() }
+            return data
+        }
+    }
+
+    // Existing active detail endpoint (backend apiSuccess always supplies
+    // private/no-store). Stream the same 512 KiB client ceiling, instead of
+    // buffering uncontrolled bytes before the legacy post-read size check.
+    enum ActiveDetailTransport {
+        static let limit = 512*1024
+        private static func draftPath(_ path: String) -> Bool {
+            path.wholeMatch(of:#/\/api\/workspace\/drafts\/[A-Za-z0-9_-]{1,128}/#) != nil
+        }
+        static func handles(_ request: URLRequest) -> Bool {
+            guard let url = request.url,draftPath(url.path),
+                  let parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return false }
+            return parts.queryItems?.contains(where:{ $0.name == "active" }) == true
+        }
+        static func inspect(_ request: URLRequest,origin: SelfHostedOrigin) throws {
+            guard let url = request.url,origin.contains(url),let parts = URLComponents(url:url,resolvingAgainstBaseURL:false),
+                  draftPath(parts.percentEncodedPath),parts.percentEncodedPath == url.path,
+                  parts.percentEncodedQuery == "active=1",request.httpMethod == "GET",
+                  request.httpBody == nil,request.httpBodyStream == nil,
+                  (request.allHTTPHeaderFields ?? [:]).isEmpty else { throw W.denied }
+        }
+        static func validateSuccess(_ response: HTTPURLResponse,request: URLRequest) throws {
+            try Transport.validateSuccess(response,request:request,limit:limit)
+        }
+    }
+
+    struct IncompleteDetail: Sendable {
+        let scope: Scope
+        private let body: String?, counter: Int, readyCount: Int, files: [File], status: Status
+
+        static func parse(_ bytes: Data,source: Composition.Source,scope: Scope) throws -> Self {
+            let root = try strictWireObject(bytes,limit:512*1024)
+            guard Set(root.keys) == ["ok","requestId","data"], W.flag(root["ok"],true),
+                  W.identifier(root["requestId"] as? String ?? ""),let data = root["data"] as? W.Object,
+                  Set(data.keys) == ["message","html","bodyRevision","attachmentRevision","attachments","receipt"],
+                  let m = data["message"] as? W.Object, W.equal(data["html"],""),W.equal(m["html"],""),
+                  scope.target == source.target, W.exact(scope.owner,source.owner),scope.row == source.token,scope.page == source.page,
+                  W.equal(m["id"],source.target.id),W.equal(m["folder"],"drafts"),W.equal(m["source"],"workspace"),
+                  W.equal(m["senderAddressId"],source.target.addressId),W.equal(m["fromEmail"],source.option.name),
+                  m["entityKind"].map({ W.equal($0,"draft") }) ?? true,
+                  m["ownerUserId"].map({ W.equal($0,scope.owner) }) ?? true,
+                  m["status"].map({ W.equal($0,"active") }) ?? true,
+                  ["deletedAt","archivedAt","quarantinedAt","messageId"].allSatisfy({ m[$0] == nil || m[$0] is NSNull }),
+                  W.equal(m["sentAt"],source.date),W.equal(m["deliveryStatus"],"draft"),
+                  let subject = m["subject"] as? String, W.exact(subject,source.subject), clean(subject,max:4096,controls:false),
+                  let bodyText = m["body"] as? String, clean(bodyText,max:1024*1024),
+                  let fromName = m["fromName"] as? String,Composition.Person(name:fromName,email:source.option.name).valid,
+                  let to = people(m["toAddresses"]),people(m["ccAddresses"]) != nil,
+                  people(m["bccAddresses"]) != nil,people(m["replyToAddresses"]) != nil,
+                  W.equal(m["toEmail"],to.first?.email ?? ""),let toName = m["toName"] as? String,clean(toName,max:800),
+                  let preview = m["preview"] as? String,clean(preview,max:2048),
+                  (W.flag(m["read"],true) || W.flag(m["read"],false)),
+                  (W.flag(m["starred"],true) || W.flag(m["starred"],false)),
+                  let labels = m["labels"] as? [String],labels.count <= 32,labels.allSatisfy({ clean($0,max:256) }),
+                  ["inReplyTo","references"].allSatisfy({ key in m[key] == nil || m[key] is NSNull || (m[key] as? String).map({ clean($0,max:8192) }) == true }),
+                  let counter = W.integer(data["attachmentRevision"]),FailedDraftFileRecovery.counter(counter),
+                  let rows = data["attachments"] as? [W.Object], (1...10).contains(rows.count),
+                  W.flag(m["hasAttachments"],true),let r = data["receipt"] as? W.Object,
+                  Set(r.keys) == ["version","ownerUserId","entityKind","folder","id","status","updatedAt","bodyRevision","attachmentRevision"],
+                  W.integer(r["version"]) == 1,W.equal(r["ownerUserId"],scope.owner),W.equal(r["entityKind"],"draft"),
+                  W.equal(r["folder"],"drafts"),W.equal(r["status"],"active"),W.equal(r["id"],source.target.id),
+                  W.equal(r["updatedAt"],scope.observedAt),W.integer(r["attachmentRevision"]) == counter
+            else { throw W.invalid }
+            let body = try W.optional(data["bodyRevision"])
+            guard body.map(safeID) ?? true,W.same(body,try W.optional(r["bodyRevision"])) else { throw W.invalid }
+            var seen = Set<String>(), ready = 0, uploading = false, failed: [File] = []
+            for f in rows {
+                guard Set(f.keys) == ["id","filename","contentType","size","inline","contentId","disposition","state","sha256"],
+                      let id = f["id"] as? String,safeID(id),seen.insert(id).inserted,
+                      let filename = f["filename"] as? String,DraftAttachments.safeName(filename),
+                      let mime = f["contentType"] as? String,DraftAttachments.mime(mime),
+                      let size = W.integer(f["size"]),(0...8*1024*1024).contains(size),
+                      W.flag(f["inline"],false),f["contentId"] is NSNull,W.equal(f["disposition"],"attachment"),
+                      let state = f["state"] as? String,["ready","failed","uploading"].contains(state) else { throw W.invalid }
+                let digest = try W.optional(f["sha256"])
+                guard digest.map(W.digest) ?? (state != "ready") else { throw W.invalid }
+                switch state {
+                case "ready": ready += 1
+                case "uploading": uploading = true
+                default: failed.append(.init(id:id,filename:filename,contentType:mime,size:size))
+                }
+            }
+            guard uploading || !failed.isEmpty else { throw W.invalid }
+            return .init(scope:scope,body:body,counter:counter,readyCount:ready,files:uploading ? [] : failed,
+                         status:uploading ? .uploading : .failed)
+        }
+
+        private static func clean(_ value: String,max: Int,controls: Bool = true) -> Bool {
+            value.utf8.count <= max && !value.utf8.contains(0) &&
+                (controls || !value.unicodeScalars.contains { [.control,.format,.lineSeparator,.paragraphSeparator].contains($0.properties.generalCategory) })
+        }
+        private static func people(_ value: Any?) -> [Composition.Person]? {
+            guard let rows = value as? [W.Object],rows.count <= 50 else { return nil }
+            let people = rows.compactMap { row -> Composition.Person? in
+                guard Set(row.keys) == ["name","email"],let name = row["name"] as? String,let email = row["email"] as? String else { return nil }
+                return .init(name:name,email:email)
+            }
+            return people.count == rows.count && Composition.Person.check(people) ? people : nil
+        }
+        @MainActor func matches(_ selection: Selection) -> Bool {
+            let snapshot = selection.snapshot
+            return selection.scope == scope && W.same(snapshot.body,body) && snapshot.counter == counter &&
+                snapshot.readyCount == readyCount && snapshot.status == status && snapshot.files.count == files.count &&
+                files.allSatisfy { pin in snapshot.files.contains(where:{ $0.matches(pin) }) }
+        }
+    }
+
     enum Status: String, Sendable { case failed, clear, uploading }
     struct File: Identifiable, Sendable {
         let id, filename, contentType: String
@@ -145,8 +317,8 @@ enum FailedDraftFileRecovery {
     /// second choice; returning to the current managed row and reading again
     /// is required for another explicit abandon.
     @MainActor final class Selection {
-        private let scope: Scope
-        private let snapshot: Snapshot
+        fileprivate let scope: Scope
+        fileprivate let snapshot: Snapshot
         private let queryIssuedAt: ContinuousClock.Instant
         private var unused = true
         var status: Status { snapshot.status }
@@ -523,13 +695,13 @@ extension FailedDraftFileRecovery {
             default: throw W.denied
             }
         }
-        static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest) throws {
+        static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest,limit: Int = responseLimit) throws {
             let cache = response.value(forHTTPHeaderField:"Cache-Control")?.split(separator:",").map {
                 $0.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
             } ?? []
             guard response.statusCode == 200, response.url == request.url, response.mimeType == "application/json",
                   cache.contains("private"), cache.contains("no-store"), !cache.contains("public"),
-                  response.expectedContentLength <= responseLimit,
+                  response.expectedContentLength <= limit,
                   response.value(forHTTPHeaderField:"Content-Range") == nil else { throw W.invalid }
         }
     }

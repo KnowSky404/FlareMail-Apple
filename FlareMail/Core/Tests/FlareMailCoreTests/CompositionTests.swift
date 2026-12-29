@@ -3308,4 +3308,280 @@ private actor DurableCreationServer {
     #expect(await server.tally() == [1,0,1,0])
 }
 #endif
+
+#if !FLAREMAIL_DRAFT_SIMULATION
+private actor FailedRecoveryComposerServer {
+    let base: DCServer
+    let origin: SelfHostedOrigin
+    var mode: String
+    var schema = 56
+    var date = "2026-08-19T00:00:00Z"
+    var counter = 7
+    var ids = ["failed-one","failed-two"]
+    var receipt: [String:Any]?
+    var posts = 0, reads = 0, lookups = 0, detailReads = 0, modeReads = 0, unsafe = 0
+    var held: CheckedContinuation<Void,Never>?
+    init(host: String,mode: String) throws {
+        base = DCServer(host:host);origin = try SelfHostedOrigin("https://"+host);self.mode = mode
+        if ["single","clearBadReady","lost"].contains(mode) { ids = ["failed-one"] }
+    }
+    func set(_ mode: String) { self.mode = mode }
+    func changeSchema() { schema = 55 }
+    func release() { held?.resume(); held = nil }
+    func tally() -> [Int] { [posts,reads,lookups,detailReads,modeReads,unsafe] }
+    private func json(_ raw: [String:Any], status: Int = 200) throws -> PREPasswordSession.Reply {
+        .init(status:status,body:try JSONSerialization.data(withJSONObject:raw,options:[.sortedKeys,.withoutEscapingSlashes]))
+    }
+    private func envelope(_ raw: [String:Any]) throws -> PREPasswordSession.Reply { try json(["ok":true,"requestId":"fixture","data":raw]) }
+    private func object(_ wire: String) throws -> [String:Any] { try checkedWireObject(bytes(wire)) }
+    private var target: Organization.Target { .init(entityKind:"draft",id:"draft-1",folder:"drafts",addressId:"addr",domainId:"domain") }
+    private func summary(_ id: String) -> [String:Any] { ["id":id,"filename":id+".txt","contentType":"text/plain","size":12] }
+    private func detailFile(_ id: String,state: String) -> [String:Any] {
+        summary(id).merging(["inline":false,"contentId":NSNull(),"disposition":"attachment","state":state,
+                            "sha256":state == "ready" ? String(repeating:"a",count:64) as Any : NSNull()]) { _,b in b }
+    }
+    private func recoveryMetadata() -> [String:Any] {
+        let status = mode == "uploading" ? "uploading" : ids.isEmpty ? "clear" : "failed"
+        return ["version":1,"ownerUserId":"owner","target":target.fields,"schemaVersion":schema,
+                "revision":"fr1."+String(repeating:mode == "changedRevision" ? "f" : ["a","b","c"][min(2,counter-7)],count:64),
+                "updatedAt":date,"bodyRevision":NSNull(),"attachmentRevision":counter,"readyCount":1,
+                "failed":status == "uploading" ? [] : ids.map(summary),"status":status]
+    }
+    func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
+        let url = try #require(request.url)
+        let method = request.httpMethod
+        if url.path == "/api/workspace/mailbox",url.query?.contains("identity=address") == true {
+            return .init(status:200,body:bytes(draftsDC.replacingOccurrences(of:"2026-08-19T00:00:00Z",with:date)))
+        }
+        if url.path == "/api/workspace/send-mode" {
+            modeReads += 1
+            if mode == "authExpired" { return .init(status:401,body:Data()) }
+            try FailedDraftFileRecovery.ModeProbe.inspect(request,origin:origin)
+            return try envelope(["version":1,"ownerUserId":mode == "foreignMode" ? "other" : "owner",
+                                 "schemaVersion":mode == "oldSchema" ? 52 : schema,"mode":"real-v2"])
+        }
+        if url.path == "/api/workspace/drafts/draft-1",url.query == "active=1",method == "GET" {
+            detailReads += 1
+            let data = try #require(try object(draftsDC)["data"] as? [String:Any])
+            let page = try #require(data["page"] as? [String:Any])
+            var m = try #require((page["messages"] as? [[String:Any]])?.first)
+            m["sentAt"] = date;m["body"] = "Sample";m["bccAddresses"] = [["name":"Blind","email":"blind@example.test"]]
+            m["hasAttachments"] = true
+            if mode == "wrongOwner" { m["ownerUserId"] = "other" }
+            if mode == "wrongSender" { m["senderAddressId"] = "alien" }
+            if mode == "wrongRow" { m["id"] = "draft-2" }
+            if mode == "badRole" { m["bccAddresses"] = [["name":"Blind","email":"not-an-email"]] }
+            if mode == "staleDetail" { m["sentAt"] = "2026-08-18T00:00:00Z" }
+            let files = [detailFile("ready-one",state:"ready")] + (mode == "readyOnly" ? [] : ids.enumerated().map {
+                detailFile($0.element,state:mode == "uploading" && $0.offset == 0 ? "uploading" : "failed")
+            })
+            let receipt = ["version":1,"ownerUserId":"owner","entityKind":"draft","folder":"drafts","id":"draft-1","status":"active",
+                           "updatedAt":date,"bodyRevision":NSNull(),"attachmentRevision":counter] as [String:Any]
+            return try envelope(["message":m,"html":"","bodyRevision":NSNull(),"attachmentRevision":counter,
+                                 "attachments":files,"receipt":receipt])
+        }
+        if url.path == "/api/workspace/composition/v1/selection" {
+            if mode == "wrongConflict" { return .init(status:409,body:bytes(conflictDC.replacingOccurrences(of:"COMPOSITION_CONFLICT",with:"PERMISSION_REQUIRED"))) }
+            if mode == "malformed" { return .init(status:200,body:bytes("{}")) }
+            if ids.isEmpty && mode != "clearBadReady" {
+                var root = try object(draftSelectionDC),d = try #require(root["data"] as? [String:Any])
+                d["updatedAt"] = date;d["attachmentRevision"] = counter
+                d["attachments"] = [summary("ready-one").merging(["sha256":String(repeating:"a",count:64)]){_,b in b}]
+                root["data"] = d;return try json(root)
+            }
+            return .init(status:409,body:bytes(conflictDC))
+        }
+        if FailedDraftFileRecovery.Transport.handles(request) {
+            let pin = try FailedDraftFileRecovery.Transport.inspect(request,origin:origin)
+            switch pin.kind {
+            case .selection:
+                reads += 1
+                var data = recoveryMetadata()
+                if mode == "mismatchMetadata" { data["readyCount"] = 0 }
+                if mode == "foreignSelection" { data["ownerUserId"] = "alien" }
+                return try envelope(data)
+            case .abandon:
+                posts += 1
+                let id = try #require(pin.attachmentID),operation = try #require(pin.operation),hash = try #require(pin.hash)
+                #expect(pin.schemaVersion == schema && pin.owner == "owner" && pin.target == target)
+                #expect(pin.updatedAt == date && pin.attachmentRevision == counter && ids.contains(id))
+                ids.removeAll { $0 == id };counter += 1
+                let f = ISO8601DateFormatter();f.formatOptions.insert(.withFractionalSeconds)
+                let last = MailSummaryTimestamp.parse(date)!
+                date = f.string(from:max(Date(),last.addingTimeInterval(1)))
+                let op: [String:Any] = ["version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft",
+                    "folder":"drafts","id":"draft-1","operationId":operation,"requestSha256":hash,"action":"remove",
+                    "attachmentId":id,"updatedAt":date,"bodyRevision":NSNull(),"attachmentRevision":counter,
+                    "expiresAt":Int(operation.prefix(10))!+86400]
+                receipt = op
+                if mode == "held" { await withCheckedContinuation { held = $0 } }
+                if mode == "lost" { throw URLError(.networkConnectionLost) }
+                return try envelope(["operation":op])
+            case .receipt:
+                lookups += 1
+                let op = try #require(receipt)
+                #expect(pin.operation == op["operationId"] as? String && pin.hash == op["requestSha256"] as? String)
+                return try envelope(["operation":op])
+            }
+        }
+        if method != "GET" && url.path != "/api/workspace/session" {
+            unsafe += 1; return .init(status:403,body:Data())
+        }
+        return try await base.reply(request)
+    }
+}
+
+@Test @MainActor func failedRecoveryComposerPositiveEvidenceAndExplicitOneShot() async throws {
+    for scenario in ["multiple","single","cancel","lost","held","changedRevision","changedSchema","staleGrant","staleRow","authExpired",
+                     "uploading","wrongOwner","wrongSender","wrongRow","badRole","staleDetail","readyOnly","oldSchema",
+                     "foreignMode","foreignSelection","mismatchMetadata","wrongConflict","malformed","clearBadReady"] {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let server = try FailedRecoveryComposerServer(host:"failed-composer-"+UUID().uuidString.lowercased()+".synthetic.example",mode:scenario)
+        let origin = server.origin
+        let store = try FailedDraftFileRecovery.Store(origin:origin,owner:"owner",root:root)
+        func open() async throws -> SelfHostedInbox {
+            await server.base.newClient()
+            let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+            let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+            await model.signIn(username:"fixture",password:"synthetic-only")
+            try #require(model.status == .ready,"sign-in scenario \(scenario)")
+            model.setMailboxEditsEnabled(true)
+            await model.showCountIdentities()
+            await model.showCounts(for:try #require(model.identityCounts.options.first { $0.kind == .address },"scenario \(scenario)"))
+            await model.showIdentityMail(.drafts)
+            await model.openComposition(try #require(model.identityCounts.mail?.rows.first))
+            return model
+        }
+        if ["changedRevision","changedSchema","authExpired"].contains(scenario) { await server.set("multiple") }
+        let model = try await open(), window = model.composition.windowID
+        #expect(model.composition.state == .unavailable)
+        #expect(model.composition.selection == nil)
+        if ["wrongOwner","wrongSender","wrongRow","badRole","staleDetail","readyOnly","oldSchema","foreignMode",
+            "foreignSelection","mismatchMetadata","wrongConflict","malformed"].contains(scenario) {
+            #expect(model.failedRecovery.phase == .idle, "scenario \(scenario)")
+            let counts = await server.tally()
+            #expect(counts[0] == 0 && counts[2] == 0 && counts[5] == 0)
+            if ["wrongConflict","malformed"].contains(scenario) { #expect(counts[4] == 0 && counts[3] == 0 && counts[1] == 0) }
+            if ["wrongOwner","wrongSender","wrongRow","badRole","staleDetail","readyOnly"].contains(scenario) { #expect(counts[1] == 0) }
+            #expect(try store.pending() == nil)
+            continue
+        }
+        if scenario == "uploading" {
+            #expect(model.failedRecovery.phase == .uploading && model.failedRecovery.items.isEmpty)
+            model.selectFailedRecoveryFile("failed-one",window:window)
+            await model.confirmFailedRecovery(window:window)
+            #expect(await server.tally()[0] == 0)
+            #expect(try store.pending() == nil)
+            continue
+        }
+        try #require(model.failedRecovery.phase == .choose,"scenario \(scenario)")
+        #expect(model.failedRecovery.items.count == (["single","clearBadReady","lost"].contains(scenario) ? 1 : 2))
+        model.selectFailedRecoveryFile("ready-one",window:window)
+        #expect(model.failedRecovery.phase == .choose)
+        model.selectFailedRecoveryFile("failed-one",window:window)
+        try #require(model.failedRecovery.phase == .review)
+        #expect(await server.tally()[0] == 0)
+        #expect(try store.pending() == nil)
+        switch scenario {
+        case "cancel":
+            model.cancelFailedRecoveryReview(window:window)
+            await model.confirmFailedRecovery(window:window)
+            #expect(model.failedRecovery.phase == .cancelled)
+        case "changedRevision":
+            await server.set("changedRevision")
+            await model.confirmFailedRecovery(window:window)
+            #expect(model.failedRecovery.phase == .blocked)
+        case "changedSchema":
+            await server.changeSchema()
+            await model.confirmFailedRecovery(window:window)
+            #expect(model.failedRecovery.phase == .blocked)
+        case "staleGrant":
+            model.setMailboxEditsEnabled(false)
+            await model.confirmFailedRecovery(window:window)
+        case "staleRow":
+            await model.showIdentityMail(.drafts)
+            await model.confirmFailedRecovery(window:window)
+        case "authExpired":
+            await server.set("authExpired")
+            await model.confirmFailedRecovery(window:window)
+            #expect(model.status != .ready)
+        case "held":
+            let operation = Task { await model.confirmFailedRecovery(window:window) }
+            for _ in 0..<250 {
+                if await server.held != nil { break }
+                try await Task.sleep(for:.milliseconds(4))
+            }
+            try #require(await server.held != nil)
+            let proof = try #require(try store.pending())
+            model.closeComposition(windowID:window)
+            await server.release()
+            await operation.value
+            #expect(try store.pending() == proof)
+            let next = try await open()
+            #expect(next.failedRecovery.phase == .unknown && next.composition.selection == nil)
+            await next.lookupFailedRecovery(window:next.composition.windowID)
+            #expect(next.failedRecovery.phase == .finished && next.failedRecovery.remainingCount == 1)
+            #expect(try store.pending() == nil)
+            let counts = await server.tally()
+            #expect(counts[0] == 1 && counts[2] == 1)
+            continue
+        default:
+            await model.confirmFailedRecovery(window:window)
+        }
+        if ["cancel","changedRevision","changedSchema","staleGrant","staleRow","authExpired"].contains(scenario) {
+            #expect(await server.tally()[0] == 0)
+            #expect(try store.pending() == nil)
+            continue
+        }
+        #expect(await server.tally()[0] == 1)
+        if scenario == "lost" {
+            let proof = try #require(try store.pending())
+            #expect(model.failedRecovery.phase == .unknown)
+            model.closeComposition(windowID:window)
+            let next = try await open()
+            #expect(next.failedRecovery.phase == .unknown && next.composition.selection == nil)
+            #expect(try store.pending() == proof)
+            // The server now reports a ready draft, but a locally ambiguous
+            // logical removal blocks both editor and other mutation paths.
+            await next.openCreation()
+            #expect(next.creation.phase == .blocked)
+            let files = next.draftFiles.id
+            await next.openDraftFiles(try #require(next.identityCounts.mail?.rows.first),window:files)
+            #expect(next.draftFiles.phase == .blocked)
+            next.closeDraftFiles(files)
+            #if FLAREMAIL_REAL_V2
+            await next.probeRealSend(window:next.composition.windowID)
+            #expect(next.realSend.phase == .idle)
+            #endif
+            await next.confirmFailedRecovery(window:next.composition.windowID)
+            #expect(await server.tally()[0] == 1)
+            await next.lookupFailedRecovery(window:next.composition.windowID)
+            #expect(next.failedRecovery.phase == .finished && next.failedRecovery.remainingCount == 0)
+            #expect(await server.tally()[2] == 1)
+        } else {
+            #expect(model.failedRecovery.phase == .finished)
+            #expect(model.failedRecovery.remainingCount == (["single","clearBadReady"].contains(scenario) ? 0 : 1))
+            #expect(model.composition.selection == nil && model.composition.state == .unavailable)
+            await model.confirmFailedRecovery(window:window)
+            #expect(await server.tally()[0] == 1)
+            model.closeComposition(windowID:window)
+            let next = try await open()
+            if scenario == "multiple" {
+                #expect(next.failedRecovery.phase == .choose && next.failedRecovery.items.map(\.id) == ["failed-two"])
+                next.selectFailedRecoveryFile("failed-two",window:next.composition.windowID)
+                await next.confirmFailedRecovery(window:next.composition.windowID)
+                #expect(next.failedRecovery.phase == .finished && next.failedRecovery.remainingCount == 0)
+                #expect(await server.tally()[0] == 2)
+            } else if scenario == "clearBadReady" {
+                #expect(next.composition.state == .unavailable && next.composition.selection == nil && next.failedRecovery.phase == .idle)
+            } else {
+                #expect(next.composition.state == .editing && next.composition.selection != nil)
+            }
+        }
+        let counts = await server.tally()
+        #expect(try store.pending() == nil && counts[5] == 0)
+    }
+}
+#endif
 #endif

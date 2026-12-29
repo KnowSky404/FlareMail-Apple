@@ -313,4 +313,94 @@ private func signed(_ recorder: RecoveryRecorder, origin: SelfHostedOrigin = ori
     #expect(try store.pending() == handoff.receipt.proof)
     #expect(await recorder.tally() == [2,1,0,0])
 }
+
+@Test @MainActor func failedRecoveryActualSelectionConflictRetentionBoundary() throws {
+    let scope = try current()
+    let transport = Recovery.ConflictTransport.self
+    let url = origin.url.appending(path:transport.path)
+    var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
+    request.httpMethod = "POST"
+    request.httpBody = try bytes(["ownerUserId":scope.owner,"target":scope.target.fields])
+    request.setValue(origin.url.absoluteString,forHTTPHeaderField:"Origin")
+    request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+    request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+    let headers = ["Content-Type":"application/json","Cache-Control":"private, no-store","Content-Length":"16384"]
+    func response(_ code: Int = 409,_ h: [String:String] = headers,_ u: URL = url) throws -> HTTPURLResponse {
+        try #require(HTTPURLResponse(url:u,statusCode:code,httpVersion:"HTTP/1.1",headerFields:h))
+    }
+    let valid = try response()
+    #expect(transport.permits(request,response:valid,origin:origin))
+    let exact = Data(#"{"ok":false,"error":{"code":"COMPOSITION_CONFLICT","message":"邮件、身份、附件或草稿版本不可用，请重新核对。"},"requestId":"fixture"}"#.utf8)
+    #expect(transport.checkedBody(exact) == exact)
+    for data in [Data(),Data(repeating:32,count:16385),Data([0xef,0xbb,0xbf])+exact,
+                 Data(String(decoding:exact,as:UTF8.self).replacingOccurrences(of:"COMPOSITION_CONFLICT",with:"PERMISSION_DENIED").utf8),
+                 Data(String(decoding:exact,as:UTF8.self).replacingOccurrences(of:#""ok":false"#,with:#""ok":false,"ok":false"#).utf8),
+                 Data(String(decoding:exact.dropLast(),as:UTF8.self).appending(",}").utf8)] {
+        #expect(transport.checkedBody(data).isEmpty)
+    }
+    for status in [200,400,401,403,404,503] { #expect(try !transport.permits(request,response:response(status),origin:origin)) }
+    for change in [["Content-Length":"16385"],["Content-Type":"text/html"],["Cache-Control":"public, no-store"],
+                   ["Cache-Control":"private"],["Content-Range":"bytes 1-2/4"]] {
+        #expect(try !transport.permits(request,response:response(409,headers.merging(change){_,b in b}),origin:origin))
+    }
+    #expect(try !transport.permits(request,response:response(409,headers,origin.url.appending(path:"/other")),origin:origin))
+    for bad in ["https://foreign.invalid/api/workspace/composition/v1/selection",
+                "https://failed-recovery-session.invalid:9443/api/workspace/composition/v1/selection?extra=1",
+                "https://failed-recovery-session.invalid:9443/api/workspace/composition/v1/%73election",
+                "https://failed-recovery-session.invalid:9443/api/workspace/composition/v1/preview"] {
+        var changed = request;changed.url = URL(string:bad)!
+        #expect(try !transport.permits(changed,response:response(409,headers,changed.url!),origin:origin))
+    }
+    var changed = request;changed.httpMethod = "GET"
+    #expect(!transport.permits(changed,response:valid,origin:origin))
+    changed = request;changed.setValue("legacy",forHTTPHeaderField:"Idempotency-Key")
+    #expect(!transport.permits(changed,response:valid,origin:origin))
+    changed = request;changed.setValue("https://other.invalid",forHTTPHeaderField:"Origin")
+    #expect(!transport.permits(changed,response:valid,origin:origin))
+    changed = request;changed.httpBody = try bytes(["ownerUserId":scope.owner,"target":["entityKind":"message","folder":"sent","id":"draft-1","addressId":"address","domainId":"domain"]])
+    #expect(!transport.permits(changed,response:valid,origin:origin))
+
+    let mode = Recovery.ModeProbe.request(origin)
+    try Recovery.ModeProbe.inspect(mode,origin:origin)
+    #expect(try Recovery.ModeProbe.parse(envelope(["version":1,"ownerUserId":scope.owner,"schemaVersion":56,"mode":"real-v2"]),owner:scope.owner) == 56)
+    for invalid in [52 as Any,57,true,"56"] {
+        #expect(throws:(any Error).self) {
+            try Recovery.ModeProbe.parse(envelope(["version":1,"ownerUserId":scope.owner,"schemaVersion":invalid,"mode":"real-v2"]),owner:scope.owner)
+        }
+    }
+}
+
+@Test func failedRecoveryActiveDetailBoundedRouteAndHeaders() throws {
+    let transport = Recovery.ActiveDetailTransport.self
+    let url = origin.url.appending(path:"/api/workspace/drafts/draft-1").appending(queryItems:[.init(name:"active",value:"1")])
+    let request = URLRequest(url:url)
+    #expect(transport.handles(request))
+    try transport.inspect(request,origin:origin)
+    let headers = ["Content-Type":"application/json","Cache-Control":"private, no-store","Content-Length":"524288"]
+    let response = try #require(HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers))
+    try transport.validateSuccess(response,request:request)
+    for fields in [["Content-Length":"524289"],["Content-Type":"text/html"],["Cache-Control":"public, no-store"],["Cache-Control":"private"],
+                   ["Content-Range":"bytes 1-2/3"]] {
+        let other = try #require(HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers.merging(fields){_,b in b}))
+        #expect(throws:(any Error).self) { try transport.validateSuccess(other,request:request) }
+    }
+    let error = try #require(HTTPURLResponse(url:url,statusCode:409,httpVersion:"HTTP/1.1",headerFields:headers))
+    #expect(throws:(any Error).self) { try transport.validateSuccess(error,request:request) }
+    for bad in ["https://failed-recovery-session.invalid:9443/api/workspace/drafts/draft-1?active=1&active=1",
+                "https://failed-recovery-session.invalid:9443/api/workspace/drafts/draft-1?active=2",
+                "https://failed-recovery-session.invalid:9443/api/workspace/drafts/%64raft-1?active=1",
+                "https://foreign.invalid/api/workspace/drafts/draft-1?active=1"] {
+        let candidate = URLRequest(url:URL(string:bad)!)
+        #expect(transport.handles(candidate))
+        #expect(throws:(any Error).self) { try transport.inspect(candidate,origin:origin) }
+    }
+    for old in ["/api/workspace/drafts/draft-1","/api/workspace/drafts/draft-1/text","/api/workspace/mailbox"] {
+        #expect(!transport.handles(URLRequest(url:origin.url.appending(path:old))))
+    }
+    var bad = request;bad.httpMethod = "POST"
+    #expect(throws:(any Error).self) { try transport.inspect(bad,origin:origin) }
+    bad = request;bad.setValue("bytes=0-1",forHTTPHeaderField:"Range")
+    #expect(throws:(any Error).self) { try transport.inspect(bad,origin:origin) }
+}
+
 #endif

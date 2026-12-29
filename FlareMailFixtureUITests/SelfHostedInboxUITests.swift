@@ -2256,7 +2256,7 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
                                                   enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false,
-                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false, realSend: String? = nil, adoptedFiles: Bool = false) throws -> XCUIApplication {
+                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false, realSend: String? = nil, adoptedFiles: Bool = false, failedRecovery: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         if singleReply { app.launchArguments.append("--fixture-single-reply") }
         if readerReply { app.launchArguments.append("--fixture-reader-reply") }
@@ -2264,6 +2264,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         if unifiedCompose { app.launchArguments.append("--fixture-unified-compose") }
         if forwardCopy { app.launchArguments.append("--fixture-forward-copy") }
         if adoptedFiles { app.launchArguments.append("--fixture-adopted-draft-files") }
+        if failedRecovery { app.launchArguments.append("--fixture-failed-recovery") }
         if let realSend {
             app.launchArguments += ["--fixture-real-send-v2",UUID().uuidString]
             if !realSend.isEmpty { app.launchArguments.append(realSend) }
@@ -2715,6 +2716,57 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(revealEditDraftControl(app,button) ? button : nil)
         XCTAssertTrue(button.isEnabled)
         button.tap()
+    }
+
+    @MainActor func testFailedDraftAttachmentExplicitRecoveryAndReopen() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,failedRecovery:true)
+        selectWorkspaceTab(app,"Mail")
+        for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-drafts","dc-open"] {
+            try compositionTap(app,id)
+        }
+        let choice = app.buttons["failed-file-choice-failed-fixture"]
+        func choose() throws {
+            XCTAssertTrue(choice.waitForExistence(timeout:8))
+            _ = try XCTUnwrap(revealEditDraftControl(app,choice) ? choice : nil)
+            choice.tap()
+            XCTAssertFalse(app.textFields["dc-subject"].exists || app.buttons["Send"].exists)
+        }
+        func closeAndRefresh() throws {
+            try compositionTap(app,"dc-close")
+            let refresh = app.buttons["Refresh messages"]
+            _ = try XCTUnwrap(refresh.waitForExistence(timeout:8) ? refresh : nil)
+            refresh.tap()
+            try compositionTap(app,"dc-open")
+        }
+        try choose()
+        try compositionTap(app,"failed-file-cancel")
+        XCTAssertTrue(app.staticTexts["failed-file-cancelled"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["failed-file-confirm"].exists)
+        try closeAndRefresh()
+        try choose()
+        let review = XCTAttachment(screenshot:app.screenshot())
+        review.name = "Failed attachment — explicit logical remove"
+        review.lifetime = .keepAlways
+        add(review)
+        try compositionTap(app,"failed-file-confirm")
+        let lookup = app.buttons["failed-file-lookup"]
+        XCTAssertTrue(lookup.waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["failed-file-confirm"].exists || app.textFields["dc-subject"].exists)
+        try closeAndRefresh()
+        XCTAssertTrue(lookup.waitForExistence(timeout:8))
+        try compositionTap(app,"failed-file-lookup")
+        XCTAssertTrue(app.staticTexts["failed-file-finished"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["failed-file-confirm"].exists || app.textFields["dc-subject"].exists || app.buttons["Send"].exists)
+        let result = XCTAttachment(screenshot:app.screenshot())
+        result.name = "Failed attachment — verified metadata-only result"
+        result.lifetime = .keepAlways
+        add(result)
+        try closeAndRefresh()
+        let subject = app.textFields["dc-subject"]
+        _ = try XCTUnwrap(revealEditDraftControl(app,subject) ? subject : nil)
+        XCTAssertEqual(subject.value as? String,"Draft")
+        XCTAssertFalse(app.buttons["failed-file-confirm"].exists)
+        try compositionTap(app,"dc-close")
     }
 
     @MainActor func testCompositionEditReviewAndSave() throws {

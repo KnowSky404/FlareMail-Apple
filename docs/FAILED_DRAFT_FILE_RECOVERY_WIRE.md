@@ -1,4 +1,4 @@
-# Definitely failed historical draft attachment · dormant typed wire
+# Definitely failed historical draft attachment · typed recovery
 
 This source-only Core tranche mirrors the independent backend recovery
 contract at FlareMail main
@@ -6,9 +6,10 @@ contract at FlareMail main
 [server recovery selection and abandon](https://github.com/KnowSky404/FlareMail/blob/2df1f8c813ab5b78ee3cd13940b0ef35e07e765c/src/lib/server/workspace/failed-draft-file-recovery.ts),
 [HTTP route](https://github.com/KnowSky404/FlareMail/tree/2df1f8c813ab5b78ee3cd13940b0ef35e07e765c/src/routes/api/workspace/composition/v1/attachments/recovery)
 and [F4C.1 / F4C.2A](https://github.com/KnowSky404/FlareMail/blob/2df1f8c813ab5b78ee3cd13940b0ef35e07e765c/docs/specs/web-real-send-compatibility.md).
-The pure wire was merged in #126; the following dormant session tranche
-adds only typed recovery transport and its scoped ledger wrapper. No app
-model, UI, feature configuration or live service is enabled.
+The pure wire and scoped session transport were merged in #126/#127.
+This coordinator and UI tranche connects those methods under the existing
+self-hosted internal profile; no feature configuration or live deployment
+is changed.
 
 ## Contract and limits
 
@@ -113,27 +114,67 @@ cancellation. At most one recovery abandon is in flight on its session actor;
 under REAL_V2 the actor also blocks overlapping real confirmation. No
 automatic retry, fallback, physical object access or delete exists here.
 
-**Model/UI integration remains unimplemented.** The future coordinator must
-serialize this marker against normal file, text, create, filing and real-send
-admission in both directions across current windows, rebuild current scope
-from actual authenticated schema/directory/row/Owner, and maintain its own
-operation locks and current grants throughout async transitions. All other
-draft changes still require their own independent server/ready-file checks.
-A `clear` result cannot establish ready file integrity or permit sending.
-No physical R2 cleanup, upload cancellation, re-upload, actual mail,
-production/PRE, signature or TestFlight is included. The new session tests
-use a synthetic injected exchange and actual isolated local ledger metadata;
-no real endpoint or URLSession is called.
+## Current native coordinator and UI
+
+* In an explicitly opened ordinary managed-address Drafts row, a strict
+  normal composition selection remains the first path. Only the exact
+  documented COMPOSITION_CONFLICT response can initiate investigation.
+  The actual URLSession loader retains this one bounded (16 KiB) strict
+  same-origin draft selection POST 409 JSON response only with private,
+  no-store and no range; every other selection error stays status-only.
+  Malformed error bodies are discarded. Before showing a recovery choice, the authenticated owner-bound
+  GET /api/workspace/send-mode must identify schema 53–56, the
+  current managed directory must match, and the exact active detail
+  GET /api/workspace/drafts/:id?active=1 must independently verify the
+  active v1 receipt, sender, row timestamp, text and recipient shape, safe
+  attachment metadata and at least one genuinely failed or uploading row.
+  The typed recovery selection must match that evidence (body generation,
+  attachment counter, ready count, failed IDs/names/types/sizes and status).
+  The existing exact active-detail GET now streams the same 512 KiB limit,
+  with the backend's private/no-store JSON contract, same URL and no range;
+  other legacy GET routes remain unchanged. Generic errors,
+  missing/foreign/unsafe detail, or ready-only detail never
+  expose the recovery UI. No contents from the detail are retained.
+* One explicitly selected failed item opens an in-memory confirmation;
+  cancelling consumes the selection and requires a fresh Drafts open. The
+  confirmation checks the original authentication epoch, row/page, edit
+  grant, controller generation, current directory/schema and fresh active
+  detail and recovery selection. The shared MainActor admission checks
+  other active/pending text, file, creation, filing/restore, and real-send
+  proof before reserving the exact owner/origin proof. Existing normal
+  draft mutation routes consult this ledger in reverse, with a same-draft
+  lock for text/file/send and a conservative owner-wide lock for creation
+  and filing where their exact destination may be unknown. No unrelated
+  owner is blocked. Draft file and creation preview epochs are invalidated
+  upon reservation.
+* A lost acknowledgement, closing, or revoking access after reservation
+  leaves the opaque marker. Reopening the actual same managed draft
+  prioritizes the exact pending marker over ordinary editing and offers only
+  explicit receipt lookup; outdated or mismatched schema/owner/identity,
+  expired receipt or changed readback leaves it locked. There is no retry,
+  reconstruction of an abandon from stored proof, or background operation.
+* A successful readback settles the marker and shows a metadata-only result.
+  More failed rows require a fresh selection of the current Drafts row for
+  each separate action. Even a clear result cannot create an editor, permit
+  upload or send, or assert ready objects exist. Close, refresh and explicitly
+  reopen the managed draft; the normal selection uses strict raw parsing
+  and independently verifies ready objects. Earlier unsaved local text cannot
+  be overwritten by an attachment-recovery result.
+* No physical R2 cleanup, upload cancellation, re-upload, actual mail,
+  production/PRE, signature or TestFlight is included. Host tests and opt-in
+  simulator fixture use synthetic data and an isolated temporary ledger.
+  An opt-in local TLS fixture (scripts/test_loopback_tls.py --failed-recovery)
+  tests the actual URLSession bounded loader with a dedicated loopback-only
+  certificate; no live service or trust settings are changed. Ordinary and real-v2 build flags remain unchanged.
 
 ## 简体中文
 
-本批补充独立会话传输和精确 Owner／实例的现有账本封装，尚未接入产品界面及模型，对齐服务端 schema
-53–56 的历史**明确失败**附件恢复契约。仅在已核验的当前受管草稿行明确选择，
-请求中只有准确 Owner、草稿和身份。若有任何上传中附件则不提供可取消选项。
-选择一条明确失败的附件后，必须再核实同一份完整恢复元数据并明确确认，
-由未来集成层调用 Store 持久预留唯一操作，传输层核验同一预留并消费一次性 handoff，才可执行一次 POST。结果不确定时仅可用
-原操作 ID 和 SHA-256 查询既有附件移除回执，不重试或回退。严格核对回执及
-当前恢复元数据后仅确认失败行逻辑取消；其余元数据、正文版本和 ready 数量
-必须保持不变，`clear` 不代表真实附件对象有效或可编辑/发送。持久证明只含
-必要标识与元数据摘要，不保留文件名、正文、密送或附件内容。后续需单独集成
-统一操作锁、访问授权及界面；本批固定传输仅用合成注入测试，无真实网络操作。
+本批已将既有 schema 53–56 失败附件协议及独立回执账本接入当前受管身份的草稿编辑入口。
+仅在用户明确打开未搜索的草稿、普通选择返回确切冲突、当前认证模式及严格活跃详情都核验通过，
+并有明确失败或正在上传的安全文件元数据时，才显示恢复内容。上传中只读。
+显式选择一条失败记录，核对后单次提交逻辑移除；取消无更改。再次确认前重新核对认证代次、
+目录、草稿行、当前会话授权与完整恢复元数据。与正文、附件、创建、归类、恢复和发送变更共享操作准入，
+避免不同窗口重复修改。结果未知仍保留原操作的最小持久证明，重新打开同一草稿后只查询原回执。
+明确核对成功后也仅确认失败条目逻辑移除，不自动打开编辑器、不发送、不物理删除或重传。
+即使无失败条目，也须关闭刷新并显式重新打开当前草稿，由严格普通选择重新核验正文及附件。
+无真实网络、生产部署、邮件发送或 TestFlight 操作。

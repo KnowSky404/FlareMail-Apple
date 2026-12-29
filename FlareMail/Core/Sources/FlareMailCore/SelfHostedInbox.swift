@@ -2020,6 +2020,9 @@ public final class SelfHostedInbox {
                 route = .createLookup(existing)
             } else {
                 guard !pending && creation.pendingProof == nil else { creation.phase = .blocked; return }
+                #if !FLAREMAIL_DRAFT_SIMULATION
+                guard failedRecoveryAllowsEdit(dir.owner,nil) else { creation.phase = .blocked; return }
+                #endif
                 let response = try await session.compose(.createSenders)
                 try check()
                 guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
@@ -2068,6 +2071,9 @@ public final class SelfHostedInbox {
                 }
                 #if FLAREMAIL_DRAFT_SIMULATION
                 try authorizeSimulationEdit(dir.owner,draft:nil,epoch:simulationEpoch)
+                #endif
+                #if !FLAREMAIL_DRAFT_SIMULATION
+                guard failedRecoveryAllowsEdit(dir.owner,nil) else { creation.phase = .blocked; return }
                 #endif
                 try ledger.reserve(proof)
                 creation.pendingProof = proof
@@ -2469,6 +2475,9 @@ public final class SelfHostedInbox {
     }
 
     private func filesAllowEdit(_ owner: String, _ draftID: String) -> Bool {
+        #if !FLAREMAIL_DRAFT_SIMULATION
+        guard failedRecoveryAllowsEdit(owner,draftID) else { return false }
+        #endif
         #if FLAREMAIL_REAL_V2
         guard noPendingRealSendForDraft(owner,draftID) else { return false }
         #endif
@@ -2479,6 +2488,9 @@ public final class SelfHostedInbox {
     }
 
     private func canManageFiles(_ source: Composition.Source) -> Bool {
+        #if !FLAREMAIL_DRAFT_SIMULATION
+        guard failedRecoveryAllowsEdit(source.owner,source.target.id) else { return false }
+        #endif
         #if FLAREMAIL_REAL_V2
         guard noPendingRealSendForDraft(source.owner,source.target.id) else { return false }
         #endif
@@ -3042,6 +3054,201 @@ public final class SelfHostedInbox {
         }
     }
 
+    #if !FLAREMAIL_DRAFT_SIMULATION
+    public private(set) var failedRecovery = FailedDraftRecoveryPresentation()
+    private enum FailedRecoveryOpen: Error { case incompleteCandidate }
+
+    private func failedRecoveryStore(_ owner: String) throws -> FailedDraftFileRecovery.Store {
+        try .init(origin:origin,owner:owner,root:compositionRoot)
+    }
+
+    // MainActor admission: no suspension between all ledger checks and
+    // reserve. Existing file/text/send operations use the exact draft gate;
+    // create and filing have no reliable draft ID and use the owner gate.
+    private func failedRecoveryAllowsEdit(_ owner: String,_ draftID: String?) -> Bool {
+        do {
+            guard let proof = try failedRecoveryStore(owner).pending() else { return true }
+            return draftID.map { !RealSendWire.exact($0,proof.draftID) } ?? false
+        } catch { return false }
+    }
+
+    private func failedRecoveryMutationFree(_ scope: FailedDraftFileRecovery.Scope) -> Bool {
+        let owner = scope.owner,id = scope.target.id
+        #if FLAREMAIL_REAL_V2
+        guard noPendingRealSendForDraft(owner,id) else { return false }
+        #endif
+        guard !liveTextOperation(creationKey(owner),id:id),noPendingFiling(owner),
+              !filingWindowsHere().contains(where:{ !$0.filingEditors.isEmpty }) else { return false }
+        do {
+            return try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:compositionRoot).load() == nil &&
+                OperationLedger<CompositionProof>(origin:origin.url,owner:owner,root:compositionRoot).load()?.draftID != id &&
+                fileLedger(owner).load()?.draftID != id &&
+                (OperationLedger<OrganizationProof>(origin:origin.url,owner:owner,root:organizationRoot).load()?.action.catalogOnly ?? true) &&
+                RestoreLedger(origin:origin.url,owner:owner,root:restoreRoot ?? organizationRoot).load() == nil
+        } catch { return false }
+    }
+
+    private struct RecoveryOpening {
+        let window,stamp,connection,grant: UUID
+        let source: Composition.Source
+    }
+
+    private func recoveryOpening(_ window: UUID,stamp: UUID? = nil) -> RecoveryOpening? {
+        guard composition.windowID == window,stamp.map({ $0 == composition.stamp }) ?? true,
+              composition.state == .unavailable,composition.selection == nil,let source = composition.source,
+              source.target.entityKind == "draft",source.createdBinding == nil,source.readerBinding == nil,
+              source.archive == nil,compositionCurrent(source),mailboxEditsEnabled else { return nil }
+        return .init(window:window,stamp:composition.stamp,connection:generation,grant:fixtureTriageScope,source:source)
+    }
+
+    private func recoveryCurrent(_ opening: RecoveryOpening) -> Bool {
+        guard let now = recoveryOpening(opening.window,stamp:opening.stamp),
+              now.connection == opening.connection,now.grant == opening.grant,
+              now.source.token == opening.source.token,now.source.page == opening.source.page,
+              now.source.target == opening.source.target,RealSendWire.exact(now.source.owner,opening.source.owner),
+              RealSendWire.exact(now.source.date,opening.source.date),!Task.isCancelled else { return false }
+        return true
+    }
+
+    private func recoveryScope(_ opening: RecoveryOpening,epoch: UUID) async throws -> FailedDraftFileRecovery.Scope {
+        guard recoveryCurrent(opening) else { throw CancellationError() }
+        let schema = try await session.failedFileRecoverySchema(owner:opening.source.owner,sessionEpoch:epoch)
+        guard recoveryCurrent(opening) else { throw CancellationError() }
+        let directory = try await session.organizationDirectory()
+        guard recoveryCurrent(opening),try await session.failedFileRecoverySessionEpoch() == epoch,
+              recoveryCurrent(opening) else { throw CancellationError() }
+        return try .init(origin:origin,schemaVersion:schema,generation:opening.connection,grant:opening.grant,
+                         source:opening.source,directoryBytes:directory)
+    }
+
+    private func readFailedRecovery(_ opening: RecoveryOpening,scope: FailedDraftFileRecovery.Scope,
+                                    epoch: UUID) async throws -> FailedDraftFileRecovery.Selection {
+        guard recoveryCurrent(opening),failedRecoveryMutationFree(scope),failedRecoveryAllowsEdit(scope.owner,nil) else { throw CancellationError() }
+        let detail = try await session.readServerDrafts(.active(id:scope.target.id))
+        guard recoveryCurrent(opening) else { throw CancellationError() }
+        let evidence = try FailedDraftFileRecovery.IncompleteDetail.parse(detail,source:opening.source,scope:scope)
+        let selection = try await session.readFailedDraftFileSelection(.init(scope:scope),current:scope,sessionEpoch:epoch,
+            isCurrent:{ self.recoveryCurrent(opening) && self.failedRecoveryMutationFree(scope) && self.failedRecoveryAllowsEdit(scope.owner,nil) })
+        guard recoveryCurrent(opening),evidence.matches(selection),
+              try await recoveryScope(opening,epoch:epoch) == scope,
+              recoveryCurrent(opening),failedRecoveryMutationFree(scope),failedRecoveryAllowsEdit(scope.owner,nil)
+        else { throw PREPasswordSession.Failure.invalidResponse }
+        return selection
+    }
+
+    private func openFailedRecovery(window: UUID,stamp: UUID) async {
+        guard let opening = recoveryOpening(window,stamp:stamp),failedRecovery.phase == .idle else { return }
+        // Do not expose a recovery UI until both positive active-detail
+        // evidence and the exact typed recovery selection have succeeded.
+        do {
+            let epoch = try await session.failedFileRecoverySessionEpoch()
+            let scope = try await recoveryScope(opening,epoch:epoch)
+            let selection = try await readFailedRecovery(opening,scope:scope,epoch:epoch)
+            guard recoveryCurrent(opening) else { return }
+            failedRecovery.context = scope
+            failedRecovery.sessionEpoch = epoch
+            failedRecovery.selection = selection
+            failedRecovery.items = selection.failed.map(FailedDraftRecoveryPresentation.Item.init)
+            failedRecovery.phase = selection.status == .uploading ? .uploading : .choose
+        } catch {
+            if !retired, !(await session.authenticated) { await signOut() }
+        }
+    }
+
+    public func selectFailedRecoveryFile(_ id: String,window: UUID) {
+        guard let opening = recoveryOpening(window),recoveryCurrent(opening),failedRecovery.phase == .choose,
+              let scope = failedRecovery.context,let selection = failedRecovery.selection,
+              failedRecovery.items.contains(where:{ RealSendWire.exact($0.id,id) }),
+              failedRecoveryMutationFree(scope),failedRecoveryAllowsEdit(scope.owner,nil) else { return }
+        do {
+            let review = try selection.review(attachmentID:id,current:scope)
+            failedRecovery.selection = nil
+            failedRecovery.review = review
+            failedRecovery.chosen = .init(review.selected)
+            failedRecovery.phase = .review
+        } catch { failedRecovery = .init(); failedRecovery.phase = .blocked }
+    }
+
+    public func cancelFailedRecoveryReview(window: UUID) {
+        guard recoveryOpening(window) != nil,failedRecovery.phase == .review else { return }
+        failedRecovery.review?.cancel()
+        failedRecovery = .init()
+        // The one-use choice was consumed. Don't reuse old evidence.
+        failedRecovery.phase = .cancelled
+    }
+
+    public func confirmFailedRecovery(window: UUID) async {
+        guard let opening = recoveryOpening(window),recoveryCurrent(opening),failedRecovery.phase == .review,
+              let previous = failedRecovery.context,let previousEpoch = failedRecovery.sessionEpoch,
+              let review = failedRecovery.review else { return }
+        failedRecovery.phase = .submitting
+        failedRecovery.review = nil
+        failedRecovery.items = []; failedRecovery.chosen = nil
+        var reserved = false
+        defer { review.cancel() }
+        do {
+            let epoch = try await session.failedFileRecoverySessionEpoch()
+            guard epoch == previousEpoch else { throw CancellationError() }
+            let scope = try await recoveryScope(opening,epoch:epoch)
+            guard scope == previous else { throw CancellationError() }
+            let fresh = try await readFailedRecovery(opening,scope:scope,epoch:epoch)
+            let store = try failedRecoveryStore(scope.owner)
+            let confirmation = try review.confirm(current:scope,fresh:fresh) { proof in
+                guard self.recoveryCurrent(opening),self.failedRecoveryMutationFree(scope),
+                      self.failedRecoveryAllowsEdit(scope.owner,nil) else { throw PREPasswordSession.Failure.denied }
+                try store.reserve(proof)
+                reserved = true
+                let key = creationKey(scope.owner)
+                Self.fileEpochs[key] = UUID(); Self.creationEpochs[key] = UUID()
+                Self.draftDownloadOwners.invalidate(key)
+            }
+            let receipt = try await session.abandonFailedDraftFile(confirmation,current:scope,sessionEpoch:epoch,store:store,
+                isCurrent:{ self.recoveryCurrent(opening) && self.failedRecoveryMutationFree(scope) })
+            try await finishFailedRecovery(receipt,opening:opening,scope:scope,epoch:epoch,store:store)
+        } catch { await failedRecoveryError(opening,prior:reserved) }
+    }
+
+    public func lookupFailedRecovery(window: UUID) async {
+        guard let opening = recoveryOpening(window),recoveryCurrent(opening),failedRecovery.phase == .unknown,
+              !failedRecovery.expired else { return }
+        failedRecovery.phase = .checking
+        do {
+            let epoch = try await session.failedFileRecoverySessionEpoch()
+            let scope = try await recoveryScope(opening,epoch:epoch)
+            let store = try failedRecoveryStore(scope.owner)
+            guard let proof = try store.pending(),proof.matches(scope) else { throw PREPasswordSession.Failure.denied }
+            guard proof.current else { failedRecovery.expired = true; failedRecovery.phase = .unknown; return }
+            guard failedRecoveryMutationFree(scope) else { throw PREPasswordSession.Failure.denied }
+            let receipt = try await session.lookupFailedDraftFileReceipt(.init(proof:proof,scope:scope),current:scope,sessionEpoch:epoch,store:store,
+                isCurrent:{ self.recoveryCurrent(opening) && self.failedRecoveryMutationFree(scope) })
+            try await finishFailedRecovery(receipt,opening:opening,scope:scope,epoch:epoch,store:store)
+        } catch { await failedRecoveryError(opening,prior:true) }
+    }
+
+    private func finishFailedRecovery(_ receipt: FailedDraftFileRecovery.Receipt,opening: RecoveryOpening,
+                                      scope: FailedDraftFileRecovery.Scope,epoch: UUID,store: FailedDraftFileRecovery.Store) async throws {
+        guard try await recoveryScope(opening,epoch:epoch) == scope, recoveryCurrent(opening),failedRecoveryMutationFree(scope)
+        else { throw CancellationError() }
+        let result = try await session.readbackFailedDraftFile(receipt,current:scope,sessionEpoch:epoch,store:store,
+            isCurrent:{ self.recoveryCurrent(opening) && self.failedRecoveryMutationFree(scope) })
+        guard try await recoveryScope(opening,epoch:epoch) == scope,recoveryCurrent(opening),failedRecoveryMutationFree(scope)
+        else { throw CancellationError() }
+        try store.finish(result,current:scope)
+        failedRecovery = .init()
+        failedRecovery.remainingCount = result.remaining.count
+        failedRecovery.phase = .finished
+        // Do not adopt any partial metadata into the editor. Close, refresh
+        // the managed Drafts list, and explicitly open a fresh strict draft.
+    }
+
+    private func failedRecoveryError(_ opening: RecoveryOpening,prior: Bool) async {
+        if !retired, !(await session.authenticated) { await signOut(); return }
+        guard recoveryCurrent(opening) else { return }
+        failedRecovery = .init()
+        failedRecovery.phase = prior ? .unknown : .blocked
+    }
+    #endif
+
     public private(set) var composition = Composition()
     var compositionRoot: URL?
     #if FLAREMAIL_REAL_V2
@@ -3055,6 +3262,10 @@ public final class SelfHostedInbox {
     }
 
     private func closeComposition() {
+        #if !FLAREMAIL_DRAFT_SIMULATION
+        failedRecovery.review?.cancel()
+        failedRecovery = FailedDraftRecoveryPresentation()
+        #endif
         if adoptedDraftFilesActive { closeDraftFiles(draftFiles.id) }
         #if FLAREMAIL_REAL_V2
         realSend = RealSendComposer()
@@ -3381,9 +3592,15 @@ public final class SelfHostedInbox {
             try check()
             let reply = try await session.compose(.selection(source.request()))
             try check()
+            #if !FLAREMAIL_DRAFT_SIMULATION
+            if case .open = step, source.target.entityKind == "draft",source.createdBinding == nil,
+               source.readerBinding == nil,FailedDraftFileRecovery.compositionConflict(reply) {
+                throw FailedRecoveryOpen.incompleteCandidate
+            }
+            #endif
             guard reply.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
             let (dir,_) = try await directory()
-            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:source.readerBinding != nil || source.createdBinding != nil)
+            let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:source.target.entityKind == "draft" || source.readerBinding != nil || source.createdBinding != nil)
             guard previous.map({ source.createdBinding == nil ? $0 == observed : $0.exactDraftSnapshot(observed) }) ?? true else { throw PREPasswordSession.Failure.invalidResponse }
             let needsReplyCheck: Bool
             switch step {
@@ -3405,6 +3622,18 @@ public final class SelfHostedInbox {
             let (dir,own) = try await directory()
             composition.owner = dir.owner
             let ledger = try OperationLedger<CompositionProof>(origin:origin.url,owner:dir.owner,root:compositionRoot)
+            #if !FLAREMAIL_DRAFT_SIMULATION
+            if case .open = step,let source,source.target.entityKind == "draft",
+               let prior = try failedRecoveryStore(dir.owner).pending(),prior.draftID == source.target.id {
+                // An uncertain recovery takes precedence over ordinary edit,
+                // even when the server now returns a normal ready draft.
+                composition.selection = nil
+                failedRecovery.phase = .unknown
+                failedRecovery.expired = !prior.current
+                finish(.unavailable)
+                return
+            }
+            #endif
             let proof: CompositionProof
             let route: PREPasswordSession.CompositionRoute
             if source == nil || source?.target.entityKind == "draft", let existing = try ledger.load() {
@@ -3520,6 +3749,12 @@ public final class SelfHostedInbox {
             if !(await session.authenticated) { await signOut(); return }
             guard composition.stamp == stamp else { return }
             finish(pending ? .unknown : .unavailable)
+            #if !FLAREMAIL_DRAFT_SIMULATION
+            if error is FailedRecoveryOpen, let source,source.target.entityKind == "draft",
+               !pending,compositionCurrent(source) {
+                await openFailedRecovery(window:composition.windowID,stamp:stamp)
+            }
+            #endif
         }
     }
 
@@ -3578,6 +3813,9 @@ public final class SelfHostedInbox {
     }
 
     private func requireFilingReady(_ owner: String) throws {
+        #if !FLAREMAIL_DRAFT_SIMULATION
+        guard failedRecoveryAllowsEdit(owner,nil) else { throw PREPasswordSession.Failure.denied }
+        #endif
         let root = compositionRoot ?? organizationRoot
         guard mailboxEditsEnabled, filingWindowsHere().allSatisfy(\.filingWindowFree),
               try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:root).load() == nil,
@@ -3829,6 +4067,9 @@ public final class SelfHostedInbox {
                 let command = try review.command(operation: operation)
                 proof = command.1
                 try check()
+                #if !FLAREMAIL_DRAFT_SIMULATION
+                guard review.action.catalogOnly || failedRecoveryAllowsEdit(owner,nil) else { finish(.unavailable); return }
+                #endif
                 guard review.items.allSatisfy({ $0.folder != "drafts" || filesAllowEdit(owner,$0.reference) })
                 else { finish(.unavailable); return }
                 try ledger.reserve(proof)
@@ -4000,6 +4241,9 @@ public final class SelfHostedInbox {
                     let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
                     proof = try RestoreProof(row, operation: operation)
                     guard noPendingFiling(owner) else { throw PREPasswordSession.Failure.denied }
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    guard failedRecoveryAllowsEdit(owner,nil) else { throw PREPasswordSession.Failure.denied }
+                    #endif
                     try ledger.reserve(proof)
                     Self.organizationEpochs[creationKey(owner)] = UUID()
                     unresolved = true
