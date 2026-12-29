@@ -1,0 +1,86 @@
+# Typed draft lineage and durable create correlation (dormant native Core)
+
+Source snapshot: [FlareMail 9d0d3737](https://github.com/KnowSky404/FlareMail/tree/9d0d3737d2593b3dd1e77d870f815a85ca6f52fc),
+including merged #121 and #123. The actual routes and storage contract are
+[`draft-lineage-v2.md`](https://github.com/KnowSky404/FlareMail/blob/9d0d3737d2593b3dd1e77d870f815a85ca6f52fc/docs/specs/draft-lineage-v2.md),
+`src/lib/server/workspace/draft-lineage.ts`, `src/lib/server/db/draft-lineage.ts`,
+and the two v2 route handlers. These describe source, not a deployed schema.
+No project configuration, password-session transport or editor was changed.
+The existing V1 create request/receipt, 24h recovery, and schema 53–55
+compatibility remain unchanged. The new code is pure and has no network call.
+
+## Classifier: explicit current active typed draft only
+
+`DraftLineageQuery(origin:owner:generation:selection:)` takes a current valid
+typed `Composition.Selection` from the authenticated same Owner/instance and
+its actual password-session epoch. It keeps only Owner, target, revision,
+origin and epoch in memory, not the editor text/recipients/source. The future
+coordinator must hold its separate current editor/window/grant context, lock
+mutation, and discard this query/evidence as soon as that context changes.
+
+`query.request()` returns a same-origin read-only POST at
+`/api/workspace/composition/v2/draft-lineage` with exact JSON fields
+`ownerUserId,target,revision`; target is the precise five-key typed draft
+coordinates. It uses no-store, JSON, and Origin headers and an 8KiB limit.
+`query.checked(reply,currentOrigin:currentOwner:currentGeneration:currentSelection:)`
+accepts only a strict success envelope and exact fields
+`{version:1,action:"draft-lineage",ownerUserId,target,revision,kind}`.
+Errors, malformed data, foreign Owner/instance, stale target/revision/session,
+unknown enum spellings and extra fields fail closed; `unknown` is an explicit
+recognized classification, not evidence of manual composition. A valid
+`DraftLineageEvidence` rechecks the current selection/context in
+`allowsRealReview(origin:owner:generation:selection:)`. Only `manual`, `reply`
+and `forward` may proceed to independent real review; `unknown` and `replyAll`
+are held. This is a lineage gate, **not authorization to send**. Current
+server capability, exact active draft content, Bcc re-entry and explicit user
+confirmation are still independently necessary. Current older schemas classify
+origin as `unknown`; never infer or fall back to an unclassified send.
+
+## Read-only durable typed-create recovery
+
+`DraftCreationRecoveryQuery(origin:owner:generation:proof:)` accepts the
+original `CreateProof` operation/request SHA from the exact same Owner+origin
+ledger, including a valid older proof after V1 expiry. Use a fresh connected
+session epoch when necessary. The query does not turn a proof into a new
+operation or recover its body/hidden recipients.
+
+`query.request()` returns a same-origin GET
+`/api/workspace/composition/v2/create/operation`, no query or body, with the
+original `X-Composition-Operation-Id` and `X-Composition-Request-SHA256`
+headers, JSON and no-store. Its strict 8KiB success envelope data is
+`{version:1,action:"draft-lineage-create",outcome:"committed",ownerUserId,id,operationId,requestSha256,kind,draftAvailability}`.
+`query.checked(reply,currentOrigin:currentOwner:currentGeneration:currentProof:)`
+rejects malformed or mismatched responses, missing/foreign/disabled/unknown
+outcomes, `unknown` or unspecified lineage, malformed UUID4 draft IDs and
+unknown availability values. `active|not-active` is a durable observation;
+only a matching `active` evidence can yield `activeDraftID(...)` for a fresh,
+explicit typed selection. Even then it carries no current editor revision,
+sender, source metadata, or send eligibility. `not-active` must not recreate
+or reopen a draft. A 404, 409, 503, cancellation or ambiguous response does
+not prove the create was uncommitted, and does not grant any retry or a V1
+fallback. Retain only the existing scoped original operation/digest as
+appropriate. The evidence is volatile.
+
+The future native transport must make these two exact routes read-only at the
+business layer, enforce same origin and session, bounded private JSON and
+status-only errors, and keep the existing v2 no-fallback fence; neither the
+legacy generic loader nor the actual send transport is extended by this
+tranche. The coordinator must never equate durable creation correlation with
+current classifier evidence or provider acceptance/delivery.
+
+## Synthetic tests
+
+The new Core tests build exact request descriptors and strict response
+parsers, including all classifications, eligibility, historical receipts,
+active/not-active, stale/foreign scopes and malformed/bounded JSON. Synthetic
+fixtures are constructed in memory, with no credentials, source content read,
+network egress, production or PRE operation. Device and actual endpoint
+acceptance remain separate. To exercise under the existing internal flags:
+
+```sh
+scratch=$(mktemp -d /tmp/flaremail-lineage.XXXXXXXX)
+swift test --package-path FlareMail/Core --scratch-path "$scratch" \
+  --disable-sandbox --manifest-cache none --jobs 2 \
+  -Xswiftc -DFLAREMAIL_INTERNAL_FEATURE -Xswiftc -DFLAREMAIL_SELF_HOSTED \
+  --filter draftLineage
+```
