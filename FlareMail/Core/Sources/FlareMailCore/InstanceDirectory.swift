@@ -62,7 +62,7 @@ public struct InstanceProfile: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct InstanceDirectory: Codable, Equatable, Sendable {
-    public enum Failure: Error { case invalidDirectory, missingProfile, full }
+    public enum Failure: Error { case invalidDirectory, missingProfile, full, staleCredentialIntent }
     public private(set) var profiles: [InstanceProfile] = []
     public static let limit = 64
     public init() {}
@@ -167,6 +167,7 @@ public struct InstanceDirectory: Codable, Equatable, Sendable {
     public static let storageKey = "flaremail.instances.v1"
     public private(set) var directory = InstanceDirectory()
     public private(set) var unavailable = false
+    private var credentialRevisions: [UUID: UUID] = [:]
     private let defaults: UserDefaults
     private let vault: any InstancePasswordVault
 
@@ -185,6 +186,12 @@ public struct InstanceDirectory: Codable, Equatable, Sendable {
         directory.profiles.first { $0.id == id }
     }
 
+    /// An in-memory epoch shared by all scenes. A captured epoch is never
+    /// sufficient to resurrect a forgotten/replaced credential.
+    public func credentialRevision(for id: UUID) -> UUID? {
+        credentialRevisions[id]
+    }
+
     public func password(for profile: InstanceProfile) throws -> String? {
         guard !unavailable, self.profile(profile.id)?.credentialAccount == profile.credentialAccount else {
             throw InstanceDirectory.Failure.missingProfile
@@ -193,7 +200,8 @@ public struct InstanceDirectory: Codable, Equatable, Sendable {
     }
 
     @discardableResult public func remember(origin: SelfHostedOrigin, username: String,
-                                            expectedID: UUID?, password: String?, forgetPassword: Bool = false) throws -> InstanceProfile {
+                                            expectedID: UUID?, password: String?, forgetPassword: Bool = false,
+                                            expectedCredentialRevision: UUID? = nil) throws -> InstanceProfile {
         guard !unavailable else { throw InstanceDirectory.Failure.invalidDirectory }
         // A deleted card must not be re-created by a late login completion.
         if let expectedID {
@@ -201,12 +209,28 @@ public struct InstanceDirectory: Codable, Equatable, Sendable {
                 throw InstanceDirectory.Failure.missingProfile
             }
         }
+        let existing = directory.profiles.first { $0.matches(origin: origin, username: username) }
+        if password != nil || forgetPassword {
+            // Two concurrent "add" forms cannot overwrite one another's
+            // credential, and explicit revocation wins over late completion.
+            if let existing {
+                guard existing.id == expectedID,
+                      credentialRevision(for: existing.id) == expectedCredentialRevision else {
+                    throw InstanceDirectory.Failure.staleCredentialIntent
+                }
+            }
+        }
         var next = directory
         let profile = try next.remember(origin: origin, username: username)
         try persist(next)
         // An unavailable vault never prevents the valid card from surviving.
-        if let password { try vault.store(password, for: profile) }
-        else if forgetPassword { try vault.forget(profile) }
+        if let password {
+            try vault.store(password, for: profile)
+            credentialRevisions[profile.id] = UUID()
+        } else if forgetPassword {
+            try vault.forget(profile)
+            credentialRevisions[profile.id] = UUID()
+        }
         return profile
     }
 
@@ -219,6 +243,7 @@ public struct InstanceDirectory: Codable, Equatable, Sendable {
     public func forget(_ id: UUID) throws {
         guard !unavailable, let profile = profile(id) else { throw InstanceDirectory.Failure.missingProfile }
         try vault.forget(profile)
+        credentialRevisions[id] = UUID()
     }
 
     public func remove(_ id: UUID) throws {
@@ -227,6 +252,7 @@ public struct InstanceDirectory: Codable, Equatable, Sendable {
         // On a deletion failure, retain the card so its secret is never orphaned.
         try forget(id)
         try persist(next)
+        credentialRevisions[id] = nil
     }
 
     private func persist(_ next: InstanceDirectory) throws {

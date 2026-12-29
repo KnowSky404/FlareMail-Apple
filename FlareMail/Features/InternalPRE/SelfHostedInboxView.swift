@@ -200,6 +200,10 @@ struct SelfHostedInboxView: View {
     @State private var address = ""
     @State private var instanceStore = SelfHostedConnectionStorage.shared
     @State private var selectedProfileID: UUID?
+    @State private var selectedCredentialRevision: UUID?
+    private var currentCredentialRevision: UUID? {
+        selectedProfileID.flatMap { instanceStore.credentialRevision(for: $0) }
+    }
     @State private var activeProfile: InstanceProfile?
     @State private var addingProfile = false
     @State private var rememberPassword = false
@@ -603,6 +607,14 @@ struct SelfHostedInboxView: View {
         .onChange(of: model?.mailboxEditsEnabled) { _, _ in replyFailure = nil }
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, _ in replyFailure = nil }
         #endif
+        .onChange(of: currentCredentialRevision) { _, revision in
+            guard selectedProfileID != nil, selectedCredentialRevision != revision else { return }
+            // A different scene forgot or replaced this password. Do not keep
+            // an old prefill or implicit save intent even if login is in flight.
+            password = ""
+            rememberPassword = false
+            selectedCredentialRevision = revision
+        }
         .onChange(of: profiles.map(\.id)) { _, ids in
             // Another window may remove this exact card while this window
             // is connecting or reading. Retire only its own session.
@@ -793,15 +805,17 @@ struct SelfHostedInboxView: View {
                         .background(FlareMailDesign.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: profile.displayName)
+                        Text(verbatim: profile.nickname.isEmpty ? profile.username : profile.nickname)
                             .font(.headline)
                             .foregroundStyle(FlareMailDesign.primaryText)
                         Text(verbatim: profile.origin)
                             .font(.caption)
                             .foregroundStyle(FlareMailDesign.secondaryText)
-                        Text(verbatim: profile.username)
-                            .font(.subheadline)
-                            .foregroundStyle(FlareMailDesign.secondaryText)
+                        if !profile.nickname.isEmpty {
+                            Text(verbatim: profile.username)
+                                .font(.subheadline)
+                                .foregroundStyle(FlareMailDesign.secondaryText)
+                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -844,6 +858,7 @@ struct SelfHostedInboxView: View {
         returnToConnections()
         profileStorageWarning = false
         selectedProfileID = stored.id
+        selectedCredentialRevision = instanceStore.credentialRevision(for: stored.id)
         reviewedOrigin = origin
         username = stored.username
         do {
@@ -857,6 +872,7 @@ struct SelfHostedInboxView: View {
     private func returnToConnections() {
         guard model == nil else { return }
         selectedProfileID = nil
+        selectedCredentialRevision = nil
         activeProfile = nil
         addingProfile = false
         reviewedOrigin = nil
@@ -2393,6 +2409,12 @@ struct SelfHostedInboxView: View {
         guard !signingOut, model == nil, let origin = reviewedOrigin,
               InstanceProfile.validUsername(username), !password.isEmpty else { return }
         if let selectedProfileID {
+            guard selectedCredentialRevision == instanceStore.credentialRevision(for: selectedProfileID) else {
+                password = ""
+                rememberPassword = false
+                selectedCredentialRevision = instanceStore.credentialRevision(for: selectedProfileID)
+                return
+            }
             guard let selected = instanceStore.profile(selectedProfileID),
                   selected.origin == origin.url.absoluteString,
                   selected.username.utf8.elementsEqual(username.utf8) else {
@@ -2418,6 +2440,7 @@ struct SelfHostedInboxView: View {
             let existingID = selectedProfileID ?? profiles.first(where: {
                 $0.origin == origin.url.absoluteString && $0.username.utf8.elementsEqual(enteredUsername.utf8)
             })?.id
+            let enteredRevision = existingID.flatMap { instanceStore.credentialRevision(for: $0) }
             Task {
                 await connection.signIn(username: enteredUsername, password: enteredPassword) {
                     guard profilesEnabled, self.model === connection, !signingOut, connection.status == .ready else { return }
@@ -2428,7 +2451,13 @@ struct SelfHostedInboxView: View {
                     do {
                         activeProfile = try instanceStore.remember(origin: origin, username: enteredUsername,
                             expectedID: existingID, password: enteredRemember ? enteredPassword : nil,
-                            forgetPassword: !enteredRemember)
+                            forgetPassword: !enteredRemember, expectedCredentialRevision: enteredRevision)
+                    } catch InstanceDirectory.Failure.staleCredentialIntent {
+                        // Sign-in was explicit, but revocation or a newer save
+                        // wins over any pending credential persistence.
+                        activeProfile = instanceStore.directory.profiles.first {
+                            $0.origin == origin.url.absoluteString && $0.username.utf8.elementsEqual(enteredUsername.utf8)
+                        }
                     } catch {
                         profileStorageWarning = true
                         // Metadata may have succeeded before Keychain storage failed.
