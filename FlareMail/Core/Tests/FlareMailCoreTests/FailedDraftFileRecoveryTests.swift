@@ -169,13 +169,18 @@ private func receipt(_ proof: Recovery.Proof,time: String) -> Object {
     #expect(review.selected.filename == "报告.txt")
     rejected { _ = try picked.review(attachmentID:"failed-2",current:scope) }
     var reserved: [Recovery.Proof] = []
+    let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:root) }
+    let ledger = try Recovery.Store(origin:origin,owner:owner,root:root)
     let fresh = try selection()
-    let command = try review.confirm(current:scope,fresh:fresh) { reserved.append($0) }
+    let command = try review.confirm(current:scope,fresh:fresh) { try ledger.reserve($0); reserved.append($0) }
     #expect(reserved == [review.proof] && review.proof.valid && review.proof.current)
     rejected { _ = try review.confirm(current:scope,fresh:selection()) { reserved.append($0) } }
     rejected { _ = try fresh.review(attachmentID:"failed-2",current:scope) }
     #expect(reserved.count == 1)
-    let request = command.request, bytes = try #require(request.httpBody)
+    let request = try command.take(current:scope,store:ledger), bytes = try #require(request.httpBody)
+    rejected { _ = try command.take(current:scope,store:ledger) }
+    #expect(try ledger.pending() == review.proof)
     #expect(request.url?.absoluteString == "https://failed-file-recovery.invalid:9443/api/workspace/composition/v1/attachments/recovery/abandon")
     #expect(request.httpMethod == "POST" && request.value(forHTTPHeaderField:"Content-Type") == "application/json")
     #expect(request.value(forHTTPHeaderField:"Origin") == origin.url.absoluteString)
