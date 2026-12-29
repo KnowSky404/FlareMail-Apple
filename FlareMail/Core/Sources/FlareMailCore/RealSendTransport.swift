@@ -109,12 +109,16 @@ enum RealSendTransport {
     // entry, is eligible for the strict Core envelope parser. Errors are
     // returned by status only, without retaining backend/provider response text.
     static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest, kind: Kind) throws {
+        try validateSuccess(response,request:request,limit:kind.limit)
+    }
+
+    static func validateSuccess(_ response: HTTPURLResponse, request: URLRequest, limit: Int) throws {
         let cache = response.value(forHTTPHeaderField:"Cache-Control")?.split(separator:",").map {
             $0.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         } ?? []
         guard response.statusCode == 200, response.url == request.url, response.mimeType == "application/json",
               cache.contains("private"), cache.contains("no-store"), !cache.contains("public"),
-              response.expectedContentLength <= kind.limit,
+              response.expectedContentLength <= limit,
               response.value(forHTTPHeaderField:"Content-Range") == nil else { throw RealSendWire.invalid }
     }
 }
