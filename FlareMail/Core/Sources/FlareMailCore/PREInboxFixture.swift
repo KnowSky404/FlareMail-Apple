@@ -1609,9 +1609,47 @@ private actor CompositionFixture {
     private var realSendReceipt: (proof:RealSendProof,bytes:Data)?
     private var unifiedKind: DraftLineageKind?
     private var durableCreationFixture: Bool {
-        ["--fixture-durable-create-active","--fixture-durable-create-inactive","--fixture-durable-create-unavailable"]
-            .contains(where: { ProcessInfo.processInfo.arguments.contains($0) })
+        ["--fixture-durable-create-active","--fixture-durable-create-inactive","--fixture-durable-create-unavailable",
+         "--fixture-durable-create-prior"].contains(where: { ProcessInfo.processInfo.arguments.contains($0) })
     }
+    private var durableSenderReads = 0
+    // Faithful synthetic competing-window reservation: while A is
+    // rechecking its sender before any create POST, B has already committed
+    // an entirely separate exact request and owns this isolated ledger.
+    private func seedPriorCreation() async -> Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--fixture-durable-create-prior"), creationReceipts.isEmpty,
+              let flag = arguments.firstIndex(of:"--fixture-real-send-v2"), arguments.indices.contains(flag+1),
+              let run = UUID(uuidString:arguments[flag+1]),
+              let origin = try? SelfHostedOrigin("https://draft-expiry.synthetic.example") else { return false }
+        let issued = Int(Date().timeIntervalSince1970), operation = String(issued)+"."+UUID().uuidString.lowercased()
+        let root = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
+        let fields: [String:Any] = ["ownerUserId":"owner","operationId":operation,
+            "from":["addressId":"addr","domainId":"domain","name":"Owner","email":"owner@example.test","revision":String(repeating:"a",count:64)],
+            "subject":"Separate previous draft","body":"Separate previous message",
+            "to":[["name":"","email":"previous@example.test"]],"cc":[] as [[String:String]],"bcc":[] as [[String:String]]]
+        guard let bytes = try? JSONSerialization.data(withJSONObject:fields,options:[.sortedKeys,.withoutEscapingSlashes])
+        else { return false }
+        let proof = CreateProof(operation:operation,hash:CreateProof.sum(bytes))
+        let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+        let json: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":["version":1,"action":"create",
+            "outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+            "id":"c9f134cd-1329-4166-8819-1ca5a0b90560","operationId":proof.operation,"requestSha256":proof.hash,
+            "updatedAt":format.string(from:Date()),"bodyRevision":NSNull(),"attachmentRevision":0,"expiresAt":issued+86400]]]
+        guard let receipt = try? JSONSerialization.data(withJSONObject:json),
+              let text = String(data:receipt,encoding:.utf8) else { return false }
+        do {
+            try await MainActor.run {
+                let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+                guard try ledger.load() == nil else { throw PREPasswordSession.Failure.denied }
+                try ledger.reserve(proof)
+            }
+        } catch { return false }
+        creationReceipts[operation] = (proof.hash,text,.manual)
+        unifiedInitial = bytes; unifiedReceipt = receipt; unifiedKind = .manual
+        return true
+    }
+
     private func realDurableCreationResponse(_ request: URLRequest) -> PREPasswordSession.Reply {
         let invalid = PREPasswordSession.Reply(status:404,body:Data())
         guard ProcessInfo.processInfo.arguments.contains("--fixture-real-send-v2"), durableCreationFixture,
@@ -1854,7 +1892,7 @@ private actor CompositionFixture {
     private let dcDirectory = #"{"ok":true,"data":{"domains":[{"id":"domain","domain_name":"example.test","owner_user_id":"owner","enabled":1}],"addresses":[{"id":"addr","email":"owner@example.test","domain_id":"domain","owner_user_id":"owner","receive_enabled":1,"routing_state":"active","send_enabled":1,"lifecycle_status":"active","deleted_at":null}]}}"#
     private let dcMetrics = #"{"ok":true,"data":{"metricsScope":{"identityFilter":{"kind":"address","id":"addr"}},"metrics":{"inboxCount":1,"unreadCount":1,"draftsCount":1,"archiveCount":0,"sentCount":1,"starredCount":0,"trashCount":0}}}"#
 
-    func respond(_ request: URLRequest) -> PREPasswordSession.Reply? {
+    func respond(_ request: URLRequest) async -> PREPasswordSession.Reply? {
         guard let url = request.url else { return nil }
         #if FLAREMAIL_REAL_V2
         if url.path.hasPrefix(RealSendWire.path) { return realSendResponse(request) }
@@ -1970,7 +2008,15 @@ private actor CompositionFixture {
                 return .init(status:200,body:data)
             }
         }
-        if url.path == path + "/create/senders", request.httpMethod == "GET" { return ok(newSenders) }
+        if url.path == path + "/create/senders", request.httpMethod == "GET" {
+            #if FLAREMAIL_REAL_V2
+            if ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-prior") {
+                durableSenderReads += 1
+                if durableSenderReads == 2, !(await seedPriorCreation()) { return .init(status:409,body:Data()) }
+            }
+            #endif
+            return ok(newSenders)
+        }
         let source = url.path == path + "/create/from-source"
         if source || url.path == path + "/create" {
             if !source, request.httpMethod == "GET",
@@ -1984,6 +2030,10 @@ private actor CompositionFixture {
                 #endif
                 return ok(receipt.json)
             }
+            #if FLAREMAIL_REAL_V2
+            // The competing-window fixture must not accept A's create.
+            if ProcessInfo.processInfo.arguments.contains("--fixture-durable-create-prior") { return invalid }
+            #endif
             guard request.httpMethod == "POST",
                   let bytes = request.httpBody, let input = try? checkedWireObject(bytes),
                   let operation = input["operationId"] as? String, creationReceipts[operation] == nil,

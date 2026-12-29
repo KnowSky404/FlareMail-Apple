@@ -3186,6 +3186,17 @@ private actor DurableCreationServer {
         let before = await server.tally()
         #expect(before[0] == (scenario == "expired" ? 0 : 1) && before[1] == 0 && before[2] == 0)
         #expect(model.creation.pendingProof == proof)
+        if !["expired","sourceForward"].contains(scenario) {
+            var input = DraftCreation.Fields();input.senderID = "addr";input.subject = "Sample title";input.body = "Original body"
+            input.to = [.init(email:"reader@example.test")];input.bcc = [.init(email:"blind@example.test")]
+            #expect(model.creation.matchesOwnPendingInput(input))
+            var changed = input;changed.bcc = [.init(email:"different@example.test")]
+            #expect(!model.creation.matchesOwnPendingInput(changed) && !input.matchesExactly(changed))
+            changed = input;changed.cc = [.init(email:"different@example.test")]
+            #expect(!model.creation.matchesOwnPendingInput(changed))
+            changed = input;changed.body = "New local unsaved body"
+            #expect(!model.creation.matchesOwnPendingInput(changed))
+        }
         if scenario == "expired" { await model.lookupCreation();#expect(await server.tally() == before) }
         if ["legacySuccess","legacyThenDurable"].contains(scenario) {
             await server.set(scenario)
@@ -3213,7 +3224,7 @@ private actor DurableCreationServer {
                 let next = CreateProof(operation:String(Int(Date().timeIntervalSince1970))+".12345678-1234-4abc-8def-123456789abc",hash:String(repeating:"d",count:64))
                 try ledger.reserve(next);replacement = next
             }
-            await server.release();await checking.value
+            await server.release();_ = await checking.value
             #expect(try ledger.load() == (replacement ?? proof))
             #expect(await server.tally() == [before[0],0,1,before[3]])
             #expect(model.creation.receiptID == nil)
@@ -3243,6 +3254,58 @@ private actor DurableCreationServer {
             else { #expect(model.creation.phase == .unknown && model.creation.durableRecord == .unavailable) }
         }
     }
+}
+
+@Test @MainActor func durablePriorWindowNeverOwnsLocalUnsavedInput() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:root) }
+    let server = DurableCreationServer(host:"durable-prior-"+UUID().uuidString.lowercased()+".synthetic.example"), origin = server.origin
+    let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:"owner",root:root)
+    func session() async throws -> SelfHostedInbox {
+        await server.upstream.regular.base.newClient()
+        let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
+        let model = SelfHostedInbox(origin:origin,session:session);model.compositionRoot = root
+        await model.signIn(username:"fixture",password:"synthetic-only");model.setMailboxEditsEnabled(true)
+        await model.openCreation();return model
+    }
+    let a = try await session(), b = try await session()
+    try #require(a.creation.phase == .editing);try #require(b.creation.phase == .editing)
+    var input = DraftCreation.Fields();input.senderID = "addr";input.subject = "A unsaved subject"
+    input.body = "A unsaved body";input.to = [.init(name:"A To",email:"a@example.test")]
+    input.cc = [.init(name:"A Cc",email:"cc@example.test")];input.bcc = [.init(name:"A Bcc",email:"bcc@example.test")]
+    let unchanged = input
+    let aReady = a.reviewCreation(input);try #require(aReady)
+    let aReview = try #require(a.creation.review)
+    var other = input;other.subject = "B committed subject";other.body = "B committed body"
+    let bReady = b.reviewCreation(other);try #require(bReady)
+    let bReview = try #require(b.creation.review)
+    await b.confirmCreation(bReview.id)
+    try #require(b.creation.phase == .unknown)
+    let proof = try #require(try ledger.load())
+    #expect(proof == bReview.proof && proof != aReview.proof)
+    await a.confirmCreation(aReview.id)
+    #expect(a.creation.phase == .blocked && !a.creation.reservedHere)
+    #expect(await server.tally() == [1,0,0,0])
+    await a.openCreation()
+    #expect(a.creation.phase == .unknown && a.creation.pendingProof == proof)
+    #expect(!a.creation.matchesOwnPendingInput(input))
+    // Even coincidentally identical local fields cannot make a foreign
+    // reservation own this editor's view input.
+    #expect(!a.creation.matchesOwnPendingInput(other))
+    #expect(await a.lookupDurableCreation())
+    #expect(a.creation.phase == .priorCommitted && a.creation.durableRecord == .active)
+    #expect(input.matchesExactly(unchanged) && !a.creation.reservedHere)
+    #expect(try ledger.load() == nil && a.creation.pendingProof == nil)
+    #expect(!(await a.adoptCreatedDraft(creationWindowID:a.creation.windowID,editorWindowID:a.composition.windowID)))
+    // Explicit new review only; no duplicate POST and no prior adoption.
+    await a.openCreation()
+    #expect(a.creation.phase == .editing && a.reviewCreation(input))
+    let reviewed = try #require(a.creation.review)
+    #expect(reviewed.fields.matchesExactly(unchanged))
+    #expect(reviewed.proof != proof);#expect(await server.tally() == [1,0,1,0])
+    await b.lookupDurableCreation()
+    #expect(b.creation.phase == .blocked && b.creation.receiptID == nil)
+    #expect(await server.tally() == [1,0,1,0])
 }
 #endif
 #endif

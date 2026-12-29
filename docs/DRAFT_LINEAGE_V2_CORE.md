@@ -124,15 +124,24 @@ user to open the current draft through its actual managed identity Drafts
 row; only a fresh typed selection can open an editable draft, and independent
 current classifier/capability/explicit review are still necessary for send.
 The latter does not open, recreate or resend anything. Original adoption
-snapshot/source candidate and local compose inputs are discarded only after
-a matching current committed observation; no prior body, recipients or Bcc
-are restored or persisted. Receipt identifiers remain in their technical
-disclosures, not the primary UI.
+snapshot/source candidate are discarded only after a matching current
+committed observation. The visible local compose input is cleared only if
+that same editor owns the original reservation and reconstruction of its
+actual request with the original operation matches the exact stored SHA,
+with unchanged local fields across the explicit lookup. A foreign prior
+reservation, even with identical-looking text, never owns another editor's
+unsaved subject, body or To/Cc/Bcc. The user can close with an explicit
+discard prompt or resume those fields and freshly review a separate new
+draft; no implicit create. No prior body, recipients or Bcc are restored
+or persisted. Receipt identifiers remain in their technical disclosures,
+not the primary UI.
 
 The synthetic fixture commits a known exact new or source create and loses its
 response. SwiftUI tests separately exercise explicit V1 failure, durable
-active/not-active/unavailable, and reopening the current authoritative active
-row. No actual PRE, production, provider or distribution is enabled.
+active/not-active/unavailable, reopening the current authoritative active
+row, and a separate synthetic B reservation while A rechecks its sender:
+A's unsent local fields remain intact, no A POST, explicit resume and
+discard prompt. No actual PRE, production, provider or distribution is enabled.
 
 ## Synthetic tests
 

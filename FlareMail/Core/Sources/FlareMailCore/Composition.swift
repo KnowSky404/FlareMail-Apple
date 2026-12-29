@@ -740,6 +740,19 @@ public struct DraftCreation: Sendable {
         public var senderID = "", subject = "", body = ""
         public var to: [Composition.Person] = [], cc: [Composition.Person] = [], bcc: [Composition.Person] = []
         public init() {}
+        #if FLAREMAIL_REAL_V2
+        /// Compare the actual view input before/after an asynchronous
+        /// receipt read, including unnormalized local role text and order.
+        public func matchesExactly(_ other: Self) -> Bool {
+            func people(_ a: [Composition.Person], _ b: [Composition.Person]) -> Bool {
+                a.count == b.count && zip(a,b).allSatisfy {
+                    exact($0.0.name,$0.1.name) && exact($0.0.email,$0.1.email)
+                }
+            }
+            return exact(senderID,other.senderID) && exact(subject,other.subject) && exact(body,other.body) &&
+                people(to,other.to) && people(cc,other.cc) && people(bcc,other.bcc)
+        }
+        #endif
     }
     public struct Review: Identifiable, Sendable {
         public let id = UUID()
@@ -813,6 +826,24 @@ public struct DraftCreation: Sendable {
     }
 
     func freeze(_ input: Fields) throws -> Review {
+        let operation = String(Int(Date().timeIntervalSince1970))+"."+UUID().uuidString.lowercased()
+        return try freeze(input,operation:operation)
+    }
+
+    #if FLAREMAIL_REAL_V2
+    /// True only for this editor's actual still-pending local submission.
+    /// Reconstruct the exact original request transiently rather than
+    /// retaining Bcc or claiming a foreign/recovered proof owns local text.
+    public func matchesOwnPendingInput(_ input: Fields) -> Bool {
+        guard phase == .unknown, reservedHere, initialSnapshot != nil,
+              let proof = pendingProof, let original,
+              let reviewed = try? freeze(input,operation:proof.operation),
+              reviewed.sender.matches(original) else { return false }
+        return reviewed.proof == proof
+    }
+    #endif
+
+    private func freeze(_ input: Fields, operation: String) throws -> Review {
         guard let owner, identifier(owner), let sender = senders.first(where: { $0.id == input.senderID }),
               input.subject.utf8.count <= 998, safe(input.subject),
               input.body.utf8.count <= 1024*1024, !input.body.utf8.contains(0) else { throw invalid }
@@ -827,7 +858,6 @@ public struct DraftCreation: Sendable {
         fields.cc = try normalize(input.cc)
         fields.bcc = try normalize(input.bcc)
         guard Composition.Person.unique(fields.to + fields.cc + fields.bcc) else { throw invalid }
-        let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
         var map: Object = ["ownerUserId":owner,"operationId":operation,
             "from":["addressId":sender.id,"domainId":sender.domainId,"name":sender.name,
                     "email":sender.email,"revision":sender.revision],

@@ -3417,10 +3417,15 @@ private struct NewDraftSheet: View {
             Button("Check durable creation record") {
                 Task {
                     guard current, scene == .active else { return }
-                    await model.lookupDurableCreation()
-                    if current, state.phase == .priorCommitted {
-                        input = DraftCreation.Fields(); reveal = false; focused = false
-                    }
+                    let before = input
+                    let ownOriginal = state.matchesOwnPendingInput(before)
+                    let committed = await model.lookupDurableCreation()
+                    guard current, scene == .active, committed, state.phase == .priorCommitted else { return }
+                    // A prior window's reservation may have blocked this
+                    // editor's unsent local text. Never discard it merely
+                    // because that other operation is durably committed.
+                    if ownOriginal && input.matchesExactly(before) { input = DraftCreation.Fields() }
+                    reveal = false; focused = false
                 }
             }.accessibilityIdentifier("create-durable-check")
             if state.durableRecord == .unavailable { DurableCreationRecordStatus(.unavailable) }
@@ -3434,6 +3439,23 @@ private struct NewDraftSheet: View {
                 DurableCreationRecordStatus(record)
                 if let id = state.receiptID {
                     DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
+                }
+                if dirty {
+                    Text("Your unsaved message is separate from this recovered creation. Review it as a new draft only if you intend to create it.")
+                        .accessibilityIdentifier("create-durable-local-preserved")
+                    Button("Resume unsaved draft") {
+                        Task {
+                            guard current, scene == .active else { return }
+                            await model.openCreation()
+                            // Keep text and all recipient roles. The fresh
+                            // sender directory alone determines whether the
+                            // existing selection can still be used.
+                            if current, state.phase == .editing,
+                               !state.senders.contains(where:{ $0.id == input.senderID }) {
+                                input.senderID = ""
+                            }
+                        }
+                    }.accessibilityIdentifier("create-durable-resume")
                 }
             } else { priorCreationContent }
             #else
@@ -6239,9 +6261,9 @@ private struct CompositionPanel: View {
             Button("Check durable creation record") {
                 task = Task {
                     guard current, phase == .active, page.sourceCreationWindow == model.creation.windowID else { return }
-                    await model.lookupDurableCreation()
-                    if current, model.creation.phase == .priorCommitted {
-                        note = ""; candidateAccepted = false
+                    let committed = await model.lookupDurableCreation()
+                    if current, committed, model.creation.phase == .priorCommitted, note.isEmpty {
+                        candidateAccepted = false
                     }
                 }
             }.accessibilityIdentifier("dc-durable-check")

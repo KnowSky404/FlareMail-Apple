@@ -1851,10 +1851,10 @@ public final class SelfHostedInbox {
     /// Explicit read-only reconciliation of the original exact operation
     /// and digest, even after a transient V1 receipt expires. Never infer
     /// the issuing schema, fall back to another endpoint or create again.
-    public func lookupDurableCreation() async {
+    @discardableResult public func lookupDurableCreation() async -> Bool {
         guard creation.phase == .unknown, let proof = creation.pendingProof,
               let owner = creation.owner, mailboxEditsEnabled, status == .ready,
-              !retired, !Task.isCancelled else { return }
+              !retired, !Task.isCancelled else { return false }
         let token = creation.stamp, window = creation.windowID, connection = generation, grant = fixtureTriageScope
         let sourceWindow = composition.sourceCreationWindow == window ? composition.windowID : nil
         // This is an extra consistency pin only for a genuinely observed
@@ -1896,7 +1896,7 @@ public final class SelfHostedInbox {
             guard RealSendWire.exact(directory.owner,owner),
                   draftOwner.map({ RealSendWire.exact($0,owner) }) ?? true else { throw PREPasswordSession.Failure.denied }
             let ledger = try OperationLedger<CreateProof>(origin:origin.url,owner:owner,root:compositionRoot)
-            guard try ledger.load() == proof else { creation.phase = .blocked; return }
+            guard try ledger.load() == proof else { creation.phase = .blocked; return false }
             let query = try DraftCreationRecoveryQuery(origin:origin,owner:owner,generation:epoch,proof:proof)
             let evidence = try await session.readDraftCreationRecovery(query,currentProof:proof,owner:owner)
             try check()
@@ -1906,7 +1906,7 @@ public final class SelfHostedInbox {
                   expectedKind.map({ $0 == evidence.kind }) ?? true else { throw PREPasswordSession.Failure.denied }
             // A different window may have reconciled this record, or created
             // an unrelated new reservation. Never finish that other proof.
-            guard try ledger.load() == proof else { creation.phase = .blocked; return }
+            guard try ledger.load() == proof else { creation.phase = .blocked; return false }
             let active = evidence.availability == .active
             if active {
                 guard evidence.activeDraftID(origin:origin,owner:owner,generation:epoch,proof:proof)
@@ -1939,11 +1939,13 @@ public final class SelfHostedInbox {
             }
             creation.durableRecord = active ? .active : .notActive
             creation.phase = .priorCommitted
+            return true
         } catch {
-            if !(await session.authenticated), !retired { await signOut(); return }
-            guard stateCurrent() else { return }
+            if !(await session.authenticated), !retired { await signOut(); return false }
+            guard stateCurrent() else { return false }
             creation.durableRecord = .unavailable
             creation.phase = .unknown
+            return false
         }
     }
     #endif

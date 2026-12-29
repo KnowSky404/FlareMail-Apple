@@ -3387,6 +3387,78 @@ final class SelfHostedInboxUITests: XCTestCase {
         try compositionTap(app,"dc-close")
     }
 
+    @MainActor func testDurablePriorCreationPreservesUnsentEditor() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,unifiedCompose:true,realSend:"--fixture-durable-create-prior")
+        selectWorkspaceTab(app,"Drafts")
+        let start = app.buttons["New plain-text draft"]
+        _ = try XCTUnwrap(revealFormElement(app,start) ? start : nil);start.tap()
+        let sender = app.buttons["create-from-addr"]
+        XCTAssertTrue(sender.waitForExistence(timeout:8));sender.tap()
+        let subject = app.textFields["create-subject"], body = app.textViews["create-body"]
+        try revealNewDraft(app,subject);subject.tap();subject.typeText("probe A local")
+        try revealNewDraft(app,body);body.tap();body.typeText("A unsaved body")
+        let names = app.textFields.matching(NSPredicate(format:"placeholderValue == %@ OR label == %@","Display name","Display name"))
+        let add = app.buttons.matching(identifier:"create-recipient-add")
+        let emails = app.textFields.matching(identifier:"create-email")
+        let toAdd = add.element(boundBy:0), ccAdd = add.element(boundBy:1)
+        try revealNewDraft(app,toAdd);toAdd.tap()
+        let toName = names.element(boundBy:0), to = emails.element(boundBy:0)
+        try revealNewDraft(app,toName);toName.tap();toName.typeText("A To")
+        try revealNewDraft(app,to);to.tap();to.typeText("a@example.test")
+        try revealNewDraft(app,ccAdd);ccAdd.tap()
+        let ccName = names.element(boundBy:1), cc = emails.element(boundBy:1)
+        try revealNewDraft(app,ccName);ccName.tap();ccName.typeText("A Cc")
+        try revealNewDraft(app,cc);cc.tap();cc.typeText("cc@example.test")
+        let toggle = app.switches["Show Bcc"].switches.firstMatch
+        try revealNewDraft(app,toggle);toggle.tap();XCTAssertEqual(toggle.value as? String,"1")
+        let bccAdd = app.buttons["create-bcc-add"]
+        try revealNewDraft(app,bccAdd);bccAdd.tap()
+        let bccName = names.element(boundBy:2), bcc = app.textFields["create-bcc-email"]
+        try revealNewDraft(app,bccName);bccName.tap();bccName.typeText("A Bcc")
+        try revealNewDraft(app,bcc);bcc.tap();bcc.typeText("bcc@example.test")
+        app.buttons["create-review"].tap()
+        let confirm = app.buttons["create-confirm"]
+        try revealNewDraft(app,confirm);confirm.tap()
+        // Synthetic B committed a different exact local ledger proof while
+        // A was rechecking its sender; the fixture rejects any A create.
+        let blocked = app.staticTexts["Another window changed the pending operation. Check the original window. This text is still local."]
+        XCTAssertTrue(blocked.waitForExistence(timeout:8))
+        XCTAssertFalse(confirm.exists)
+        let refresh = app.buttons["Refresh senders"]
+        try revealNewDraft(app,refresh);refresh.tap()
+        XCTAssertTrue(app.staticTexts["create-unknown"].waitForExistence(timeout:8))
+        let durable = app.buttons["create-durable-check"]
+        try revealNewDraft(app,durable);durable.tap()
+        XCTAssertTrue(app.staticTexts["create-durable-active"].waitForExistence(timeout:8))
+        XCTAssertTrue(app.staticTexts["create-durable-local-preserved"].exists)
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists || confirm.exists || app.buttons["rs-start"].exists)
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = "Separate prior creation — unsaved editor preserved"
+        shot.lifetime = .keepAlways;add(shot)
+        let close = app.navigationBars["New plain-text draft"].buttons["Close"]
+        _ = try XCTUnwrap(close.waitForExistence(timeout:8) && close.isHittable ? close : nil);close.tap()
+        let discard = app.alerts["Discard local changes?"]
+        XCTAssertTrue(discard.waitForExistence(timeout:5));discard.buttons["Cancel"].tap()
+        let resume = app.buttons["create-durable-resume"]
+        try revealNewDraft(app,resume);resume.tap()
+        try revealNewDraft(app,sender);sender.tap()
+        for (element,expected) in [(subject,"probe A local"),(body,"A unsaved body"),(toName,"A To"),
+                                   (to,"a@example.test"),(ccName,"A Cc"),(cc,"cc@example.test")] {
+            try revealNewDraft(app,element);XCTAssertEqual(element.value as? String,expected)
+        }
+        try revealNewDraft(app,toggle);toggle.tap();XCTAssertEqual(toggle.value as? String,"1")
+        try revealNewDraft(app,bccName);XCTAssertEqual(bccName.value as? String,"A Bcc")
+        try revealNewDraft(app,bcc);XCTAssertEqual(bcc.value as? String,"bcc@example.test")
+        // A may deliberately review its unsaved text as a new draft, but
+        // no automatic submit/adoption or send has been authorized.
+        app.buttons["create-review"].tap()
+        try revealNewDraft(app,confirm);XCTAssertTrue(confirm.isEnabled)
+        XCTAssertFalse(app.staticTexts["dc-adopted"].exists || app.buttons["rs-start"].exists)
+        close.tap();XCTAssertTrue(discard.waitForExistence(timeout:5))
+        discard.buttons["Discard"].tap()
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForNonExistence(timeout:8))
+    }
+
     @MainActor func testDurableCreationNotActiveDoesNotRecreate() throws {
         let app = try newRealV2Draft("--fixture-durable-create-inactive",expectAdopt:false)
         let durable = app.buttons["create-durable-check"]

@@ -127,6 +127,8 @@
     "Creation unconfirmed. Check the receipt only. Closing discards local text but keeps the pending operation." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "尚未确认是否创建成功。请仅查询回执。关闭将丢弃本地文本，但会保留待核对记录。" } } } },
     "Check creation receipt" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查询创建回执" } } } },
     "Check durable creation record" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查询持久创建记录" } } } },
+    "Your unsaved message is separate from this recovered creation. Review it as a new draft only if you intend to create it." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "您尚未保存的邮件与此次恢复的创建操作无关。仅在确实需要新建草稿时，再核对并提交。" } } } },
+    "Resume unsaved draft" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "继续编辑未保存的草稿" } } } },
     "Creation confirmed. The draft is active. Close and open its current version in Mail by identity → Drafts." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已确认创建成功。草稿仍处于有效状态。关闭此窗口，在邮件中按身份进入草稿箱，打开当前版本。" } } } },
     "Creation confirmed. The original draft is no longer active. This check did not recreate or send it." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已确认创建成功。原草稿已不再有效。本次查询未重新创建或发送邮件。" } } } },
     "Durable creation record unavailable. The original operation remains pending. Do not repeat creation." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法确认持久创建记录。原操作仍待确认，请勿重复创建。" } } } },
