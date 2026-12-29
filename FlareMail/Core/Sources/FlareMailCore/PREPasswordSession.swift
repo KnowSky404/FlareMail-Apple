@@ -34,6 +34,9 @@ actor PREPasswordSession {
     private var loginMayBeInFlight = false
     private let invalidateTransport: @Sendable () -> Void
     private(set) var authenticated = false
+    #if FLAREMAIL_REAL_V2
+    private var realSendInFlight = false
+    #endif
 
     init(
         origin: URL, invalidateTransport: @escaping @Sendable () -> Void = {},
@@ -1005,6 +1008,31 @@ extension PREPasswordSession {
                 session.invalidateAndCancel()
             }) { request in
                 guard let url = request.url, accepted.contains(url) else { throw Failure.invalidOrigin }
+                // This path is never delegated to the generic, unbounded
+                // fallback, even if percent-encoded or the flag is absent.
+                let path = URLComponents(url:url,resolvingAgainstBaseURL:false)?.percentEncodedPath ?? ""
+                let v2 = "/api/workspace/composition/v2"
+                if path == v2 || path.hasPrefix(v2 + "/") || url.path == v2 || url.path.hasPrefix(v2 + "/") {
+                    #if FLAREMAIL_REAL_V2 && !FLAREMAIL_INTERNAL_FEATURE_UI_TEST
+                    let scope = try RealSendTransport.inspect(request,origin:accepted)
+                    let (stream,response) = try await session.bytes(for:request)
+                    defer { stream.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, http.url == request.url else { throw Failure.invalidResponse }
+                    guard http.statusCode == 200 else { return Reply(status:http.statusCode,body:Data()) }
+                    try RealSendTransport.validateSuccess(http,request:request,kind:scope.kind)
+                    var data = Data()
+                    for try await byte in stream {
+                        try Task.checkCancellation()
+                        guard data.count < scope.kind.limit else { throw Failure.invalidResponse }
+                        data.append(byte)
+                    }
+                    return Reply(status:200,body:data)
+                    #else
+                    // A synthetic UI profile must inject its fixture exchange;
+                    // even a mistakenly invoked real session cannot send v2.
+                    throw Failure.denied
+                    #endif
+                }
                 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
                 #if FLAREMAIL_DRAFT_SIMULATION
                 guard SimulationTrust.allows(request) else { throw Failure.denied }
@@ -1461,6 +1489,107 @@ extension PREPasswordSession {
         try Task.checkCancellation()
         return response
     }
+
+    #if FLAREMAIL_REAL_V2
+    // Dedicated dormant v2 session API. No caller can route an arbitrary
+    // POST or hand a recovered receipt proof to a submission method.
+    func realSendSessionEpoch() throws -> UUID {
+        try Task.checkCancellation()
+        guard authenticated, !closed else { throw Failure.denied }
+        return generation
+    }
+
+    private func verifyRealSendContext(owner: String, epoch: UUID) throws {
+        try Task.checkCancellation()
+        guard RealSendWire.identifier(owner), authenticated, !closed, generation == epoch else { throw Failure.superseded }
+    }
+
+    private func exchangeRealSend(_ request: URLRequest, kind: RealSendTransport.Kind, owner: String,
+                                  epoch: UUID, proof: RealSendProof? = nil) async throws -> Reply {
+        try verifyRealSendContext(owner:owner,epoch:epoch)
+        let scope = try RealSendTransport.inspect(request,origin:serviceOrigin)
+        guard scope.kind == kind else { throw Failure.denied }
+        switch kind {
+        case .capability: break
+        case .preflight:
+            guard scope.owner == owner else { throw Failure.denied }
+        case .confirmation, .lookup:
+            guard let proof, scope.matches(proof,origin:serviceOrigin,owner:owner) else { throw Failure.denied }
+        }
+        // Exactly one app-level exchange. There is deliberately no retry,
+        // alternate route, provider call or recovery POST in this method.
+        let response = try await exchange(request)
+        guard generation == epoch, authenticated, !closed else { throw Failure.superseded }
+        // Retire a current 401 even if the initiating task was cancelled
+        // during exchange; cancellation does not make a response authoritative.
+        if response.status == 401 {
+            generation = UUID()
+            closed = true
+            authenticated = false
+            invalidateTransport()
+            throw Failure.denied
+        }
+        try Task.checkCancellation()
+        guard (100...599).contains(response.status) else { throw Failure.invalidResponse }
+        guard response.status == 200 else { return Reply(status:response.status,body:Data()) }
+        guard response.body.count <= kind.limit else { throw Failure.invalidResponse }
+        return response
+    }
+
+    func realSendCapability(_ probe: RealSendCapability.Probe, owner: String) async throws -> RealSendCapability {
+        guard !realSendInFlight, probe.origin == serviceOrigin, RealSendWire.exact(probe.owner,owner) else { throw Failure.denied }
+        try verifyRealSendContext(owner:owner,epoch:probe.generation)
+        let response = try await exchangeRealSend(probe.request(),kind:.capability,owner:owner,epoch:probe.generation)
+        return try probe.checked(response,currentGeneration:generation)
+    }
+
+    func realSendPreflight(_ command: RealSendCommand, owner: String) async throws -> RealSendReview {
+        let stamp = generation
+        guard !realSendInFlight, command.matchesContext(origin:serviceOrigin,owner:owner,generation:stamp) else { throw Failure.denied }
+        let response = try await exchangeRealSend(command.request(),kind:.preflight,owner:owner,epoch:stamp)
+        guard response.status == 200 else {
+            if response.status == 429 { throw Failure.rateLimited }
+            if response.status == 404 || response.status == 503 { throw Failure.unsupported }
+            throw Failure.denied
+        }
+        return try command.review(response.body)
+    }
+
+    func realSendConfirm(_ handoff: RealSendHandoff, currentSelection: Composition.Selection,
+                         generation expected: UUID, bcc: [Composition.Person], owner: String,
+                         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Reply {
+        guard !realSendInFlight else { await handoff.discard(); throw Failure.denied }
+        realSendInFlight = true
+        defer { realSendInFlight = false }
+        do {
+            try verifyRealSendContext(owner:owner,epoch:expected)
+            let proof = handoff.proof
+            guard proof.valid, proof.owner == owner, proof.scope == RealSendWire.scope(serviceOrigin,owner),
+                  await isCurrent() else { throw Failure.denied }
+            try verifyRealSendContext(owner:owner,epoch:expected)
+        } catch {
+            // The reservation survives even when a stale/cancelled handoff
+            // never starts. The in-memory confirmation must not be reused.
+            await handoff.discard()
+            throw error
+        }
+        let request = try await handoff.take(currentSelection:currentSelection,generation:expected,bcc:bcc)
+        // The coordinator locks editing and supplies the actual current
+        // editor/window/Owner selection here. Recheck after the MainActor
+        // hop; the request has already been burned if that context changed.
+        guard await isCurrent() else { throw Failure.superseded }
+        try verifyRealSendContext(owner:owner,epoch:expected)
+        return try await exchangeRealSend(request,kind:.confirmation,owner:owner,epoch:expected,proof:handoff.proof)
+    }
+
+    func realSendLookup(_ proof: RealSendProof, owner: String, generation expected: UUID) async throws -> Reply {
+        try verifyRealSendContext(owner:owner,epoch:expected)
+        guard proof.valid, proof.owner == owner, proof.scope == RealSendWire.scope(serviceOrigin,owner) else { throw Failure.denied }
+        // New authenticated generation after relaunch is permitted for the
+        // same Owner+origin; the stored original digest is the only query pin.
+        return try await exchangeRealSend(proof.lookupRequest(origin:serviceOrigin),kind:.lookup,owner:owner,epoch:expected,proof:proof)
+    }
+    #endif
 
     /// Authenticated, exact v1 draft transfer. A 401 retires the session
     /// even if its originating task was cancelled while awaiting the response.
