@@ -3389,7 +3389,7 @@ final class SelfHostedInboxUITests: XCTestCase {
             if origin.contains("second") {
                 XCTAssertEqual(app.staticTexts["mailbox-account"].label, "Connection 2 · fixture")
             }
-            XCTAssertFalse(app.staticTexts[origin].exists)
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label == %@", origin)).firstMatch.exists)
         }
         func logout() {
             selectWorkspaceTab(app, "Settings")
@@ -3489,7 +3489,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertEqual(account.value as? String, "https://first.synthetic.example")
         // The exact origin is announced as the account accessibility value,
         // not rendered as a visible URL row in the mailbox.
-        XCTAssertFalse(app.staticTexts["https://first.synthetic.example"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label == %@", "https://first.synthetic.example")).firstMatch.exists)
         let initialHeader = first.frame.minY - account.frame.minY
         XCTAssertLessThan(initialHeader, 140, "Compact header should fit within 140 points after the account")
         keepSyntheticScreenshot(app, name: "Account-only compact mailbox")
@@ -4448,7 +4448,8 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         XCTAssertEqual(account.label, "fixture")
         XCTAssertEqual(account.value as? String, "https://large-list.synthetic.example")
-        XCTAssertFalse(app.staticTexts["https://large-list.synthetic.example"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label == %@", "https://large-list.synthetic.example")).firstMatch.exists)
+        keepSyntheticScreenshot(app, name: "Account-only maximum text")
         app.buttons["open-mailbox-drawer"].tap()
         let origin = app.staticTexts["drawer-server-origin"]
         XCTAssertTrue(origin.waitForExistence(timeout: 8))
