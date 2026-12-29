@@ -414,7 +414,7 @@ struct SelfHostedInboxView: View {
     }
     @State private var workspaceTab: WorkspaceTab = .mail
 
-    var body: some View {
+    private var sessionContent: some View {
         // The root owns session, scoped action routes and editor presentation.
         // A concrete container stays mounted when the authenticated workspace
         // disappears, so a retiring editor can still expose its recovery UI.
@@ -575,16 +575,13 @@ struct SelfHostedInboxView: View {
             #endif
         }
         #endif
+    }
+
+    var body: some View {
+        sessionContent
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         .task(id: automaticReadScope) {
-            guard let scope = automaticReadScope else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            guard !Task.isCancelled, automaticReadScope == scope,
-                  let route = readerRoute, route.id == scope.routeID else { return }
-            guard attemptedAutomaticReadRoute != scope.routeID else { return }
-            attemptedAutomaticReadRoute = scope.routeID
-            await route.model.markVisibleInboundRead(rowID: route.rowID, query: route.query,
-                filter: route.filter, pageToken: scope.pageToken)
+            await performAutomaticRead(automaticReadScope)
         }
         #endif
         .onChange(of: mailLayout) { _, _ in
@@ -659,6 +656,19 @@ struct SelfHostedInboxView: View {
             }
         }
     }
+
+    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+    private func performAutomaticRead(_ candidate: AutomaticReadScope?) async {
+        guard let scope = candidate else { return }
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        guard !Task.isCancelled, automaticReadScope == scope,
+              let route = readerRoute, route.id == scope.routeID else { return }
+        guard attemptedAutomaticReadRoute != scope.routeID else { return }
+        attemptedAutomaticReadRoute = scope.routeID
+        await route.model.markVisibleInboundRead(rowID: route.rowID, query: route.query,
+            filter: route.filter, pageToken: scope.pageToken)
+    }
+    #endif
 
     private var setupWorkspace: some View {
         NavigationStack {
