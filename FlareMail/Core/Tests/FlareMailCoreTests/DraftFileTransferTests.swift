@@ -240,6 +240,106 @@ private func committed(_ proof: FileProof, changes: [String:Any] = [:]) throws -
     }
 }
 
+@Test func localAttachmentReadbackBindsActualReviewAndExactContent() throws {
+    let first = Composition.File(id:"first",filename:"first.txt",contentType:"text/plain",sha256:pin,size:2)
+    let second = Composition.File(id:"second",filename:"second.txt",contentType:"text/plain",sha256:file.sha256,size:5)
+    let oldFiles = [first,second,file]
+    let originalBody = "Stored e\u{301}"
+    let originalPeople = [["name":"Reader e\u{301}","email":"reader@example.test"]]
+    func draft(_ files: [Composition.File], date: String = "2026-08-19T00:00:00Z",
+               revision: String = pin, counter: Int = 4, changes: [String:Any] = [:]) throws -> Composition.Selection {
+        let (wire,source,dir) = try selectionWire(files:files,revision:revision,counter:counter)
+        var root = try strictWireObject(wire), fields = try #require(root["data"] as? [String:Any])
+        fields["updatedAt"] = date;fields["body"] = originalBody;fields["to"] = originalPeople
+        for (key,value) in changes { fields[key] = value }
+        root["data"] = fields
+        let updated = Composition.Source(target:source.target,owner:source.owner,option:source.option,
+            subject:fields["subject"] as? String ?? source.subject,date:date,
+            archive:nil,messageID:nil,token:source.token,page:source.page)
+        return try Composition.Selection.parse(json(root),source:updated,directory:dir,strictReply:true)
+    }
+    let previous = try draft(oldFiles)
+    let payload = Data("Synthetic selected file bytes".utf8)
+    let key = String(repeating:"9",count:64)
+    for change in [DraftAttachments.Change.add("picked.txt","text/plain",payload),
+                   .rename(second.id,"updated.txt"), .remove(second.id)] {
+        let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
+        let review = try DraftAttachments.Review(previous,change:change,key:key,operation:operation)
+        let expectation = try DraftAttachmentReadback(review,draft:previous)
+        #expect(expectation.proof == review.proof)
+        // A different ordered set or version cannot adopt this reviewed frame.
+        #expect(throws:(any Error).self) { try DraftAttachmentReadback(review,draft:draft([second,first,file])) }
+        #expect(throws:(any Error).self) { try DraftAttachmentReadback(review,draft:draft(oldFiles,counter:5)) }
+        #expect(throws:(any Error).self) { try DraftAttachmentReadback(review,draft:draft(oldFiles,revision:String(repeating:"e",count:64))) }
+        let rawReceipt = try committed(review.proof,changes:[
+            "action":review.action.rawValue,
+            "attachmentId":review.action == .add ? "12345678-1234-4abc-8def-123456789abc" : second.id
+        ])
+        let receipt = try review.proof.confirm(rawReceipt,owner:"owner")
+        var expected = oldFiles
+        switch review.action {
+        case .add:
+            expected.append(.init(id:receipt.attachmentId,filename:"picked.txt",contentType:"text/plain",
+                                  sha256:CreateProof.sum(payload),size:payload.count))
+        case .rename:
+            expected[1] = .init(id:second.id,filename:"updated.txt",contentType:second.contentType,
+                                sha256:second.sha256,size:second.size)
+        case .remove:
+            expected.remove(at:1)
+        }
+        func fresh(_ files: [Composition.File], changes: [String:Any] = [:]) throws -> Composition.Selection {
+            try draft(files,date:receipt.updatedAt,revision:String(repeating:"b",count:64),
+                      counter:receipt.attachmentRevision,changes:changes)
+        }
+        let accepted = try fresh(expected)
+        #expect(expectation.accepts(previous:previous,current:accepted,receipt:receipt))
+        var changedPin = expected
+        changedPin[0] = .init(id:first.id,filename:"uncorrelated.txt",contentType:first.contentType,
+                              sha256:first.sha256,size:first.size)
+        #expect(!(try expectation.accepts(previous:previous,current:fresh(changedPin),receipt:receipt)))
+        var reordered = expected
+        reordered.swapAt(0,review.action == .remove ? 1 : 2)
+        #expect(!(try expectation.accepts(previous:previous,current:fresh(reordered),receipt:receipt)))
+        #expect(!(try expectation.accepts(previous:previous,current:fresh(Array(expected.dropLast())),receipt:receipt)))
+        if review.action == .add {
+            var wrong = expected
+            wrong[wrong.count-1] = .init(id:receipt.attachmentId,filename:"picked.txt",contentType:"text/plain",sha256:pin,size:payload.count)
+            #expect(!(try expectation.accepts(previous:previous,current:fresh(wrong),receipt:receipt)))
+        } else if review.action == .rename {
+            var wrong = expected
+            wrong[1] = second
+            #expect(!(try expectation.accepts(previous:previous,current:fresh(wrong),receipt:receipt)))
+            wrong[1] = .init(id:second.id,filename:"updated.txt",contentType:"text/plain",sha256:pin,size:second.size)
+            #expect(!(try expectation.accepts(previous:previous,current:fresh(wrong),receipt:receipt)))
+        } else {
+            #expect(!(try expectation.accepts(previous:previous,current:fresh(oldFiles),receipt:receipt)))
+        }
+        // Even canonically equivalent Unicode and a nil/empty recipient
+        // projection are different current draft content.
+        for changes in [
+            ["body":"Stored é"], ["subject":"Other"], ["to":[["name":"Reader é","email":"reader@example.test"]]],
+            ["cc":NSNull()], ["replyTo":[["name":"","email":"other@example.test"]]], ["hasBcc":true],
+            ["bodyRevision":"different"], ["attachmentRevision":receipt.attachmentRevision+1]
+        ] as [[String:Any]] {
+            #expect(!(try expectation.accepts(previous:previous,current:fresh(expected,changes:changes),receipt:receipt)))
+        }
+        let substituted = try draft(oldFiles,changes:["body":"Changed baseline"])
+        let substitutedCurrent = try fresh(expected,changes:["body":"Changed baseline"])
+        #expect(!expectation.accepts(previous:substituted,current:substitutedCurrent,receipt:receipt))
+        // A typed but unverified receipt cannot be substituted into the
+        // accepted current selection, even when its file counter matches.
+        let root = try strictWireObject(rawReceipt)
+        let originalReceipt = try #require((root["data"] as? [String:Any])?["operation"] as? [String:Any])
+        for (field,value) in ["ownerUserId":"other","id":"other","action":"different","outcome":"unknown",
+                              "operationId":"different","requestSha256":pin,"attachmentRevision":receipt.attachmentRevision+1,
+                              "expiresAt":receipt.expiresAt-1] as [String:Any] {
+            var changed = originalReceipt;changed[field] = value
+            let foreign = try JSONDecoder().decode(FileProof.Receipt.self,from:json(changed))
+            #expect(!expectation.accepts(previous:previous,current:accepted,receipt:foreign))
+        }
+    }
+}
+
 @Test @MainActor func draftFileTransferWindowDoesNotPublishAfterRevocation() async throws {
     let plan = try DraftFileExport(DraftFileSnapshot(selection()),fileID:file.id)
     var current = true
