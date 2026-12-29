@@ -19,7 +19,7 @@ public struct DraftAttachments: Sendable {
     public var sender: String? { source?.option.name }
     public var files: [Composition.File] { draft?.attachments ?? [] }
     public var canAdd: Bool { files.count < 10 }
-    public var mayReselect: Bool { source != nil && receipt != nil }
+    public var mayReselect: Bool { adoptedEditorWindow == nil && source != nil && receipt != nil }
     public var pendingAction: Action? { proof?.action }
     var source: Composition.Source?
     var draft: Composition.Selection?
@@ -29,6 +29,9 @@ public struct DraftAttachments: Sendable {
     var stamp = UUID()
     var editScope: UUID?
     var owner: String?
+    var adoptedEditorWindow: UUID?
+    var pendingReadback: DraftAttachmentReadback?
+    public internal(set) var adoptedDidChange = false
 
     static func safeName(_ s: String) -> Bool {
         (1...255).contains(s.utf8.count) && s.utf16.count <= 255 &&

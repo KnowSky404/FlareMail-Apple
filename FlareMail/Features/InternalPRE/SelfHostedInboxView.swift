@@ -5425,6 +5425,8 @@ private struct CompositionPanel: View {
     @State private var candidateAccepted = false
     @State private var closing = false
     @State private var confirming = false
+    @State private var attachmentOpening: CompositionOpening?
+    @State private var attachmentUnavailable = false
     #if FLAREMAIL_REAL_V2
     @State private var enteringBlind = false
     @State private var blindInput: [Composition.Person] = []
@@ -5491,8 +5493,13 @@ private struct CompositionPanel: View {
                             .accessibilityIdentifier("dc-lookup")
                     case .expired: Text("Receipt expired. The change remains unconfirmed and saving is locked.")
                     case .changed, .unavailable:
-                        Text(opening.readerReply != nil && !page.isAdoptedDraft ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
-                            .accessibilityIdentifier("dc-unavailable")
+                        if page.attachmentRecoveryRequired {
+                            Text("Attachment change unconfirmed. Close and check the attachment receipt in Drafts before reopening.")
+                                .accessibilityIdentifier("dc-attachment-recovery")
+                        } else {
+                            Text(opening.readerReply != nil && !page.isAdoptedDraft ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
+                                .accessibilityIdentifier("dc-unavailable")
+                        }
                         if opening.readerReply != nil, !page.isAdoptedDraft, let manualCompose {
                             Button("New message instead") { manualCompose(); close() }
                                 .accessibilityIdentifier("dc-manual-compose")
@@ -5519,7 +5526,8 @@ private struct CompositionPanel: View {
                     .accessibilityIdentifier("dc-close")
                 }
                 #if FLAREMAIL_REAL_V2
-                if current, page.state == .editing, !model.realSend.blocksEditor, !page.forwardCopy.blocksEditing, !enteringBlind, let edit {
+                if current, page.state == .editing, !model.realSend.blocksEditor, !page.forwardCopy.blocksEditing,
+                   !model.adoptedDraftFilesActive, !enteringBlind, let edit {
                     if dirty {
                         ToolbarItem(placement:.confirmationAction) {
                             Button("Save") { invalid = !model.reviewComposition(edit,stamp:page.stamp) }
@@ -5541,6 +5549,12 @@ private struct CompositionPanel: View {
             }
         }
         .interactiveDismissDisabled()
+        .sheet(item:$attachmentOpening) { item in
+            // The child closes only its own immutable window ID, including
+            // on disappearance. A late parent callback cannot close a newer
+            // attachment sheet opened in this same editor.
+            DraftFilesPanel(model:model,opening:item)
+        }
         .task {
             guard current, phase == .active else { close(); return }
             if opening.adopted {
@@ -5596,6 +5610,8 @@ private struct CompositionPanel: View {
 
     private func clearPanel() {
         closing = true
+        attachmentOpening = nil
+        attachmentUnavailable = false
         task?.cancel()
         task = nil
         edit = nil
@@ -5723,8 +5739,33 @@ private struct CompositionPanel: View {
         }
         #endif
         if page.rejected { Text("The server rejected these fields. Check addresses and limits.") }
-        editor(draft,binding).disabled(page.forwardCopy.blocksEditing)
-        if page.hasForwardOrigin { originalFiles(draft,binding.wrappedValue) }
+        editor(draft,binding).disabled(page.forwardCopy.blocksEditing || model.adoptedDraftFilesActive)
+        if page.isAdoptedDraft {
+            Section {
+                Button {
+                    guard current, phase == .active, !dirty else { return }
+                    if let id = model.beginAdoptedDraftFiles(editor:opening.id,edit:binding.wrappedValue) {
+                        attachmentUnavailable = false
+                        attachmentOpening = .init(id:id,row:nil,adopted:true)
+                    } else { attachmentUnavailable = true }
+                } label: {
+                    Label(draft.attachments.isEmpty ? LocalizedStringKey("Add attachment") : LocalizedStringKey("Manage attachments"),
+                          systemImage:"paperclip")
+                }
+                .disabled(dirty || page.forwardCopy.blocksEditing || model.adoptedDraftFilesActive)
+                .accessibilityIdentifier("dc-manage-attachments")
+                if dirty {
+                    Text("Save your draft changes before managing attachments.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("dc-attachments-dirty")
+                } else if attachmentUnavailable {
+                    Text("Could not open draft attachments. Check pending changes or reopen the draft.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("dc-attachments-unavailable")
+                }
+            }
+        }
+        if page.hasForwardOrigin { originalFiles(draft,binding.wrappedValue).disabled(model.adoptedDraftFilesActive) }
     }
 
     #if FLAREMAIL_REAL_V2
@@ -5740,7 +5781,7 @@ private struct CompositionPanel: View {
     }
 
     private func beginRealSend(_ saved: Composition.Edit) {
-        guard current, !dirty, let draft = page.selection else { return }
+        guard current, !dirty, !model.adoptedDraftFilesActive, let draft = page.selection else { return }
         if draft.hasBcc == true { blindInput = [.init()]; enteringBlind = true }
         else { task = Task { await model.prepareRealSend(window:opening.id,edit:saved,bcc:[]) } }
     }
@@ -6215,9 +6256,11 @@ private struct DraftFilesPanel: View {
         NavigationStack {
             List {
                 if active {
-                    Section("Selected draft") {
-                        if let subject = state.subject { Text(verbatim:subject).font(.headline) }
-                        if let sender = state.sender { Text(verbatim:sender) }
+                    if !opening.adopted {
+                        Section("Selected draft") {
+                            if let subject = state.subject { Text(verbatim:subject).font(.headline) }
+                            if let sender = state.sender { Text(verbatim:sender) }
+                        }
                     }
                     switch state.phase {
                     case .idle, .loading, .importing, .saving: ProgressView()
@@ -6264,7 +6307,8 @@ private struct DraftFilesPanel: View {
         }
         .task {
             guard active else { close(); return }
-            if let row = opening.row { await model.openDraftFiles(row,window:opening.id) }
+            if opening.adopted { await model.loadAdoptedDraftFiles(window:opening.id) }
+            else if let row = opening.row { await model.openDraftFiles(row,window:opening.id) }
             else { await model.lookupDraftFileReceipt(window:opening.id) }
             if state.phase == .idle { close() }
         }
@@ -6277,7 +6321,8 @@ private struct DraftFilesPanel: View {
         .sheet(isPresented:$exporting,onDismiss:closePreview) {
             if !closing, state.id == opening.id, let url = model.draftFileCopyURL(window:opening.id) {
                 #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
-                if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
+                if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") ||
+                    ProcessInfo.processInfo.arguments.contains("--fixture-adopted-draft-files") {
                     Button("Cancel simulated export") { closePreview() }
                         .accessibilityIdentifier("df-export-cancel-fixture")
                 } else { FilesCopyPicker(source:url,finish:closePreview) }
@@ -6329,7 +6374,8 @@ private struct DraftFilesPanel: View {
         model.addSimulationFixture(window:opening.id)
         #else
         #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
+        if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") ||
+            ProcessInfo.processInfo.arguments.contains("--fixture-adopted-draft-files") {
             model.stageSyntheticAttachment(window:opening.id)
             return
         }
@@ -6339,6 +6385,10 @@ private struct DraftFilesPanel: View {
     }
 
     @ViewBuilder private var files: some View {
+        if opening.adopted && state.adoptedDidChange {
+            Label("Draft attachments saved. No mail sent.",systemImage:"checkmark.circle")
+                .foregroundStyle(.secondary).accessibilityIdentifier("df-adopted-saved")
+        }
         if state.invalid {
             Text("Check filename, file access and size limits. No change was submitted.").foregroundStyle(.red)
         }

@@ -634,6 +634,7 @@ public struct Composition: Sendable {
     public var sourceReviewID: UUID? { sourceReview?.id }
     public var isAdoptedDraft: Bool { source?.createdBinding != nil }
     public internal(set) var adoptedSaveCount = 0
+    public internal(set) var attachmentRecoveryRequired = false
     public internal(set) var sourceCreationWindow: UUID?
 
     public enum State: Sendable {

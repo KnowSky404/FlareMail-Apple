@@ -89,7 +89,9 @@ final class ExportLease: Sendable {
             #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
             guard level == .complete || (attrs[.protectionKey] == nil &&
                 (ProcessInfo.processInfo.arguments.contains("--fixture-binary-export") ||
-                 ProcessInfo.processInfo.arguments.contains("--fixture-draft-files"))) else { throw Self.invalid }
+                 ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") ||
+                 (ProcessInfo.processInfo.arguments.contains("--fixture-unified-compose") &&
+                  ProcessInfo.processInfo.arguments.contains("--fixture-adopted-draft-files")))) else { throw Self.invalid }
             #else
             guard level == .complete else { throw Self.invalid }
             #endif

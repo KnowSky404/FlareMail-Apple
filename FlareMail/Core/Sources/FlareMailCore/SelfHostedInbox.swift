@@ -2148,7 +2148,8 @@ public final class SelfHostedInbox {
     }
 
     private func draftDownloadIsCurrent(_ download: DraftDownloadWindow) -> Bool {
-        guard draftDownload === download, !download.expired, download.origin == origin, draftFiles.phase == .ready,
+        guard draftFiles.adoptedEditorWindow == nil || adoptedFilesCurrent(),
+              draftDownload === download, !download.expired, download.origin == origin, draftFiles.phase == .ready,
               draftFiles.editScope == fixtureTriageScope, mailboxEditsEnabled, status == .ready, !retired,
               let source = draftFiles.source, canManageFiles(source), let selected = draftFiles.draft,
               let current = try? DraftFileSnapshot(selected), download.plan.draft.matches(current),
@@ -2167,12 +2168,18 @@ public final class SelfHostedInbox {
         else { throw PREPasswordSession.Failure.invalidResponse }
         let raw = try await session.organizationDirectory()
         guard draftDownloadIsCurrent(download), !Task.isCancelled else { throw CancellationError() }
+        if draftFiles.adoptedEditorWindow != nil { _ = try strictWireObject(raw,limit:128*1024) }
         var validation = Organization()
         try validation.checkDirectory(raw)
         let directory = try VerifiedCollection.Directory(raw)
         guard directory.owner == source.owner, directory.permits(source.option,receiving:false),
               draftOwner == nil || draftOwner == directory.owner else { throw PREPasswordSession.Failure.denied }
         try download.plan.draft.requireRefresh(result.body,source:source,directory:directory)
+        if draftFiles.adoptedEditorWindow != nil {
+            let fresh = try Composition.Selection.parse(result.body,source:source,directory:directory,strictReply:true)
+            guard composition.selection?.exactDraftSnapshot(fresh) == true, adoptedFilesCurrent()
+            else { throw PREPasswordSession.Failure.invalidResponse }
+        }
     }
 
     public func previewDraftFile(_ id: String,window: UUID) async {
@@ -2271,9 +2278,81 @@ public final class SelfHostedInbox {
         }
     }
 
+    /// Only the currently adopted editor owns this attachment window. A
+    /// separate owner/draft in another local window is not globally locked.
+    public var adoptedDraftFilesActive: Bool {
+        draftFiles.adoptedEditorWindow == composition.windowID
+    }
+
+    private func adoptedFilesCurrent() -> Bool {
+        #if FLAREMAIL_REAL_V2
+        guard !realSend.blocksEditor else { return false }
+        #endif
+        guard adoptedDraftFilesActive, composition.state == .editing, !composition.forwardCopy.blocksEditing,
+              let source = draftFiles.source, let current = composition.source,
+              let binding = source.createdBinding, let active = current.createdBinding,
+              binding.window == active.window, binding.generation == active.generation, binding.grant == active.grant,
+              binding.receiptID.utf8.elementsEqual(active.receiptID.utf8),
+              source.target == current.target, source.owner.utf8.elementsEqual(current.owner.utf8),
+              source.subject.utf8.elementsEqual(current.subject.utf8), source.date.utf8.elementsEqual(current.date.utf8),
+              source.token == current.token, source.page == current.page, source.option == current.option,
+              let draft = draftFiles.draft, composition.selection?.exactDraftSnapshot(draft) == true,
+              draftFiles.editScope == fixtureTriageScope, canManageFiles(source)
+        else { return false }
+        #if FLAREMAIL_REAL_V2
+        guard binding.sendLineage == active.sendLineage else { return false }
+        #endif
+        return true
+    }
+
+    /// Prepare the same already saved editor's attachment sheet. The user
+    /// must explicitly save or cancel local text changes first. Neither
+    /// opening the sheet nor selecting a file writes to the server.
+    public func beginAdoptedDraftFiles(editor: UUID, edit: Composition.Edit) -> UUID? {
+        #if FLAREMAIL_REAL_V2
+        guard !realSend.blocksEditor else { return nil }
+        #endif
+        guard editor == composition.windowID, composition.state == .editing,
+              !adoptedDraftFilesActive, !composition.forwardCopy.blocksEditing,
+              draftFiles.phase == .idle, draftFiles.source == nil,
+              let source = composition.source, source.createdBinding != nil,
+              let draft = composition.selection, !edit.hasChanges(from:draft),
+              (try? DraftFileSnapshot(draft)) != nil, canManageFiles(source),
+              (try? fileLedger(source.owner).load() == nil) == true, !Task.isCancelled
+        else { return nil }
+        #if FLAREMAIL_REAL_V2
+        // Cancel any old read-only capability probe; a new version must
+        // be observed after the attachment window closes.
+        realSend = RealSendComposer()
+        #endif
+        draftFiles.source = source
+        draftFiles.draft = draft
+        draftFiles.owner = source.owner
+        draftFiles.editScope = fixtureTriageScope
+        draftFiles.adoptedEditorWindow = editor
+        return draftFiles.id
+    }
+
+    public func loadAdoptedDraftFiles(window: UUID) async {
+        guard window == draftFiles.id, draftFiles.phase == .idle, adoptedFilesCurrent() else { return }
+        await draftFileStep(.open)
+    }
+
     public func closeDraftFiles(_ window: UUID) {
         guard draftFiles.id == window else { return }
         dismissDraftPreview(window:window)
+        if adoptedDraftFilesActive, composition.state == .editing {
+            if draftFiles.receipt != nil || draftFiles.proof != nil || draftFiles.pendingReadback != nil {
+                // A closed uncertain/committed but unverified file mutation
+                // may have changed the server draft. Never revive its old
+                // text/send baseline; the generic receipt path stays useful.
+                composition.attachmentRecoveryRequired = draftFiles.receipt == nil
+                composition.selection = nil
+                composition.state = draftFiles.receipt == nil ? .unavailable : .confirmed
+            } else {
+                composition.stamp = UUID()
+            }
+        }
         draftFiles = DraftAttachments()
     }
 
@@ -2309,7 +2388,8 @@ public final class SelfHostedInbox {
     }
 
     public func openDraftFiles(_ row: IdentityMail.Row, window: UUID) async {
-        guard window == draftFiles.id, draftFiles.phase == .idle, mailboxEditsEnabled else { return }
+        guard window == draftFiles.id, draftFiles.phase == .idle, draftFiles.adoptedEditorWindow == nil,
+              mailboxEditsEnabled else { return }
         guard let source = row.compositionSource, canManageFiles(source) else { draftFiles.phase = .blocked; return }
         draftFiles.source = source
         draftFiles.editScope = fixtureTriageScope
@@ -2317,21 +2397,24 @@ public final class SelfHostedInbox {
     }
 
     public func lookupDraftFileReceipt(window: UUID) async {
-        guard window == draftFiles.id, draftFiles.phase == .idle || draftFiles.phase == .unknown else { return }
+        guard window == draftFiles.id, draftFiles.phase == .idle || draftFiles.phase == .unknown,
+              draftFiles.adoptedEditorWindow == nil || (draftFiles.phase == .unknown && adoptedFilesCurrent()) else { return }
         if draftFiles.phase == .idle { draftFiles.editScope = fixtureTriageScope }
         await draftFileStep(.lookup)
     }
 
     public func importDraftFile(_ url: URL, window: UUID) async {
         let scope = fixtureTriageScope
-        guard window == draftFiles.id, draftFiles.editScope == scope, draftFiles.phase == .ready, draftFiles.canAdd,
+        guard draftFiles.adoptedEditorWindow == nil || adoptedFilesCurrent(),
+              window == draftFiles.id, draftFiles.editScope == scope, draftFiles.phase == .ready, draftFiles.canAdd,
               let source = draftFiles.source, canManageFiles(source) else { return }
         dismissDraftPreview(window:window)
         draftFiles.phase = .importing
         let stamp = UUID()
         draftFiles.stamp = stamp
         let change = try? await DraftFileImport.selected(url)
-        guard window == draftFiles.id, stamp == draftFiles.stamp, scope == fixtureTriageScope,
+        guard draftFiles.adoptedEditorWindow == nil || adoptedFilesCurrent(),
+              window == draftFiles.id, stamp == draftFiles.stamp, scope == fixtureTriageScope,
               mailboxEditsEnabled, !retired, status == .ready else { return }
         draftFiles.phase = .ready
         guard let change, !Task.isCancelled else { draftFiles.invalid = true; return }
@@ -2347,7 +2430,8 @@ public final class SelfHostedInbox {
     }
 
     func prepareFileReview(_ change: DraftAttachments.Change, window: UUID) {
-        guard draftFiles.id == window, draftFiles.phase == .ready, draftFiles.editScope == fixtureTriageScope,
+        guard draftFiles.adoptedEditorWindow == nil || adoptedFilesCurrent(),
+              draftFiles.id == window, draftFiles.phase == .ready, draftFiles.editScope == fixtureTriageScope,
               let source = draftFiles.source, let draft = draftFiles.draft else { return }
         dismissDraftPreview(window:window)
         let key = creationKey(source.owner)
@@ -2369,7 +2453,8 @@ public final class SelfHostedInbox {
     }
 
     public func confirmDraftFile(_ id: UUID, window: UUID) async {
-        guard draftFiles.id == window, draftFiles.phase == .review, let review = draftFiles.review,
+        guard draftFiles.adoptedEditorWindow == nil || adoptedFilesCurrent(),
+              draftFiles.id == window, draftFiles.phase == .review, let review = draftFiles.review,
               draftFiles.editScope == fixtureTriageScope, mailboxEditsEnabled, status == .ready, !retired,
               review.id == id, !Task.isCancelled else { return }
         draftFiles.review = nil
@@ -2388,6 +2473,8 @@ public final class SelfHostedInbox {
         #endif
         guard mailboxEditsEnabled, status == .ready, !retired, !Task.isCancelled else { return }
         guard let scope = draftFiles.editScope, scope == fixtureTriageScope else { return }
+        let adopted = draftFiles.adoptedEditorWindow != nil
+        guard !adopted || adoptedFilesCurrent() else { return }
         let stamp = UUID(), sessionID = generation, source = draftFiles.source
         draftFiles.stamp = stamp
         draftFiles.phase = .loading
@@ -2395,12 +2482,14 @@ public final class SelfHostedInbox {
         func check() throws {
             guard stamp == draftFiles.stamp, scope == fixtureTriageScope, sessionID == generation,
                   status == .ready, mailboxEditsEnabled,
-                  !retired, !Task.isCancelled, source.map(compositionCurrent) ?? true else { throw CancellationError() }
+                  !retired, !Task.isCancelled, source.map(compositionCurrent) ?? true,
+                  !adopted || adoptedFilesCurrent() else { throw CancellationError() }
         }
         func directory() async throws -> VerifiedCollection.Directory {
             try check()
             let raw = try await session.organizationDirectory()
             try check()
+            if adopted { _ = try strictWireObject(raw,limit:128*1024) }
             var validator = Organization()
             try validator.checkDirectory(raw)
             let dir = try VerifiedCollection.Directory(raw)
@@ -2416,7 +2505,7 @@ public final class SelfHostedInbox {
             guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
             let dir = try await directory()
             try check()
-            let draft = try Composition.Selection.parse(response.body,source:selected,directory:dir)
+            let draft = try Composition.Selection.parse(response.body,source:selected,directory:dir,strictReply:adopted)
             guard DraftAttachments.supported(draft) else { throw PREPasswordSession.Failure.invalidResponse }
             return draft
         }
@@ -2439,6 +2528,8 @@ public final class SelfHostedInbox {
                 }
                 guard found.scope == key, draftFiles.proof == nil || draftFiles.proof == found,
                       source == nil || source?.target.id == found.draftID else { draftFiles.phase = .blocked; return }
+                guard !adopted || (draftFiles.pendingReadback?.proof == found && draftFiles.epoch == epoch)
+                else { draftFiles.phase = .blocked; return }
                 draftFiles.proof = found
                 uncertain = true
                 guard found.current else { draftFiles.phase = .unknown; return }
@@ -2448,7 +2539,8 @@ public final class SelfHostedInbox {
                 guard let source, pending == nil, canManageFiles(source) else { draftFiles.phase = .blocked; return }
                 let draft = try await select(source)
                 try check()
-                guard canManageFiles(source), try ledger.load() == nil, Self.fileEpochs[key] == epoch
+                guard canManageFiles(source), try ledger.load() == nil, Self.fileEpochs[key] == epoch,
+                      !adopted || composition.selection?.exactDraftSnapshot(draft) == true
                 else { draftFiles.phase = .blocked; return }
                 draftFiles.draft = draft
                 draftFiles.epoch = epoch
@@ -2465,21 +2557,28 @@ public final class SelfHostedInbox {
                       fresh.subject.utf8.elementsEqual(previous.subject.utf8),
                       fresh.body?.utf8.elementsEqual((previous.body ?? "").utf8) == true,
                       epoch == Self.fileEpochs[key], try ledger.load() == nil, review.proof.current,
-                      (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued)
+                      (0...300).contains(Int(Date().timeIntervalSince1970)-review.proof.issued),
+                      !adopted || (fresh.exactDraftSnapshot(previous) && composition.selection?.exactDraftSnapshot(fresh) == true)
                 else { draftFiles.phase = .blocked; return }
                 proof = review.proof
+                let readback = adopted ? try DraftAttachmentReadback(review,draft:fresh) : nil
                 #if FLAREMAIL_DRAFT_SIMULATION
                 try authorizeSimulationEdit(dir.owner,draft:proof.draftID,epoch:simulationEpoch)
                 #endif
                 try ledger.reserve(proof)
-                Self.fileEpochs[key] = UUID()
+                let reservedEpoch = UUID()
+                Self.fileEpochs[key] = reservedEpoch
                 Self.draftDownloadOwners.invalidate(key)
+                if adopted {
+                    draftFiles.epoch = reservedEpoch
+                    draftFiles.pendingReadback = readback
+                }
                 draftFiles.proof = proof
                 draftFiles.phase = .saving
                 uncertain = true
                 route = .fileChange(review)
             case .reselect:
-                guard pending == nil, let source, let receipt = draftFiles.receipt, canManageFiles(source) else {
+                guard !adopted, pending == nil, let source, let receipt = draftFiles.receipt, canManageFiles(source) else {
                     draftFiles.phase = .blocked
                     return
                 }
@@ -2497,12 +2596,51 @@ public final class SelfHostedInbox {
             let result = try await session.compose(route)
             try check()
             guard result.status == 200 else { draftFiles.phase = .unknown; return }
+            if adopted { _ = try strictWireObject(result.body,limit:16*1024) }
             let receipt = try proof.confirm(result.body,owner:dir.owner)
             _ = try await directory()
             try check()
             guard proof.current else { draftFiles.phase = .unknown; return }
             try ledger.finish(proof)
             draftFiles.receipt = receipt
+            if adopted {
+                // Receipt proves one committed change, not the live draft.
+                // Maintain the same editor only after strict exact readback.
+                do {
+                    guard let source, let previous = draftFiles.draft, let expected = draftFiles.pendingReadback,
+                          expected.proof == proof, draftFiles.epoch == Self.fileEpochs[key] else {
+                        throw PREPasswordSession.Failure.invalidResponse
+                    }
+                    let updated = Composition.Source(target:source.target,owner:source.owner,option:source.option,
+                        subject:source.subject,date:receipt.updatedAt,archive:nil,messageID:nil,
+                        token:source.token,page:source.page,createdBinding:source.createdBinding)
+                    let fresh = try await select(updated)
+                    try check()
+                    guard expected.accepts(previous:previous,current:fresh,receipt:receipt),
+                          draftFiles.epoch == Self.fileEpochs[key], try ledger.load() == nil, canManageFiles(source)
+                    else { throw PREPasswordSession.Failure.invalidResponse }
+                    composition.source = updated
+                    composition.selection = fresh
+                    composition.stamp = UUID()
+                    draftFiles.source = updated
+                    draftFiles.draft = fresh
+                    draftFiles.proof = nil
+                    draftFiles.receipt = nil
+                    draftFiles.pendingReadback = nil
+                    draftFiles.adoptedDidChange = true
+                    draftFiles.phase = .ready
+                    return
+                } catch {
+                    if !retired, !(await session.authenticated) { await signOut(); return }
+                    guard stamp == draftFiles.stamp, scope == fixtureTriageScope, sessionID == generation,
+                          status == .ready, mailboxEditsEnabled, !retired, adoptedDraftFilesActive
+                    else { return }
+                    composition.selection = nil
+                    composition.state = .confirmed
+                    draftFiles.pendingReadback = nil
+                    draftFiles.proof = nil
+                }
+            }
             draftFiles.draft = nil
             draftFiles.phase = .confirmed
         } catch {
@@ -2533,7 +2671,7 @@ public final class SelfHostedInbox {
         #if FLAREMAIL_REAL_V2
         guard !realSend.blocksEditor else { throw PREPasswordSession.Failure.denied }
         #endif
-        guard window == composition.windowID, composition.state == .editing,
+        guard window == composition.windowID, composition.state == .editing, !adoptedDraftFilesActive,
               !retired, status == .ready, mailboxEditsEnabled, !Task.isCancelled,
               let source = composition.source, let draft = composition.selection,
               source.createdBinding != nil, let original = composition.adoptedForwardOrigin,
@@ -2637,7 +2775,8 @@ public final class SelfHostedInbox {
     }
 
     public func loadForwardOriginalFiles(window: UUID, edit: Composition.Edit) async {
-        guard window == composition.windowID, composition.forwardCopy.phase == .idle || composition.forwardCopy.phase == .unavailable,
+        guard window == composition.windowID, !adoptedDraftFilesActive,
+              composition.forwardCopy.phase == .idle || composition.forwardCopy.phase == .unavailable,
               let draft = composition.selection, !edit.hasChanges(from:draft) else { return }
         guard let context = try? forwardCopyContext(window:window), draft.attachments.count < 10,
               (try? fileLedger(context.owner).load() == nil) == true else {
@@ -2808,6 +2947,7 @@ public final class SelfHostedInbox {
     }
 
     private func closeComposition() {
+        if adoptedDraftFilesActive { closeDraftFiles(draftFiles.id) }
         #if FLAREMAIL_REAL_V2
         realSend = RealSendComposer()
         realSendReceiptToken = UUID()
@@ -3000,7 +3140,7 @@ public final class SelfHostedInbox {
         #if FLAREMAIL_REAL_V2
         guard !realSend.blocksEditor else { return false }
         #endif
-        guard composition.stamp == stamp, composition.state == .editing, !composition.forwardCopy.blocksEditing,
+        guard composition.stamp == stamp, composition.state == .editing, !composition.forwardCopy.blocksEditing, !adoptedDraftFilesActive,
               let source = composition.source, compositionCurrent(source),
               let draft = composition.selection, draft.isDraft, filesAllowEdit(source.owner,source.target.id) else { return false }
         let operation = "\(Int(Date().timeIntervalSince1970)).\(UUID().uuidString.lowercased())"
@@ -3023,7 +3163,7 @@ public final class SelfHostedInbox {
         #if FLAREMAIL_REAL_V2
         guard !realSend.blocksEditor else { return }
         #endif
-        guard composition.state == .review, let review = composition.review, review.id == id,
+        guard !adoptedDraftFilesActive, composition.state == .review, let review = composition.review, review.id == id,
               let source = composition.source, compositionCurrent(source) else { return }
         await compositionStep(.save(review))
     }
@@ -4632,7 +4772,7 @@ extension SelfHostedInbox {
 
     private func sendScopeCurrent(_ scope: RealSendComposer.Scope) -> Bool {
         guard !retired, status == .ready, mailboxEditsEnabled, fixtureTriageStatus != .pending,
-              composition.state == .editing, !composition.forwardCopy.blocksEditing,
+              composition.state == .editing, !composition.forwardCopy.blocksEditing, !adoptedDraftFilesActive,
               composition.windowID == scope.window, composition.stamp == scope.stamp, generation == scope.connection,
               fixtureTriageScope == scope.grant, let source = composition.source,
               let selected = composition.selection, source.target == scope.source.target,
@@ -4684,7 +4824,7 @@ extension SelfHostedInbox {
     /// Read-only, strict capability. An absent old-server route never becomes
     /// a disabled legacy Send button. This performs no preflight or mutation.
     public func probeRealSend(window: UUID) async {
-        guard composition.windowID == window, composition.state == .editing, !composition.forwardCopy.blocksEditing,
+        guard composition.windowID == window, composition.state == .editing, !composition.forwardCopy.blocksEditing, !adoptedDraftFilesActive,
               let source = composition.source, let selection = composition.selection,
               source.target.entityKind == "draft", selection.isDraft, compositionCurrent(source),
               mailboxEditsEnabled, !realSend.blocksEditor, !Task.isCancelled else { return }

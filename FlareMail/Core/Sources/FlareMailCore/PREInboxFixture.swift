@@ -1399,6 +1399,12 @@ extension SelfHostedInbox {
         let inbox = SelfHostedInbox(origin: origin, session: session)
         inbox.restoreRoot = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let arguments = ProcessInfo.processInfo.arguments
+        // Each synthetic adopted-file run owns an isolated ledger. A failed
+        // run may intentionally retain an unknown operation; a later fixture
+        // must never impersonate that prior synthetic draft.
+        if arguments.contains("--fixture-unified-compose") && arguments.contains("--fixture-adopted-draft-files") {
+            inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        }
         if let flag = arguments.firstIndex(of:"--fixture-create-401"), arguments.indices.contains(flag+1),
            let run = UUID(uuidString:arguments[flag+1]) {
             inbox.compositionRoot = FileManager.default.temporaryDirectory.appending(path:run.uuidString)
@@ -1420,16 +1426,19 @@ import CryptoKit
 #if targetEnvironment(simulator)
 extension SelfHostedInbox {
     public func stageSyntheticAttachment(window: UUID) {
-        guard ProcessInfo.processInfo.arguments.contains("--fixture-draft-files"),
+        let adopted = ProcessInfo.processInfo.arguments.contains("--fixture-adopted-draft-files")
+        guard adopted || ProcessInfo.processInfo.arguments.contains("--fixture-draft-files"),
               origin.url.absoluteString == "https://draft-expiry.synthetic.example" else { return }
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
             defer { try? FileManager.default.removeItem(at:root) }
-            let url = root.appending(path:"sample.bin")
-            try Data([0,255,1,0,17]).write(to:url,options:.withoutOverwriting)
+            let name = adopted ? "picked.txt" : "sample.bin"
+            let url = root.appending(path:name)
+            let bytes = adopted ? Data("Synthetic selected text.".utf8) : Data([0,255,1,0,17])
+            try bytes.write(to:url,options:.withoutOverwriting)
             let data = try DraftFileImport.snapshot(url)
-            prepareFileReview(.add("sample.bin","application/octet-stream",data),window:window)
+            prepareFileReview(.add(name,adopted ? "text/plain" : "application/octet-stream",data),window:window)
         } catch { return }
     }
 }
@@ -1502,6 +1511,93 @@ private actor CompositionFixture {
         let data = try JSONSerialization.data(withJSONObject:["ok":true,"requestId":"ui","data":["operation":receipt]])
         fileReceipt = (op,sum,data)
         return fileCounter == 1 ? .init(status:503,body:Data()) : .init(status:200,body:data)
+    }
+
+    private var adoptedFilesFixture: Bool { ProcessInfo.processInfo.arguments.contains("--fixture-adopted-draft-files") }
+    private var adoptedFileName: String?
+    private var adoptedFileReceipt: (operation:String,hash:String,bytes:Data)?
+    private let adoptedFileBytes = Data("Synthetic selected text.".utf8)
+    private var adoptedFilePins: [[String:Any]] {
+        adoptedFileName.map { [FixtureDraftFile(id:fileID,name:$0,mime:"text/plain",bytes:adoptedFileBytes).pin] } ?? []
+    }
+
+    private func adoptedFileResponse(_ request: URLRequest) -> PREPasswordSession.Reply? {
+        guard adoptedFilesFixture, ProcessInfo.processInfo.arguments.contains("--fixture-unified-compose"),
+              let url = request.url else { return nil }
+        let path = "/api/workspace/composition/v1"
+        guard [path+"/attachments",path+"/attachments/export"].contains(url.path) else { return nil }
+        let invalid = PREPasswordSession.Reply(status:409,body:Data())
+        let draftID = "c9f134cd-1329-4166-8819-1ca5a0b90560"
+        if url.path == path+"/attachments",request.httpMethod == "GET" {
+            guard url.query == "entityKind=draft&folder=drafts&id="+draftID,
+                  request.httpBody == nil,let receipt = adoptedFileReceipt,
+                  request.value(forHTTPHeaderField:"X-Composition-Operation-Id") == receipt.operation,
+                  request.value(forHTTPHeaderField:"X-Composition-Request-SHA256") == receipt.hash
+            else { return invalid }
+            return .init(status:200,body:receipt.bytes)
+        }
+        guard request.httpMethod == "POST",url.query == nil,let body = request.httpBody,
+              let receipt = unifiedReceipt,let root = try? strictWireObject(receipt),
+              let operation = (root["data"] as? [String:Any])?["operation"] as? [String:Any],
+              let counter = operation["attachmentRevision"] as? Int else { return invalid }
+        func matches(_ fields: [String:Any]) -> Bool {
+            fields["ownerUserId"] as? String == "owner" &&
+            fields["target"] as? [String:String] == ["entityKind":"draft","id":draftID,"folder":"drafts","addressId":"addr","domainId":"domain"] &&
+            fields["revision"] as? String == unifiedRevision && fields["expectedUpdatedAt"] as? String == operation["updatedAt"] as? String &&
+            fields["bodyRevision"] as? NSObject == operation["bodyRevision"] as? NSObject &&
+            fields["attachmentRevision"] as? Int == counter && fields["attachments"] as? NSArray == adoptedFilePins as NSArray
+        }
+        let common: Set<String> = ["ownerUserId","target","revision","expectedUpdatedAt","bodyRevision","attachmentRevision","attachments"]
+        if url.path == path+"/attachments/export" {
+            guard request.value(forHTTPHeaderField:"Content-Type") == "application/json",
+                  request.value(forHTTPHeaderField:"Range") == nil,
+                  let fields = try? strictWireObject(body),Set(fields.keys) == common.union(["attachmentId"]),matches(fields),
+                  fields["attachmentId"] as? String == fileID,let name = adoptedFileName,
+                  let disposition = DraftFileExport.disposition(name) else { return invalid }
+            return .init(status:200,body:adoptedFileBytes,fileHeaders:[
+                "content-type":"application/octet-stream","content-length":String(adoptedFileBytes.count),"content-disposition":disposition,
+                "content-digest":"sha-256=:\(Data(SHA256.hash(data:adoptedFileBytes)).base64EncodedString()):",
+                "x-attachment-id":fileID,"x-attachment-revision":"d1."+unifiedRevision,
+                "cache-control":"private, no-store","x-content-type-options":"nosniff",
+                "content-security-policy":"default-src 'none'; sandbox","referrer-policy":"no-referrer"])
+        }
+        guard request.value(forHTTPHeaderField:"Content-Type") == "application/octet-stream",body.count >= 4 else { return invalid }
+        let n = body.prefix(4).reduce(0) { $0*256+Int($1) }
+        guard n > 0,n <= 16384,body.count >= n+4,
+              let fields = try? strictWireObject(body.subdata(in:4..<(4+n))),
+              Set(fields.keys) == common.union(["operationId","change"]),matches(fields),
+              let op = fields["operationId"] as? String,let issued = Int(op.prefix(10)),
+              let change = fields["change"] as? [String:Any],let action = change["action"] as? String,
+              let prior = (operation["updatedAt"] as? String).flatMap(MailSummaryTimestamp.parse)
+        else { return invalid }
+        let payload = body.dropFirst(4+n), next: String?
+        switch (counter,action) {
+        case (0,"add") where adoptedFileName == nil && payload.elementsEqual(adoptedFileBytes) &&
+             Set(change.keys) == ["action","filename","contentType","size","sha256"] &&
+             change["filename"] as? String == "picked.txt" && change["contentType"] as? String == "text/plain" &&
+             change["size"] as? Int == adoptedFileBytes.count && change["sha256"] as? String == CreateProof.sum(adoptedFileBytes):
+            next = "picked.txt"
+        case (1,"rename") where adoptedFileName == "picked.txt" && payload.isEmpty &&
+             Set(change.keys) == ["action","attachmentId","filename"] && change["attachmentId"] as? String == fileID &&
+             change["filename"] as? String == "renamed.txt":
+            next = "renamed.txt"
+        case (2,"remove") where adoptedFileName == "renamed.txt" && payload.isEmpty &&
+             Set(change.keys) == ["action","attachmentId"] && change["attachmentId"] as? String == fileID:
+            next = nil
+        default: return invalid
+        }
+        let format = ISO8601DateFormatter();format.formatOptions.insert(.withFractionalSeconds)
+        let hash = CreateProof.sum(body)
+        let response: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":[
+            "version":1,"action":action,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
+            "id":draftID,"operationId":op,"requestSha256":hash,"updatedAt":format.string(from:max(Date(),prior.addingTimeInterval(1))),
+            "bodyRevision":operation["bodyRevision"] ?? NSNull(),"attachmentRevision":counter+1,
+            "attachmentId":fileID,"expiresAt":issued+86400]]]
+        guard let bytes = try? JSONSerialization.data(withJSONObject:response) else { return invalid }
+        adoptedFileName = next
+        adoptedFileReceipt = (op,hash,bytes)
+        unifiedRevision = hash;unifiedReceipt = bytes
+        return counter == 0 ? .init(status:503,body:Data()) : .init(status:200,body:bytes)
     }
 
     private var creationReceipts: [String:(hash:String,json:String)] = [:]
@@ -1689,6 +1785,7 @@ private actor CompositionFixture {
         func ok(_ value: String) -> PREPasswordSession.Reply { .init(status:200,body:Data(value.utf8)) }
         if url.path == "/api/workspace/mail-identities" { return ok(dcDirectory) }
         if let reply = forwardResponse(request) { return reply }
+        if let reply = adoptedFileResponse(request) { return reply }
         if ProcessInfo.processInfo.arguments.contains("--fixture-reader-reply") {
             if url.path == "/api/workspace/mailbox", url.query?.contains("identity=address") != true,
                url.query?.contains("folder=inbox") == true {
@@ -1858,24 +1955,31 @@ private actor CompositionFixture {
                 if forwardCopyFixture {
                     draft["attachmentRevision"] = forwardCopied.count
                     draft["attachments"] = forwardCopied
+                } else if adoptedFilesFixture {
+                    draft["attachmentRevision"] = operation["attachmentRevision"]
+                    draft["attachments"] = adoptedFilePins
                 }
                 root["data"] = draft
                 guard let bytes = try? JSONSerialization.data(withJSONObject:root) else { return invalid }
                 return .init(status:200,body:bytes)
             }
+            let sameFileCounter = body["attachmentRevision"] as? Int == operation["attachmentRevision"] as? Int
+            let sameFileIDs = body["attachmentIds"] as? [String] == (adoptedFileName == nil ? [] : [fileID])
             if url.path == path, request.httpMethod == "PATCH", let patch = body["patch"] as? [String:Any],
                (patch["subject"] as? String)?.contains("plus") == true, patch["bcc"] == nil,
                body["expectedUpdatedAt"] as? String == operation["updatedAt"] as? String,
                body["revision"] as? String == unifiedRevision,
+               (!adoptedFilesFixture || (sameFileCounter && sameFileIDs)),
                let prior = (operation["updatedAt"] as? String).flatMap(MailSummaryTimestamp.parse),
                let id = body["operationId"] as? String, let issued = Int(id.prefix(10)) {
                 let format = ISO8601DateFormatter(); format.formatOptions.insert(.withFractionalSeconds)
-                let date = format.string(from:prior.addingTimeInterval(1))
+                let nextTime = prior.addingTimeInterval(1)
+                let date = format.string(from:adoptedFilesFixture ? max(Date(),nextTime) : nextTime)
                 let bodyRevision: Any = patch["body"] != nil ? "ui-body-" + id : operation["bodyRevision"] ?? NSNull()
                 let response: [String:Any] = ["ok":true,"requestId":"ui","data":["operation":[
                     "version":1,"outcome":"committed","ownerUserId":"owner","entityKind":"draft","folder":"drafts",
                     "id":target["id"]!,"operationId":id,"requestSha256":CreateProof.sum(data),"updatedAt":date,
-                    "bodyRevision":bodyRevision,"attachmentRevision":forwardCopyFixture ? forwardCopied.count : 0,"expiresAt":issued+86400]]]
+                    "bodyRevision":bodyRevision,"attachmentRevision":operation["attachmentRevision"] ?? 0,"expiresAt":issued+86400]]]
                 var updated = values
                 for key in ["subject","body","to","cc","bcc"] where patch[key] != nil { updated[key] = patch[key] }
                 guard let bytes = try? JSONSerialization.data(withJSONObject:response),

@@ -2256,13 +2256,14 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
                                                   enableChanges: Bool = true, singleReply: Bool = false, readerReply: Bool = false, historicalReply: Bool = false,
-                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false, realSend: String? = nil) throws -> XCUIApplication {
+                                                  draftPreview: Bool = false, unifiedCompose: Bool = false, forwardCopy: Bool = false, realSend: String? = nil, adoptedFiles: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         if singleReply { app.launchArguments.append("--fixture-single-reply") }
         if readerReply { app.launchArguments.append("--fixture-reader-reply") }
         if historicalReply { app.launchArguments.append("--fixture-historical-reply") }
         if unifiedCompose { app.launchArguments.append("--fixture-unified-compose") }
         if forwardCopy { app.launchArguments.append("--fixture-forward-copy") }
+        if adoptedFiles { app.launchArguments.append("--fixture-adopted-draft-files") }
         if let realSend {
             app.launchArguments += ["--fixture-real-send-v2",UUID().uuidString]
             if !realSend.isEmpty { app.launchArguments.append(realSend) }
@@ -2942,6 +2943,144 @@ final class SelfHostedInboxUITests: XCTestCase {
         _ = try XCTUnwrap(revealFormElement(app,confirm) ? confirm : nil)
         confirm.tap()
         try editUnifiedDraft(app,expected:"probe",twice:true)
+    }
+
+    @MainActor func testUnifiedDraftLocalAttachmentLifecycle() throws {
+        let app = try launchEditableFixture(audit:true,composition:true,unifiedCompose:true,adoptedFiles:true)
+        selectWorkspaceTab(app,"Mail")
+        let start = app.buttons["mail-new-message"]
+        if start.waitForExistence(timeout:3), start.isHittable { start.tap() }
+        else {
+            // In portrait split view, the native toolbar may put Compose
+            // under More. Use that genuine toolbar control rather than
+            // changing the iPad's orientation or substituting a draft path.
+            let more = app.buttons["TopOverflowBarButtonItem"].firstMatch
+            _ = try XCTUnwrap(more.waitForExistence(timeout:5) && more.isHittable ? more : nil)
+            more.tap()
+            let action = app.buttons.matching(NSPredicate(format:"identifier == %@ OR label == %@","mail-new-message","New message")).firstMatch
+            if action.waitForExistence(timeout:4) && action.isHittable { action.tap() }
+            else {
+                let item = app.menuItems["New message"]
+                _ = try XCTUnwrap(item.waitForExistence(timeout:4) && item.isHittable ? item : nil);item.tap()
+            }
+        }
+        XCTAssertTrue(app.navigationBars["New plain-text draft"].waitForExistence(timeout:8))
+        let sender = app.buttons["create-from-addr"]
+        XCTAssertTrue(sender.waitForExistence(timeout:8));sender.tap()
+        let initial = app.textFields["create-subject"]
+        initial.tap();initial.typeText("probe")
+        app.buttons["create-review"].tap()
+        let create = app.buttons["create-confirm"]
+        _ = try XCTUnwrap(revealFormElement(app,create) ? create : nil);create.tap()
+        XCTAssertTrue(app.staticTexts["dc-adopted"].waitForExistence(timeout:8))
+        let subject = app.textFields["dc-subject"], manager = app.buttons["dc-manage-attachments"]
+        func revealEditor(_ item: XCUIElement, bottom: Bool = true) throws {
+            _ = try XCTUnwrap(revealEditDraftControl(app,item,towardBottom:bottom) ? item : nil)
+        }
+        func editSubject(_ suffix: String) throws {
+            _ = try XCTUnwrap(revealEditDraftControl(app,subject,towardBottom:false,requireVisibleCenter:true) ? subject : nil)
+            let focused = app.textFields.matching(NSPredicate(format:"identifier == %@ AND hasKeyboardFocus == 1","dc-subject")).firstMatch
+            for _ in 0..<3 {
+                if focused.exists { break }
+                subject.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:0.5)).tap()
+                if focused.waitForExistence(timeout:1) { break }
+            }
+            XCTAssertTrue(focused.exists);subject.typeText(suffix)
+        }
+        func revealFile(_ item: XCUIElement) throws {
+            let bar = app.navigationBars["Draft attachments"]
+            _ = try XCTUnwrap(bar.waitForExistence(timeout:6) ? bar : nil)
+            func visibleBottom() -> CGFloat {
+                let keyboard = app.keyboards.firstMatch
+                return keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            }
+            func visible() -> Bool {
+                guard item.exists && item.isHittable else { return false }
+                if item.identifier == "df-close" { return true }
+                // AX may report lazy controls behind a pinned title as
+                // hittable. Require their centers in the foreground sheet.
+                return item.frame.midY > bar.frame.maxY + 10 &&
+                    item.frame.midY < visibleBottom()-12 &&
+                    item.frame.midX > bar.frame.minX && item.frame.midX < bar.frame.maxX
+            }
+            for downward in [true,false] {
+                for _ in 0..<5 {
+                    if visible() { break }
+                    let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.18,dy:1))
+                    let travel = min(260,max(75,visibleBottom()-bar.frame.maxY-26))
+                    let lower = anchor.withOffset(CGVector(dx:0,dy:travel))
+                    let upper = anchor.withOffset(CGVector(dx:0,dy:36))
+                    (downward ? lower : upper).press(forDuration:0.08,thenDragTo:downward ? upper : lower)
+                }
+                if visible() { break }
+            }
+            _ = try XCTUnwrap(visible() ? item : nil)
+        }
+        func tapFile(_ id: String) throws {
+            let item = app.buttons[id];try revealFile(item);XCTAssertTrue(item.isEnabled);item.tap()
+        }
+        func openFiles() throws {
+            try revealEditor(manager);XCTAssertTrue(manager.isEnabled);manager.tap()
+            XCTAssertTrue(app.navigationBars["Draft attachments"].waitForExistence(timeout:8))
+            XCTAssertTrue(app.buttons["df-add"].waitForExistence(timeout:8))
+            XCTAssertFalse(app.buttons["Send"].exists)
+        }
+        func savedFile(_ name: String) throws {
+            let saved = app.descendants(matching:.any).matching(identifier:"df-adopted-saved").firstMatch
+            XCTAssertTrue(saved.waitForExistence(timeout:8))
+            let file = app.staticTexts["df-name"];try revealFile(file)
+            XCTAssertEqual(file.label,name)
+        }
+
+        try editSubject(" plus")
+        try revealEditor(app.staticTexts["dc-attachments-dirty"])
+        XCTAssertTrue(manager.exists && !manager.isEnabled)
+        try tapEditDraftReview(app);try compositionTap(app,"dc-confirm")
+        XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
+        try openFiles()
+        try tapFile("df-add")
+        XCTAssertEqual(app.staticTexts["df-review-file"].label,"picked.txt")
+        try tapFile("df-cancel")
+        XCTAssertFalse(app.staticTexts["df-name"].exists)
+        try tapFile("df-add");try tapFile("df-confirm")
+        XCTAssertTrue(app.staticTexts["df-unknown"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["df-add"].exists)
+        try tapFile("df-lookup");try savedFile("picked.txt")
+        try tapFile("df-preview")
+        let text = app.staticTexts["Synthetic selected text."]
+        try revealFile(text)
+        let preview = XCTAttachment(screenshot:app.screenshot())
+        preview.name = "Adopted draft — verified text attachment";preview.lifetime = .keepAlways;add(preview)
+        try tapFile("df-export-save")
+        let cancelExport = app.buttons["df-export-cancel-fixture"]
+        XCTAssertTrue(cancelExport.waitForExistence(timeout:8));cancelExport.tap()
+        XCTAssertTrue(app.buttons["df-export-save"].waitForNonExistence(timeout:8))
+        try tapFile("df-rename")
+        let name = app.textFields["df-filename"];try revealFile(name)
+        name.tap();name.typeText("renamed.txt")
+        try tapFile("df-review-name");try tapFile("df-confirm");try savedFile("renamed.txt")
+        try tapFile("df-close")
+        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout:8))
+        let retained = app.staticTexts["renamed.txt"].firstMatch
+        try revealEditor(retained,bottom:false)
+        let editor = XCTAttachment(screenshot:app.screenshot())
+        editor.name = "Same editor — renamed attachment retained";editor.lifetime = .keepAlways;add(editor)
+        try editSubject(" again")
+        XCTAssertEqual(subject.value as? String,"probe plus again")
+        try tapEditDraftReview(app);try compositionTap(app,"dc-confirm")
+        XCTAssertTrue(app.staticTexts["dc-saved"].waitForExistence(timeout:8))
+        try revealEditor(retained)
+        try openFiles();try tapFile("df-remove")
+        XCTAssertEqual(app.staticTexts["df-review-file"].label,"renamed.txt")
+        try tapFile("df-confirm")
+        XCTAssertTrue(app.buttons["df-add"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.staticTexts["df-name"].exists)
+        try tapFile("df-close")
+        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout:8))
+        try revealEditor(subject,bottom:false);XCTAssertEqual(subject.value as? String,"probe plus again")
+        XCTAssertFalse(retained.exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        try compositionTap(app,"dc-close")
     }
 
     @MainActor func testUnifiedOrdinaryReplyEntersSameEditableDraft() throws {
