@@ -47,11 +47,14 @@ func checkedWireObject(_ data: Data, limit: Int = 512 * 1024) throws -> [String:
 // JSONSerialization may consume a leading U+FEFF inside a string. Use it
 // for shape checks only. Subjects may legitimately start with that scalar,
 // but a changed key, scope or receipt must not validate as its unprefixed value.
+private let rejectLeadingSubjectMarker = CodingUserInfoKey(rawValue:"strict-wire-reject-subject-marker")!
+
 private struct OriginalStrings: Decodable {
     init(from decoder: Decoder) throws {
         let box = try decoder.singleValueContainer()
         if let value = try? box.decode(String.self) {
-            if value.unicodeScalars.first?.value == 0xfeff, decoder.codingPath.last?.stringValue != "subject" {
+            if value.unicodeScalars.first?.value == 0xfeff,
+               decoder.codingPath.last?.stringValue != "subject" || decoder.userInfo[rejectLeadingSubjectMarker] as? Bool == true {
                 throw invalid
             }
         } else if box.decodeNil() || (try? box.decode(Bool.self)) != nil || (try? box.decode(Double.self)) != nil {
@@ -67,12 +70,18 @@ private struct OriginalStrings: Decodable {
 
 private struct Envelope<T: Decodable>: Decodable { let data: T }
 
-private func organizationObject(_ data: Data) throws -> Object {
+// Shared strict envelope shape check. Keep the historical Organization
+// subject projection exception local; new reply evidence and receipts do
+// not permit a leading marker erased by Foundation.
+func strictWireObject(_ data: Data, limit: Int = 512 * 1024,
+                      allowLeadingSubjectMarker: Bool = false) throws -> [String:Any] {
     guard !data.starts(with: [0xef, 0xbb, 0xbf]) else { throw invalid }
-    let raw = try checkedWireObject(data)
+    let raw = try checkedWireObject(data,limit:limit)
     if data.range(of: Data([0xef, 0xbb, 0xbf])) != nil ||
         (data.contains(92) && String(decoding: data, as: UTF8.self).lowercased().contains("\\ufeff")) {
-        _ = try JSONDecoder().decode(OriginalStrings.self, from: data)
+        let decoder = JSONDecoder()
+        decoder.userInfo[rejectLeadingSubjectMarker] = !allowLeadingSubjectMarker
+        _ = try decoder.decode(OriginalStrings.self, from: data)
     }
     // Reject the trailing comma extension accepted by Foundation.
     var quoted = false, escaped = false, comma = false
@@ -86,6 +95,10 @@ private func organizationObject(_ data: Data) throws -> Object {
         }
     }
     return raw
+}
+
+private func organizationObject(_ data: Data) throws -> Object {
+    try strictWireObject(data,allowLeadingSubjectMarker:true)
 }
 
 private func integer(_ value: Any?) -> Bool {

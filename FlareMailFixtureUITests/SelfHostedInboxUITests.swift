@@ -2255,8 +2255,9 @@ final class SelfHostedInboxUITests: XCTestCase {
                                                   paging: Bool = false, restore: Bool = false,
                                                   verified: Bool = false, organize: Bool = false,
                                                   composition: Bool = false, createExpiry: UUID? = nil, draftFiles: Bool = false,
-                                                  enableChanges: Bool = true) throws -> XCUIApplication {
+                                                  enableChanges: Bool = true, singleReply: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
+        if singleReply { app.launchArguments.append("--fixture-single-reply") }
         if composition { app.launchArguments.append("--fixture-composition") }
         if draftFiles { app.launchArguments.append("--fixture-draft-files") }
         if let createExpiry { app.launchArguments += ["--fixture-create-401",createExpiry.uuidString] }
@@ -2312,8 +2313,8 @@ final class SelfHostedInboxUITests: XCTestCase {
         item.tap()
     }
 
-    @MainActor private func compositionApp(_ folder: String) throws -> XCUIApplication {
-        let app = try launchEditableFixture(audit: true, composition: true)
+    @MainActor private func compositionApp(_ folder: String, singleReply: Bool = false) throws -> XCUIApplication {
+        let app = try launchEditableFixture(audit: true, composition: true, singleReply: singleReply)
         selectWorkspaceTab(app, "Mail")
         for id in ["open-mailbox-drawer","drawer-counts","owner@example.test","identity-" + folder,"dc-open"] {
             try compositionTap(app,id)
@@ -2575,6 +2576,7 @@ final class SelfHostedInboxUITests: XCTestCase {
 
     @MainActor func testCompositionLocalOnlyModes() throws {
         let app = try compositionApp("inbox")
+        XCTAssertFalse(app.buttons["Reply"].exists)
         try compositionTap(app,"dc-preview")
         XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout: 6))
         XCTAssertEqual(app.staticTexts["dc-result"].label, "Re: Field notes")
@@ -2592,6 +2594,47 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sender@example.test"].exists)
         XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
         XCTAssertFalse(app.buttons["Send"].exists)
+    }
+
+    @MainActor func testSingleReplyDraftPreviewAndExplicitCreation() throws {
+        let app = try compositionApp("inbox",singleReply:true)
+        try compositionTap(app,"Reply")
+        try compositionTap(app,"dc-preview")
+        XCTAssertTrue(app.staticTexts["dc-local"].waitForExistence(timeout:8))
+        XCTAssertEqual(app.staticTexts["dc-result"].label,"Re: Field notes")
+        XCTAssertTrue(app.staticTexts["answer@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["sender@example.test"].exists)
+        XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
+        XCTAssertFalse(app.buttons["Send"].exists)
+        let preview = XCTAttachment(screenshot:app.screenshot())
+        preview.name = "Single reply — exact verified recipient"
+        preview.lifetime = .keepAlways
+        add(preview)
+        // Like the existing source-draft tests, reveal virtualized actions
+        // inside the current preparation sheet, not the underlying mailbox.
+        let button = app.buttons["dc-create"]
+        let bar = app.navigationBars["Draft preparation"]
+        _ = try XCTUnwrap(bar.waitForExistence(timeout:8) ? bar : nil)
+        for _ in 0..<6 {
+            if button.exists && button.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:330)).press(forDuration:0.08,
+                thenDragTo:anchor.withOffset(CGVector(dx:0,dy:32)))
+        }
+        _ = try XCTUnwrap(button.exists && button.isHittable ? button : nil)
+        button.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(button.isHittable)
+        XCTAssertFalse(app.staticTexts["dc-created"].exists)
+        button.tap()
+        app.alerts.buttons["Create draft"].tap()
+        XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
+        XCTAssertFalse(app.buttons["Send"].exists)
+        let receipt = XCTAttachment(screenshot:app.screenshot())
+        receipt.name = "Single reply — unsent draft confirmed"
+        receipt.lifetime = .keepAlways
+        add(receipt)
+        try compositionTap(app,"dc-close")
     }
 
     // On iPad the short Organize sheet can virtualize the second row when the

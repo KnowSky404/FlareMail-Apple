@@ -2305,6 +2305,7 @@ public final class SelfHostedInbox {
     public func confirmSourceDraft(_ id: UUID) async {
         guard composition.state == .candidate, let review = composition.sourceReview, review.id == id,
               let source = composition.source, compositionCurrent(source), mailboxEditsEnabled,
+              review.mode != .reply || validReplyAvailability,
               creation.phase == .idle, !Task.isCancelled else { return }
         composition.sourceReview = nil
         composition.sourceCreationWindow = creation.windowID
@@ -2322,8 +2323,13 @@ public final class SelfHostedInbox {
         guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
         let dir = try await directory()
         try check()
-        let fresh = try Composition.Selection.parse(response.body,source:source,directory:dir)
+        let fresh = try Composition.Selection.parse(response.body,source:source,directory:dir,strictReply:review.mode == .reply)
         guard fresh == selected, fresh.archivedAt == nil else { throw PREPasswordSession.Failure.invalidResponse }
+        if review.mode == .reply {
+            guard validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
+            _ = try await verifyReplyAvailability(fresh)
+            try check()
+        }
         let request = try Composition.Candidate.request(fresh,mode:review.mode,quote:review.quote,pins:[])
         let result = try await session.compose(.preview(request))
         try check()
@@ -2400,12 +2406,34 @@ public final class SelfHostedInbox {
         await compositionStep(.save(review))
     }
 
+    // Eligibility is scoped to the current panel and edit consent. No address
+    // is inferred in the client, and a capability is never permission to save.
+    private var validReplyAvailability: Bool {
+        guard mailboxEditsEnabled, fixtureTriageStatus != .pending,
+              let source = composition.source, compositionCurrent(source),
+              let selection = composition.selection else { return false }
+        return composition.replyAvailability?.matches(selection) == true
+    }
+
+    public func canPrepareSingleReply(stamp: UUID) -> Bool {
+        composition.state == .source && composition.stamp == stamp && validReplyAvailability
+    }
+
+    private func verifyReplyAvailability(_ selection: Composition.Selection) async throws -> Composition.ReplyAvailability {
+        guard mailboxEditsEnabled, fixtureTriageStatus != .pending else { throw PREPasswordSession.Failure.denied }
+        let request = try Composition.ReplyAvailability.request(selection)
+        let result = try await session.compose(.replyAvailability(request))
+        guard result.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
+        return try Composition.ReplyAvailability.parse(result.body,selection:selection)
+    }
+
     public func previewComposition(_ mode: Composition.Mode, quote: Bool, files: [String], stamp: UUID) async {
         guard composition.state == .source, stamp == composition.stamp,
               let source = composition.source, compositionCurrent(source),
               let selection = composition.selection, !selection.isDraft,
               files.count <= 3, Set(files).count == files.count,
-              mode == .replyAll ? files.isEmpty : quote || !files.isEmpty else { return }
+              mode == .forward ? quote || !files.isEmpty : files.isEmpty,
+              mode != .reply || canPrepareSingleReply(stamp:stamp) else { return }
         let chosen = files.compactMap { id in selection.attachments.first { $0.canReference && $0.id.utf8.elementsEqual(id.utf8) } }
         guard chosen.count == files.count, files.isEmpty || selection.supportsFiles else { return }
         await compositionStep(.preview(mode,quote,chosen))
@@ -2425,7 +2453,7 @@ public final class SelfHostedInbox {
         let simulationEpoch = simulationStore?.gate.epoch
         #endif
         guard !retired, status == .ready, !Task.isCancelled else { return }
-        let grant = fixtureTriageScope, stamp = UUID(), source = composition.source
+        let grant = fixtureTriageScope, stamp = UUID(), source = composition.source, connection = generation
         let previous = composition.selection
         // Observe before the first suspension so a concurrent reservation invalidates this preview.
         var previewEpoch: UUID?
@@ -2442,7 +2470,7 @@ public final class SelfHostedInbox {
         composition.state = .loading
         var pending = false
         func check() throws {
-            guard composition.stamp == stamp, fixtureTriageScope == grant, !Task.isCancelled,
+            guard composition.stamp == stamp, fixtureTriageScope == grant, generation == connection, !Task.isCancelled,
                   !retired, status == .ready, source.map(compositionCurrent) ?? true else { throw CancellationError() }
         }
         func directory() async throws -> (VerifiedCollection.Directory,Set<String>) {
@@ -2463,7 +2491,7 @@ public final class SelfHostedInbox {
             let all = try IdentityCounts.catalog(data)
             return (directory, Set(all.filter { $0.kind == .address }.map { $0.name.lowercased() }))
         }
-        func select(_ source: Composition.Source) async throws -> Composition.Selection {
+        func select(_ source: Composition.Source) async throws -> (Composition.Selection,Bool) {
             try check()
             let reply = try await session.compose(.selection(source.request()))
             try check()
@@ -2471,7 +2499,17 @@ public final class SelfHostedInbox {
             let (dir,_) = try await directory()
             let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir)
             guard previous == nil || previous == observed else { throw PREPasswordSession.Failure.invalidResponse }
-            return observed
+            let needsReplyCheck: Bool
+            switch step {
+            case .open: needsReplyCheck = mailboxEditsEnabled
+            case .preview(let mode,_,_): needsReplyCheck = mode == .reply
+            default: needsReplyCheck = false
+            }
+            // The existing source protocol remains unchanged for older modes.
+            // Only a strict, raw-bound source can enable the new reply path.
+            let strictReply = needsReplyCheck && Composition.ReplyAvailability.eligible(observed) &&
+                (try? Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:true)) == observed
+            return (observed,strictReply)
         }
         func finish(_ state: Composition.State) {
             composition.review = nil
@@ -2493,15 +2531,29 @@ public final class SelfHostedInbox {
                 route = .lookup(existing)
             } else {
                 guard let source else { finish(.noReceipt); return }
-                let current = try await select(source)
+                let (current,strictReply) = try await select(source)
                 try check()
                 switch step {
                 case .lookup: finish(.noReceipt); return
                 case .open:
                     composition.selection = current
+                    // Older servers and invalid capability evidence must not
+                    // hide the independently supported reply-all/forward modes.
+                    if mailboxEditsEnabled, fixtureTriageStatus != .pending, strictReply {
+                        let available = try? await verifyReplyAvailability(current)
+                        try check()
+                        guard await session.authenticated else { throw PREPasswordSession.Failure.denied }
+                        try check()
+                        composition.replyAvailability = available
+                    }
                     finish(current.isDraft ? .editing : .source)
                     return
                 case .preview(let mode,let quote,let files):
+                    if mode == .reply {
+                        guard strictReply, validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
+                        _ = try await verifyReplyAvailability(current)
+                        try check()
+                    }
                     var pins: [Composition.Pin] = []
                     for file in files {
                         try check()

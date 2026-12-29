@@ -149,6 +149,7 @@
     "Confirm source and preview" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "确认来源并预览" } } } },
     "Local only. No server draft, file transfer or delivery." : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "仅在本机准备，不创建服务器草稿、不传输文件、不发送邮件。" } } } },
     "Use as local text" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "作为本机文本使用" } } } },
+    "Prepare response" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "准备回复或转发" } } } },
     "Reply all or forward" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "回复全部或转发" } } } },
     "Check draft change receipt" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "查询草稿更改回执" } } } },
     "Clear subject" : { "localizations" : { "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "清空主题" } } } },
