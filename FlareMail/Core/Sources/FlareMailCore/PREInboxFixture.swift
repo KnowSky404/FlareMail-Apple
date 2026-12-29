@@ -1547,6 +1547,29 @@ private actor CompositionFixture {
             return ok(inboxSingleAvailabilityDC)
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
+            if url.path == path + "/attachments/export" {
+                let content = Data([0,255,1,0,17])
+                guard request.httpMethod == "POST", url.query == nil,
+                      request.value(forHTTPHeaderField:"Content-Type") == "application/json",
+                      request.value(forHTTPHeaderField:"Range") == nil,
+                      let bytes = request.httpBody, let fields = try? strictWireObject(bytes),
+                      Set(fields.keys) == ["ownerUserId","target","revision","expectedUpdatedAt","bodyRevision","attachmentRevision","attachments","attachmentId"],
+                      fields["ownerUserId"] as? String == "owner",
+                      fields["target"] as? [String:String] == ["entityKind":"draft","id":"draft-1","folder":"drafts","addressId":"addr","domainId":"domain"],
+                      fields["revision"] as? String == fileRevision, fields["expectedUpdatedAt"] as? String == fileTime,
+                      fields["bodyRevision"] is NSNull, fields["attachmentRevision"] as? Int == fileCounter,
+                      fields["attachments"] as? NSArray == filePins as NSArray,
+                      fields["attachmentId"] as? String == fileID, let name = fileName,
+                      let disposition = DraftFileExport.disposition(name) else { return invalid }
+                let returned = ProcessInfo.processInfo.arguments.contains("--fixture-draft-export-corrupt") ?
+                    Data([0,255,2,0,17]) : content
+                return .init(status:200,body:returned,fileHeaders:[
+                    "content-type":"application/octet-stream","content-length":"5","content-disposition":disposition,
+                    "content-digest":"sha-256=:\(Data(SHA256.hash(data:content)).base64EncodedString()):",
+                    "x-attachment-id":fileID,"x-attachment-revision":"d1."+fileRevision,
+                    "cache-control":"private, no-store","x-content-type-options":"nosniff",
+                    "content-security-policy":"default-src 'none'; sandbox","referrer-policy":"no-referrer"])
+            }
             if url.path == path + "/attachments" { return (try? files(request)) ?? invalid }
             if url.path == path + "/selection",
                let map = try? checkedWireObject(Data(draftSelectionDC.utf8)),

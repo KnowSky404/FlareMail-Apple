@@ -39,9 +39,12 @@ enum DraftFileRasterPreview {
 
     private static func thumbnail(_ data: Data,mime: String) -> CGImage? {
         let read = [kCGImageSourceShouldCache:false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(data as CFData,read), CGImageSourceGetCount(source) > 0,
-              let type = CGImageSourceGetType(source), UTType(type as String)?.preferredMIMEType == mime,
-              let props = CGImageSourceCopyPropertiesAtIndex(source,0,read) as? [CFString:Any],
+        let allowedType = ["image/jpeg":"public.jpeg","image/png":"public.png",
+                           "image/gif":"com.compuserve.gif","image/webp":"org.webmproject.webp"][mime]
+        guard let allowedType, let source = CGImageSourceCreateWithData(data as CFData,read),
+              CGImageSourceGetCount(source) > 0, CGImageSourceGetStatus(source) == .statusComplete,
+              let type = CGImageSourceGetType(source), type as String == allowedType,
+              let props = CGImageSourceCopyPropertiesAtIndex(source,0,read) as NSDictionary?,
               let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
               (1...pixels).contains(width), (1...pixels).contains(height), width <= pixels/height else { return nil }
         // Only the first frame, with orientation and scale applied. Do not

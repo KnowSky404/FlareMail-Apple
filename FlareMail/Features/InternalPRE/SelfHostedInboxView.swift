@@ -5729,6 +5729,7 @@ private struct DraftFilesPanel: View {
     @Environment(\.scenePhase) private var scene
     @State private var task: Task<Void,Never>?
     @State private var picking = false
+    @State private var exporting = false
     @State private var closing = false
     @State private var name = ""
     @State private var renaming: String?
@@ -5743,10 +5744,8 @@ private struct DraftFilesPanel: View {
             List {
                 if active {
                     Section("Selected draft") {
-                        Text(verbatim:model.origin.url.absoluteString).font(.caption)
                         if let subject = state.subject { Text(verbatim:subject).font(.headline) }
                         if let sender = state.sender { Text(verbatim:sender) }
-                        if let id = state.draftID { Text(verbatim:id).font(.caption) }
                     }
                     switch state.phase {
                     case .idle, .loading, .importing, .saving: ProgressView()
@@ -5797,14 +5796,36 @@ private struct DraftFilesPanel: View {
             else { await model.lookupDraftFileReceipt(window:opening.id) }
             if state.phase == .idle { close() }
         }
+        .task(id:model.draftFilePreviewID) {
+            guard let id = model.draftFilePreviewID else { return }
+            do { try await Task.sleep(for:.seconds(300)) } catch { return }
+            guard model.draftFilePreviewID == id else { return }
+            closePreview()
+        }
+        .sheet(isPresented:$exporting,onDismiss:closePreview) {
+            if active, let url = model.draftFileCopyURL(window:opening.id) {
+                #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--fixture-draft-files") {
+                    Button("Cancel simulated export") { closePreview() }
+                        .accessibilityIdentifier("df-export-cancel-fixture")
+                } else { FilesCopyPicker(source:url,finish:closePreview) }
+                #else
+                FilesCopyPicker(source:url,finish:closePreview)
+                #endif
+            }
+        }
         .onChange(of:state.id) { _, id in if id != opening.id { close() } }
-        .onChange(of:scene) { _, next in if next == .background { close() } }
+        .onChange(of:scene) { _, next in
+            if next == .background { close() }
+            else if next != .active && !exporting && !picking { closePreview() }
+        }
         .onDisappear { clear() }
     }
 
     private func clear() {
         closing = true
         picking = false
+        exporting = false
         name = ""
         renaming = nil
         task?.cancel()
@@ -5818,11 +5839,19 @@ private struct DraftFilesPanel: View {
         dismiss()
     }
 
+    private func closePreview() {
+        task?.cancel()
+        task = nil
+        exporting = false
+        model.dismissDraftPreview(window:opening.id)
+    }
+
     private func lookup() {
         task = Task { if active { await model.lookupDraftFileReceipt(window:opening.id) } }
     }
 
     private func chooseFile() {
+        closePreview()
         #if FLAREMAIL_DRAFT_SIMULATION
         model.addSimulationFixture(window:opening.id)
         #else
@@ -5866,12 +5895,56 @@ private struct DraftFilesPanel: View {
             ForEach(state.files) { file in
                 Section {
                     Text(verbatim:file.filename).accessibilityIdentifier("df-name")
-                    Text(verbatim:file.id).font(.caption)
-                    Text(verbatim:"\(file.contentType) · \(file.size) B").font(.caption)
-                    Button("Rename attachment") { renaming = file.id; name = "" }
+                    Text(verbatim:"\(file.contentType) · \(file.size) B").font(.caption).foregroundStyle(.secondary)
+                    #if !FLAREMAIL_DRAFT_SIMULATION
+                    Button("Preview or download",systemImage:"doc") {
+                        closePreview()
+                        task = Task { if active { await model.previewDraftFile(file.id,window:opening.id) } }
+                    }.accessibilityIdentifier("df-preview")
+                    #endif
+                    Button("Rename attachment") { closePreview(); renaming = file.id; name = "" }
                         .accessibilityIdentifier("df-rename")
                     Button("Review removal") { model.removeDraftFile(file.id,window:opening.id) }
                         .accessibilityIdentifier("df-remove")
+                }
+            }
+            if let presentation = model.draftFilePresentation, let filename = model.draftFilePreviewName {
+                Section {
+                    Text(verbatim:filename).font(.headline)
+                    switch presentation {
+                    case .loading, .saving, .picking: ProgressView()
+                    case .text(let text):
+                        ScrollView { Text(verbatim:text).font(.body.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:260)
+                            .accessibilityIdentifier("df-verified-text")
+                    case .raster(let data):
+                        if let image = UIImage(data:data) {
+                            Image(uiImage:image).resizable().scaledToFit()
+                                .frame(maxHeight:320).accessibilityLabel(Text("Verified attachment preview"))
+                                .accessibilityIdentifier("df-verified-image")
+                        }
+                        Text("First page or frame only.").font(.caption).foregroundStyle(.secondary)
+                    case .saveOnly:
+                        Text("No safe preview. Save only if you trust this file.").font(.footnote)
+                            .accessibilityIdentifier("df-verified-file")
+                    case .unavailable:
+                        Text("Could not verify the current attachment.").accessibilityIdentifier("df-preview-unavailable")
+                    }
+                    switch presentation {
+                    case .text, .raster, .saveOnly:
+                        Button("Save to Files",systemImage:"square.and.arrow.down") {
+                            task = Task {
+                                guard active else { return }
+                                await model.prepareDraftFileCopy(window:opening.id)
+                                if active, !Task.isCancelled, model.draftFileCopyURL(window:opening.id) != nil {
+                                    exporting = true
+                                }
+                            }
+                        }.accessibilityIdentifier("df-export-save")
+                    default: EmptyView()
+                    }
+                    Button("Close preview",role:.cancel) { closePreview() }
+                        .accessibilityIdentifier("df-preview-close")
                 }
             }
         }

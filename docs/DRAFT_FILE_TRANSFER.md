@@ -39,11 +39,18 @@ current scoped selection and session edit consent remain prerequisites.
   A valid historical receipt is not current state: reselect before the next
   operation. No download-and-upload workaround, automatic retry or send.
 
-Acceptance: exact synthetic wire, strict malformed/cross-scope/late replies,
+Native entry point: Mail by identity → managed address → Drafts →
+Draft attachments → Preview or download. The panel reselects the immutable
+draft and current directory before and after download, and again around Files
+staging. The original-copy proof and fixed authenticated transport are compiled
+but have no public mutation entry point in this batch: the ordinary Forward
+composer must retain the current typed original and exact newly observed draft
+provenance first. Nothing copies automatically.
+
+Acceptance targets: exact synthetic wire, strict malformed/cross-scope/late replies,
 Unicode disposition, byte/preview limits, private isolated lease and ledger
 receipt, old server/no fallback, iPhone/iPad UI and isolated server fixture
-before any independent real-user acceptance. Core contracts may be staged
-before UI integration; README remains explicit about the supported entry point.
+before any independent real-user acceptance.
 
 ## 简体中文
 
@@ -55,4 +62,8 @@ before UI integration; README remains explicit about the supported entry point.
 没有任意链接或 WebView；临时文件使用现有私有保护租约，关闭／失去当前范围时清除。
 复制附件只走服务器新对象复制，不在客户端先下载再上传。源与目的草稿分开复核，
 显式确认一次；共享已有附件回执锁，异常时仅查询原 GET 回执，不重复提交。
-旧服务器或不可证明的附件继续不可用。源码验证不是现有 PRE／生产环境或实际发信验收。
+入口：按身份查看邮件 → 受管地址 → 草稿 → 草稿附件 → 预览或下载。
+草稿下载前后与保存临时文件前后均重新核对同一草稿及当前身份。原邮件附件复制的严格协议和
+传输已准备，但本批不开放写入口；后续需在普通转发编辑器内绑定已验证的原邮件和新建草稿，
+不会自动复制。旧服务器或不可证明的附件继续不可用。
+源码验证不是现有 PRE／生产环境或实际发信验收。

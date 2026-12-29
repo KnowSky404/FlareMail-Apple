@@ -184,7 +184,7 @@ public struct VerifiedDraftDownload: Sendable {
         if file.contentType == "text/plain", file.size <= 256*1024, SentAttachmentSummary.safeTextName(file.filename),
            !bytes.contains(0), let text = String(data:bytes,encoding:.utf8) {
             preview = .text(text)
-        } else if ExportSource.disposition(file.filename,file.contentType) != nil, !bytes.isEmpty {
+        } else if Self.safePreviewName(file.filename,mime:file.contentType), !bytes.isEmpty {
             switch file.contentType {
             case "application/pdf" where bytes.starts(with:"%PDF-".utf8): preview = .pdf
             case "image/jpeg" where bytes.starts(with:[255,216,255]): preview = .image
@@ -194,6 +194,13 @@ public struct VerifiedDraftDownload: Sendable {
             default: preview = .fileOnly
             }
         } else { preview = .fileOnly }
+    }
+
+    private static func safePreviewName(_ name: String,mime: String) -> Bool {
+        guard DraftAttachments.safeName(name), let suffix = name.split(separator:".",omittingEmptySubsequences:false).last,
+              suffix.utf8.allSatisfy({ $0 < 128 }), name.contains(".") else { return false }
+        return ["pdf":"application/pdf","jpg":"image/jpeg","jpeg":"image/jpeg","gif":"image/gif",
+                "png":"image/png","webp":"image/webp"][suffix.lowercased()] == mime
     }
 }
 
@@ -391,7 +398,8 @@ struct ForwardFileCopyReview: Sendable {
     let id = UUID()
     let plan: DraftFileExport
     let origin: SelfHostedOrigin
-    private let deadline = ContinuousClock.now.advanced(by:.seconds(300))
+    let deadline = ContinuousClock.now.advanced(by:.seconds(300))
+    var expired: Bool { .now >= deadline }
     private(set) var phase = Phase.initial
     private var content: VerifiedDraftDownload?
     private var lease: ExportLease?

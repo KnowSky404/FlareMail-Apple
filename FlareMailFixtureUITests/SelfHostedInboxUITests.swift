@@ -2540,6 +2540,13 @@ final class SelfHostedInboxUITests: XCTestCase {
         try finish()
         XCTAssertTrue(app.staticTexts["df-name"].waitForExistence(timeout:7))
         XCTAssertEqual(app.staticTexts["df-name"].label,"sample.bin")
+        XCTAssertFalse(app.buttons["df-export-save"].exists)
+        try tap("df-preview")
+        XCTAssertTrue(app.staticTexts["df-verified-file"].waitForExistence(timeout:7))
+        try tap("df-export-save")
+        XCTAssertTrue(app.buttons["df-export-cancel-fixture"].waitForExistence(timeout:7))
+        app.buttons["df-export-cancel-fixture"].tap()
+        XCTAssertFalse(app.buttons["df-export-save"].exists)
         try tap("df-rename")
         let field = app.textFields["df-filename"]
         field.tap()

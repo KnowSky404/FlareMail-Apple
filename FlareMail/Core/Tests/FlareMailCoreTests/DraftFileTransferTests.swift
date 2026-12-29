@@ -279,7 +279,7 @@ private func committed(_ proof: FileProof, changes: [String:Any] = [:]) throws -
         let file = Composition.File(id:"selected",filename:name,contentType:type,sha256:CreateProof.sum(data),size:data.count)
         let plan = try DraftFileExport(DraftFileSnapshot(selection(files:[file])),fileID:file.id)
         let verified = try plan.verify(.init(status:200,body:data,fileHeaders:binaryHeaders(file:file,data:data)))
-        let rendered = try #require(try await DraftFileRasterPreview.render(verified))
+        let rendered = try #require(try await DraftFileRasterPreview.render(verified), "Raster: \(name)")
         #expect(rendered.starts(with:[137,80,78,71,13,10,26,10]) && rendered.count <= 5*1024*1024)
         let thumbnail = try #require(CGImageSourceCreateWithData(rendered as CFData,nil))
         let props = try #require(CGImageSourceCopyPropertiesAtIndex(thumbnail,0,nil) as? [CFString:Any])
@@ -310,5 +310,57 @@ private func committed(_ proof: FileProof, changes: [String:Any] = [:]) throws -
     #expect(!manager.fileExists(atPath:one.url.path) && manager.fileExists(atPath:two.url.path))
     two.discard()
     #expect(!manager.fileExists(atPath:two.url.path))
+}
+
+private actor DraftTransferSessionFixture {
+    var signedIn = false
+    var status = 200
+    var requests: [URLRequest] = []
+    func setStatus(_ value: Int) { status = value }
+    func exchange(_ request: URLRequest) -> PREPasswordSession.Reply {
+        if request.url?.path == "/api/workspace/session" {
+            if request.httpMethod == "POST" {
+                signedIn = true
+                return .init(status:200,body:Data(#"{"ok":true,"data":{"authenticated":true}}"#.utf8))
+            }
+            return .init(status:200,body:Data((signedIn ?
+                #"{"ok":true,"data":{"authenticated":true,"authMode":"local","authConfigured":true}}"# :
+                #"{"ok":true,"data":{"authenticated":false,"authMode":"local","authConfigured":true}}"#).utf8))
+        }
+        requests.append(request)
+        if status != 200 { return .init(status:status,body:Data()) }
+        return .init(status:200,body:fileBytes,fileHeaders:binaryHeaders())
+    }
+}
+
+@Test func draftFileTransferAuthenticatedTransportRetiresAndNeverChangesOrigin() async throws {
+    let server = DraftTransferSessionFixture()
+    let session = try PREPasswordSession(origin:origin.url,exchange:{ await server.exchange($0) })
+    let plan = try DraftFileExport(DraftFileSnapshot(selection()),fileID:file.id)
+    let command = DraftTransferRequest.export(plan)
+    await #expect(throws:PREPasswordSession.Failure.denied) {
+        try await session.draftTransfer(command,expectedOrigin:origin)
+    }
+    try await session.signIn(username:"synthetic",password:"synthetic")
+    let otherOrigin = try SelfHostedOrigin("https://different.synthetic.example")
+    await #expect(throws:PREPasswordSession.Failure.invalidOrigin) {
+        try await session.draftTransfer(command,expectedOrigin:otherOrigin)
+    }
+    #expect(await server.requests.isEmpty)
+    #expect(try await session.draftTransfer(command,expectedOrigin:origin).body == fileBytes)
+    let requests = await server.requests
+    #expect(requests.count == 1 && requests.first?.httpBody == plan.body)
+    #expect(requests.first?.url == origin.url.appending(path:command.path))
+    await server.setStatus(409)
+    #expect(try await session.draftTransfer(command,expectedOrigin:origin).status == 409)
+    await server.setStatus(401)
+    await #expect(throws:PREPasswordSession.Failure.denied) {
+        try await session.draftTransfer(command,expectedOrigin:origin)
+    }
+    #expect(await !session.authenticated)
+    await #expect(throws:PREPasswordSession.Failure.denied) {
+        try await session.draftTransfer(command,expectedOrigin:origin)
+    }
+    #expect(await server.requests.count == 3)
 }
 #endif
