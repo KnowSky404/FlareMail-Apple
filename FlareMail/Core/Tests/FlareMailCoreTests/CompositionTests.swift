@@ -2337,6 +2337,9 @@ private actor ComposerRealServer {
     var proof: RealSendProof?
     var previewHash: String?
     var operation: String?
+    private var hold: CheckedContinuation<Void,Never>?
+    func isHolding() -> Bool { hold != nil }
+    func release() { hold?.resume();hold = nil }
     func set(_ name: String) { scenario = name }
     func tally() -> [Int] { counts }
     func reply(_ request: URLRequest) async throws -> PREPasswordSession.Reply {
@@ -2389,6 +2392,7 @@ private actor ComposerRealServer {
             }
             let digest = SHA256.hash(data:framed).map { String(format:"%02x",$0) }.joined()
             previewHash = digest;operation = op
+            if scenario == "revokeDuringPreflight" { await withCheckedContinuation { hold = $0 } }
             return try envelope(["preview":["version":2,"simulation":false,"ownerUserId":"owner","entityKind":"draft","id":id,"folder":"drafts","addressId":"addr","domainId":"domain","revision":revision,"identityRevision":identity,"operationId":op,
                 "from":["name":"Owner","email":"owner@example.test"],"to":to,"cc":cc,"bccCount":bcc.count,"replyTo":[],"subject":subject,"text":text,"messageId":message,"inReplyTo":parent as Any? ?? NSNull(),"references":refs as Any? ?? NSNull(),"attachments":[],"payloadSha256":payload,"objectPinsSha256":objects,"previewSha256":digest]])
         case .confirmation:
@@ -2398,6 +2402,7 @@ private actor ComposerRealServer {
             #expect(confirmed == true && preview == previewHash && operationEcho == operation)
             let expected = RealSendProof(scope:RealSendWire.scope(origin,"owner"),operation:try #require(checked.operation),hash:try #require(checked.requestSHA),draftID:try #require(checked.draftID),previewHash:try #require(checked.previewSHA),owner:"owner",addressID:"addr",domainID:"domain")
             #expect(checked.matches(expected,origin:origin,owner:"owner"));proof = expected
+            if scenario == "revokeAfterReserve" { await withCheckedContinuation { hold = $0 } }
             if scenario == "lost" { throw URLError(.networkConnectionLost) }
             if scenario == "wrongReceipt" { return try envelope(["operation":["version":2]]) }
             return try accepted(expected)
@@ -2412,7 +2417,7 @@ private actor ComposerRealServer {
 }
 
 @Test @MainActor func realSendComposerAdoptedReviewAndRecovery() async throws {
-    for scenario in ["success","unavailable","malformed","dirty","bccWrong","cancel","stale","revoke","lost","wrongReceipt","manualThread"] {
+    for scenario in ["success","unavailable","malformed","dirty","bccWrong","cancel","stale","revoke","lost","wrongReceipt","manualThread","ownerChangedBeforeReview","revokeDuringPreflight","revokeAfterReserve"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let server = ComposerRealServer(), origin = server.origin
@@ -2435,7 +2440,21 @@ private actor ComposerRealServer {
         var edit = Composition.Edit(draft)
         if scenario == "dirty" { edit.subject = "Unsaved title" }
         let bcc = [Composition.Person(email:scenario == "bccWrong" ? "wrong@example.test" : "blind@example.test")]
+        if scenario == "ownerChangedBeforeReview" { await server.upstream.set("ownerBOM") }
+        if scenario == "revokeDuringPreflight" {
+            let preparing = Task { await model.prepareRealSend(window:editor,edit:edit,bcc:bcc) }
+            for _ in 0..<200 where !(await server.isHolding()) { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.isHolding())
+            model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
+            await server.release();await preparing.value
+            #expect(model.realSend.preview == nil && model.realSend.phase == .idle)
+            #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
+        }
         await model.prepareRealSend(window:editor,edit:edit,bcc:bcc)
+        if scenario == "ownerChangedBeforeReview" {
+            #expect(model.realSend.preview == nil && model.realSend.inputRejected)
+            #expect(await server.tally() == [1,0,0,0]);continue
+        }
         if scenario == "dirty" { #expect(await server.tally() == [1,0,0,0]);continue }
         if ["bccWrong","manualThread"].contains(scenario) {
             #expect(model.realSend.phase == .ready && model.realSend.inputRejected && model.realSend.preview == nil)
@@ -2452,6 +2471,18 @@ private actor ComposerRealServer {
         }
         if scenario == "stale" { await server.upstream.set("bodyChanged") }
         if scenario == "revoke" { model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true) }
+        if scenario == "revokeAfterReserve" {
+            let sending = Task { await model.confirmRealSend(window:editor,reviewID:review.id) }
+            for _ in 0..<200 where !(await server.isHolding()) { try await Task.sleep(for:.milliseconds(5)) }
+            try #require(await server.isHolding())
+            #expect(try store.pending() != nil)
+            model.setMailboxEditsEnabled(false);model.setMailboxEditsEnabled(true)
+            await server.release();await sending.value
+            #expect(model.realSend.phase == .idle && model.realSend.preview == nil)
+            #expect(try store.pending() != nil)
+            await model.lookupRealSendReceipt();#expect(model.realSendReceiptStatus == .submitted)
+            #expect(await server.tally() == [1,1,1,1]);#expect(try store.pending() == nil);continue
+        }
         await model.confirmRealSend(window:editor,reviewID:review.id)
         if ["stale","revoke"].contains(scenario) {
             #expect(await server.tally() == [1,1,0,0]);#expect(try store.pending() == nil);continue
