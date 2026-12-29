@@ -2606,14 +2606,34 @@ final class SelfHostedInboxUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sender@example.test"].exists)
         XCTAssertFalse(app.staticTexts["copy@example.test"].exists)
         XCTAssertFalse(app.buttons["Send"].exists)
-        try compositionTap(app,"dc-create")
+        let preview = XCTAttachment(screenshot:app.screenshot())
+        preview.name = "Single reply — exact verified recipient"
+        preview.lifetime = .keepAlways
+        add(preview)
+        // Like the existing source-draft tests, reveal virtualized actions
+        // inside the current preparation sheet, not the underlying mailbox.
+        let button = app.buttons["dc-create"]
+        let bar = app.navigationBars["Draft preparation"]
+        _ = try XCTUnwrap(bar.waitForExistence(timeout:8) ? bar : nil)
+        for _ in 0..<6 {
+            if button.exists && button.isHittable { break }
+            let anchor = bar.coordinate(withNormalizedOffset:CGVector(dx:0.22,dy:1))
+            anchor.withOffset(CGVector(dx:0,dy:330)).press(forDuration:0.08,
+                thenDragTo:anchor.withOffset(CGVector(dx:0,dy:32)))
+        }
+        _ = try XCTUnwrap(button.exists && button.isHittable ? button : nil)
+        button.tap()
         app.alerts.buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["dc-create"].exists)
+        XCTAssertTrue(button.isHittable)
         XCTAssertFalse(app.staticTexts["dc-created"].exists)
-        try compositionTap(app,"dc-create")
+        button.tap()
         app.alerts.buttons["Create draft"].tap()
         XCTAssertTrue(app.staticTexts["dc-created"].waitForExistence(timeout:8))
         XCTAssertFalse(app.buttons["Send"].exists)
+        let receipt = XCTAttachment(screenshot:app.screenshot())
+        receipt.name = "Single reply — unsent draft confirmed"
+        receipt.lifetime = .keepAlways
+        add(receipt)
         try compositionTap(app,"dc-close")
     }
 

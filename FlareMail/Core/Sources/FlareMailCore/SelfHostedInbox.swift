@@ -2323,7 +2323,7 @@ public final class SelfHostedInbox {
         guard response.status == 200 else { throw PREPasswordSession.Failure.invalidResponse }
         let dir = try await directory()
         try check()
-        let fresh = try Composition.Selection.parse(response.body,source:source,directory:dir)
+        let fresh = try Composition.Selection.parse(response.body,source:source,directory:dir,strictReply:review.mode == .reply)
         guard fresh == selected, fresh.archivedAt == nil else { throw PREPasswordSession.Failure.invalidResponse }
         if review.mode == .reply {
             guard validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
@@ -2491,7 +2491,7 @@ public final class SelfHostedInbox {
             let all = try IdentityCounts.catalog(data)
             return (directory, Set(all.filter { $0.kind == .address }.map { $0.name.lowercased() }))
         }
-        func select(_ source: Composition.Source) async throws -> Composition.Selection {
+        func select(_ source: Composition.Source) async throws -> (Composition.Selection,Bool) {
             try check()
             let reply = try await session.compose(.selection(source.request()))
             try check()
@@ -2499,7 +2499,17 @@ public final class SelfHostedInbox {
             let (dir,_) = try await directory()
             let observed = try Composition.Selection.parse(reply.body,source:source,directory:dir)
             guard previous == nil || previous == observed else { throw PREPasswordSession.Failure.invalidResponse }
-            return observed
+            let needsReplyCheck: Bool
+            switch step {
+            case .open: needsReplyCheck = mailboxEditsEnabled
+            case .preview(let mode,_,_): needsReplyCheck = mode == .reply
+            default: needsReplyCheck = false
+            }
+            // The existing source protocol remains unchanged for older modes.
+            // Only a strict, raw-bound source can enable the new reply path.
+            let strictReply = needsReplyCheck && Composition.ReplyAvailability.eligible(observed) &&
+                (try? Composition.Selection.parse(reply.body,source:source,directory:dir,strictReply:true)) == observed
+            return (observed,strictReply)
         }
         func finish(_ state: Composition.State) {
             composition.review = nil
@@ -2521,7 +2531,7 @@ public final class SelfHostedInbox {
                 route = .lookup(existing)
             } else {
                 guard let source else { finish(.noReceipt); return }
-                let current = try await select(source)
+                let (current,strictReply) = try await select(source)
                 try check()
                 switch step {
                 case .lookup: finish(.noReceipt); return
@@ -2529,8 +2539,7 @@ public final class SelfHostedInbox {
                     composition.selection = current
                     // Older servers and invalid capability evidence must not
                     // hide the independently supported reply-all/forward modes.
-                    if mailboxEditsEnabled, fixtureTriageStatus != .pending,
-                       Composition.ReplyAvailability.eligible(current) {
+                    if mailboxEditsEnabled, fixtureTriageStatus != .pending, strictReply {
                         let available = try? await verifyReplyAvailability(current)
                         try check()
                         guard await session.authenticated else { throw PREPasswordSession.Failure.denied }
@@ -2541,7 +2550,7 @@ public final class SelfHostedInbox {
                     return
                 case .preview(let mode,let quote,let files):
                     if mode == .reply {
-                        guard validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
+                        guard strictReply, validReplyAvailability else { throw PREPasswordSession.Failure.invalidResponse }
                         _ = try await verifyReplyAvailability(current)
                         try check()
                     }

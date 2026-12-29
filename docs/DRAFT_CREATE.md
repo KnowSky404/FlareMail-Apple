@@ -29,7 +29,9 @@ PRE and no migration or production rollout is implied.
   with the existing exact `ownerUserId`, `target` and `revision`. The optional
   version-1 response must echo precisely those values, `mode: "reply"` and
   `available: true` in the standard success envelope. Treat unavailable,
-  stale, malformed and unsupported responses as no Reply; unauthorized retires
+  stale, malformed and unsupported responses as no Reply; reject raw or
+  escaped leading BOM identifiers and keys, repeated keys and trailing
+  commas before any Foundation reserialization. Unauthorized retires
   the session. Do not change Reply all or Forward support.
 - B9-1.2. Reply is offered only in this scoped source-preparation panel.
   Recheck source selection, page, permission generation and availability
@@ -43,7 +45,9 @@ PRE and no migration or production rollout is implied.
   `POST /create/from-source`, again verifying eligibility and the frozen
   candidate. The established frame-digest vector changes only the mode
   literal; the origin/Owner operation ledger and receipt lookup are unchanged.
-  A failed recheck must not reserve or submit a new operation. Old servers
+  The shared create receipt parser requires the same strict raw shape on
+  immediate and recovered receipts (its persisted operation/hash intentionally
+  omits the source mode). A failed recheck must not reserve or submit a new operation. Old servers
   and expired consent never launch an alternative send route.
 - B9-1.4. Synthetic tests use different verified Reply-To and displayed From,
   distinguish Reply from Reply all, exercise exact success/invalid/unsupported

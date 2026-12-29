@@ -208,6 +208,61 @@ private func selection(_ pageWire: String = draftsDC, _ wire: String = draftSele
     #expect(throws:(any Error).self) {
         try Composition.ReplyAvailability.parse(bytes(singleReplyAvailabilityDC + String(repeating:" ",count:8192)),selection:inbound)
     }
+    // Foundation JSONSerialization silently strips leading U+FEFF inside
+    // values and accepts trailing commas. Test the raw escaped and literal
+    // cases rather than constructing/re-encoding a normalized dictionary.
+    for marker in [#"\ufeff"#,"\u{feff}"] {
+        for (key,value) in [("ownerUserId","owner"),("id","email:mail-1"),("addressId","addr"),
+                            ("domainId","domain"),("revision","3fa385c1edab3066cce4cc92679b1c66beefdb8b1d1e59cce1030e848a614dc6"),
+                            ("mode","reply"),("requestId","fixture")] {
+            let bad = singleReplyAvailabilityDC.replacingOccurrences(of:"\"\(key)\":\"\(value)\"",
+                                                                     with:"\"\(key)\":\"\(marker)\(value)\"")
+            #expect(throws:(any Error).self) { try Composition.ReplyAvailability.parse(bytes(bad),selection:inbound) }
+        }
+        let keyBOM = singleReplyAvailabilityDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:"\"\(marker)ownerUserId\":\"owner\"")
+        #expect(throws:(any Error).self) { try Composition.ReplyAvailability.parse(bytes(keyBOM),selection:inbound) }
+        let candidateBOM = singleReplyDC.replacingOccurrences(of:"answer@example.test",with:marker+"answer@example.test")
+        let ownerBOM = singleReplyDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:"\"ownerUserId\":\"\(marker)owner\"")
+        let targetBOM = singleReplyDC.replacingOccurrences(of:"email:mail-1",with:marker+"email:mail-1")
+        let modeBOM = singleReplyDC.replacingOccurrences(of:#""mode":"reply""#,with:"\"mode\":\"\(marker)reply\"")
+        let revBOM = singleReplyDC.replacingOccurrences(of:"3fa385c1",with:marker+"3fa385c1")
+        let candidateKeyBOM = singleReplyDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:"\"\(marker)ownerUserId\":\"owner\"")
+        for bad in [candidateBOM,ownerBOM,targetBOM,modeBOM,revBOM,candidateKeyBOM] {
+            #expect(throws:(any Error).self) {
+                try Composition.Candidate.parse(bytes(bad),source:inbound,mode:.reply,quote:true,pins:[],own:["owner@example.test"])
+            }
+        }
+        let selectionBOM = inboxSelectionDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:"\"ownerUserId\":\"\(marker)owner\"")
+        var counts = IdentityCounts()
+        counts.options = try IdentityCounts.catalog(bytes(dcDirectory))
+        let address = try #require(counts.options.first { $0.kind == .address })
+        var page = IdentityMail(scope:.inbox,category:.all)
+        try page.receive(bytes(inboxDC),option:address,directory:counts)
+        let source = try #require(page.rows.first?.compositionSource)
+        #expect(throws:(any Error).self) {
+            try Composition.Selection.parse(bytes(selectionBOM),source:source,directory:VerifiedCollection.Directory(bytes(dcDirectory)),strictReply:true)
+        }
+    }
+    for bad in [String(singleReplyAvailabilityDC.dropLast()) + ",}", "\u{feff}" + singleReplyAvailabilityDC,
+                singleReplyAvailabilityDC.replacingOccurrences(of:#""version":1"#,with:#""version":1,"version":1"#),
+                singleReplyAvailabilityDC.replacingOccurrences(of:#""available":true"#,with:#""available":true,"avail\u0061ble":true"#)] {
+        #expect(throws:(any Error).self) { try Composition.ReplyAvailability.parse(bytes(bad),selection:inbound) }
+    }
+    for bad in [String(singleReplyDC.dropLast()) + ",}", "\u{feff}" + singleReplyDC,
+                singleReplyDC.replacingOccurrences(of:#""to":[{"name":"","email":"answer@example.test"}]"#,
+                                                  with:#""to":[{"name":"","email":"answer@example.test",}]"#),
+                singleReplyDC.replacingOccurrences(of:#""mode":"reply""#,with:#""mode":"reply","m\u006fde":"reply""#),
+                singleReplyDC.replacingOccurrences(of:#""cc":[]"#,with:#""cc":[],"bcc":[]"#)] {
+        #expect(throws:(any Error).self) {
+            try Composition.Candidate.parse(bytes(bad),source:inbound,mode:.reply,quote:true,pins:[],own:["owner@example.test"])
+        }
+    }
+    // An interior U+FEFF in the verified quote is content, not an echo
+    // identifier. Preserve it rather than silently remove or reject it.
+    let interior = singleReplyDC.replacingOccurrences(of:"Sample body",with:#"Sam\ufeffple body"#)
+    let exactBody = try Composition.Candidate.parse(bytes(interior),source:inbound,mode:.reply,
+                                                    quote:true,pins:[],own:["owner@example.test"])
+    #expect(exactBody.body.utf8.elementsEqual("\n\n> Sam\u{feff}ple body".utf8))
     let sent = try selection(sentDC,sentSelectionDC,.sent)
     #expect(!proof.matches(sent))
     #expect(throws:(any Error).self) { try Composition.ReplyAvailability.request(sent) }
@@ -773,6 +828,7 @@ private actor SourceServer {
         if url.path == path + "/selection" {
             selections += 1
             if mode == "stale" { return ok(inboxSelectionDC.replacingOccurrences(of:"3fa385c1",with:"aaaaaaaa")) }
+            if mode == "badSelectionRaw" { return ok(inboxSelectionDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)) }
             if mode == "archive" { return ok(inboxSelectionDC.replacingOccurrences(of:#""archivedAt":null"#,with:#""archivedAt":"2026-09-01T00:00:00Z""#)) }
             return ok(inboxSelectionDC)
         }
@@ -783,6 +839,7 @@ private actor SourceServer {
             #expect(request.value(forHTTPHeaderField:"Content-Type") == "application/json")
             if let code = Int(capability) { return .init(status:code,body:Data()) }
             if capability == "invalid" { return ok(singleReplyAvailabilityDC.replacingOccurrences(of:"3fa385c1",with:"aaaaaaaa")) }
+            if capability == "escapedBOM" { return ok(singleReplyAvailabilityDC.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)) }
             if capability == "late" { await withCheckedContinuation { hold = $0 } }
             return ok(singleReplyAvailabilityDC)
         }
@@ -795,6 +852,7 @@ private actor SourceServer {
             previews += 1
             if single {
                 var wire = singleReplyDC
+                if mode == "singleRecipientBOM" { wire = wire.replacingOccurrences(of:"answer@example.test",with:#"\ufeffanswer@example.test"#) }
                 if mode == "singleRecipientChanged" { wire = wire.replacingOccurrences(of:"answer@example.test",with:"wrong@example.test") }
                 if mode == "singleWithCopy" { wire = wire.replacingOccurrences(of:#""cc":[]"#,with:#""cc":[{"name":"","email":"copy@example.test"}]"#) }
                 if !include { wire = wire.replacingOccurrences(of:#""includeText":true"#,with:#""includeText":false"#)
@@ -823,6 +881,7 @@ private actor SourceServer {
         let wire = #"{"ok":true,"requestId":"fixture","data":{"operation":{"version":1,"ownerUserId":"owner","action":"create","outcome":"committed","entityKind":"draft","folder":"drafts","operationId":"\#(id)","requestSha256":"\#(sum)","id":"c9f134cd-1329-4166-8819-1ca5a0b90560","updatedAt":"\#(now)","attachmentRevision":0,"bodyRevision":null,"expiresAt":\#(issued+86400)}}}"#
         receipt = wire
         if mode == "loss" { throw URLError(.timedOut) }
+        if mode == "receiptBOM" { return ok(wire.replacingOccurrences(of:#""ownerUserId":"owner""#,with:#""ownerUserId":"\ufeffowner""#)) }
         if mode == "late" { await withCheckedContinuation { hold = $0 } }
         if mode == "wrong" { return ok(wire.replacingOccurrences(of:sum,with:String(repeating:"0",count:64))) }
         if let status = Int(mode) { return .init(status:status,body:Data()) }
@@ -832,12 +891,13 @@ private actor SourceServer {
 
 
 @Test @MainActor func singleReplyCapabilityAndDraftClosureFailClosed() async throws {
-    for mode in ["success","withoutQuote","readOnly","404","409","503","401","invalid","lostCapabilityBeforePreview",
-                 "lostCapabilityBeforeSave","staleBeforeSave","copyInPreview","changedRecipientBeforeSave","revokeDuringCheck","expiredConsent","loss"] {
+    for mode in ["success","withoutQuote","readOnly","404","409","503","401","invalid","escapedBOM","invalidSource","lostCapabilityBeforePreview",
+                 "lostCapabilityBeforeSave","staleBeforeSave","copyInPreview","BOMInPreview","changedRecipientBeforeSave","revokeDuringCheck","expiredConsent","loss","receiptBOM"] {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let server = SourceServer(host:"single-reply.synthetic.example")
-        await server.setCapability(["404","409","503","401","invalid"].contains(mode) ? mode : "ok")
+        await server.setCapability(["404","409","503","401","invalid","escapedBOM"].contains(mode) ? mode : "ok")
+        if mode == "invalidSource" { await server.set("badSelectionRaw") }
         let origin = try SelfHostedOrigin("https://single-reply.synthetic.example")
         let session = try PREPasswordSession(origin:origin.url) { try await server.reply($0) }
         let model = SelfHostedInbox(origin:origin,session:session)
@@ -860,12 +920,12 @@ private actor SourceServer {
             continue
         }
         #expect(model.composition.state == .source)
-        if ["404","409","503","invalid","readOnly"].contains(mode) {
+        if ["404","409","503","invalid","escapedBOM","readOnly","invalidSource"].contains(mode) {
             #expect(!model.canPrepareSingleReply(stamp:stamp))
             await model.previewComposition(.reply,quote:true,files:[],stamp:stamp)
             #expect(await server.previews == 0)
             #expect(await server.posts == 0)
-            #expect(await server.availabilityChecks == (mode == "readOnly" ? 0 : 1))
+            #expect(await server.availabilityChecks == (["readOnly","invalidSource"].contains(mode) ? 0 : 1))
             // Optional capability failure cannot break the old independent modes.
             await model.previewComposition(.replyAll,quote:true,files:[],stamp:stamp)
             #expect(model.composition.state == .candidate)
@@ -885,6 +945,7 @@ private actor SourceServer {
         }
         if mode == "lostCapabilityBeforePreview" { await server.setCapability("409") }
         if mode == "copyInPreview" { await server.set("singleWithCopy") }
+        if mode == "BOMInPreview" { await server.set("singleRecipientBOM") }
         if mode == "revokeDuringCheck" {
             await server.setCapability("late")
             let task = Task { await model.previewComposition(.reply,quote:true,files:[],stamp:stamp) }
@@ -899,7 +960,7 @@ private actor SourceServer {
             continue
         }
         await model.previewComposition(.reply,quote:mode != "withoutQuote",files:[],stamp:stamp)
-        if ["lostCapabilityBeforePreview","copyInPreview"].contains(mode) {
+        if ["lostCapabilityBeforePreview","copyInPreview","BOMInPreview"].contains(mode) {
             #expect(model.composition.state == .unavailable)
             #expect(model.composition.sourceReviewID == nil)
             #expect(await server.posts == 0)
@@ -915,7 +976,7 @@ private actor SourceServer {
         if mode == "lostCapabilityBeforeSave" { await server.setCapability("503") }
         if mode == "staleBeforeSave" { await server.set("stale") }
         if mode == "changedRecipientBeforeSave" { await server.set("singleRecipientChanged") }
-        if mode == "loss" { await server.set("loss") }
+        if ["loss","receiptBOM"].contains(mode) { await server.set(mode) }
         await model.confirmSourceDraft(review)
         await model.confirmSourceDraft(review)
         if ["lostCapabilityBeforeSave","staleBeforeSave","changedRecipientBeforeSave"].contains(mode) {
@@ -925,7 +986,7 @@ private actor SourceServer {
             #expect(await server.posts == 1)
             #expect(await server.availabilityChecks == 3)
             #expect(await server.previews == 2)
-            if mode == "loss" {
+            if ["loss","receiptBOM"].contains(mode) {
                 #expect(model.creation.phase == .unknown)
                 #expect(try ledger.load() != nil)
                 await server.set("")
