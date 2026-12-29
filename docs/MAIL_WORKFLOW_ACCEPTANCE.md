@@ -137,3 +137,11 @@ search/read-only (0.462 s), and canonical recipient metadata/lifecycle
 removed. No production or hosted service, actual mail delivery, physical
 hardware, or external tester was tested. No user acceptance is asserted for
 this release candidate; TestFlight physical acceptance is explicitly pending.
+
+### B9-2 · Ordinary Inbox and historical Reply
+
+Source/synthetic-only: verify normal and historical recipient proof, bound ordinary
+reader source/recipient/address/date/Message-ID, stale scopes, revoked consent,
+malformed response, old servers, changed historical proof, and explicit unsent
+creation/recovery. Ordinary reader and compact preparation are not delivery
+acceptance. Real PRE and provider sending remain separate gates.

@@ -55,3 +55,46 @@ PRE and no migration or production rollout is implied.
   revocation and lost receipt. Physical iPhone/iPad, deployed service, delivery,
   arbitrary attachment upload/forwarding and sending remain outside this
   tranche.
+
+## Ordinary Inbox reader and historical Reply · B9-2
+
+C3 / R3, source-only. Native B9-1 main `d9860e93fe9cae3d244e396fb6049823f15a2d136deac41db186df8e01b97876`
+was matched to reviewed Web #105 main `322238095778a8f6817eb533cd7e2a8db0411e00`.
+The historical route is a separate optional companion contract (Web implementation
+requires independent acceptance); nothing here enables it in schema 43 PRE.
+
+- B9-2.1. In the ordinary active Inbox, accepted non-search inbound list and
+  detail must have strict original JSON, same envelope recipient, address ID,
+  date and Message-ID. Bind the selected row, page, instance, current grant,
+  then resolve the exact active send/receive identity in a fresh strict
+  directory. Never use the displayed From as a reply target. Tapping Reply
+  opens the existing scoped preparation panel with Reply only. The user
+  can choose whether to quote and explicitly preview. Unavailable proof
+  offers a new empty message instead; no prefilling or legacy reply fallback.
+- B9-2.2. Only a strictly decoded `COMPOSITION_CONFLICT` HTTP 409 from the
+  current ordinary availability can cause a D1-only probe to
+  `/reply/historical/availability` with the identical owner, target and
+  revision. Require an exact v1 echo with `mode: "reply"` and
+  `verificationRequired: true`; this is not authority to send or create.
+  Recheck the same capability branch before preview (no automatic fallback
+  or raw-source retrieval on a generic error). Explicit preview requests
+  `/reply/historical/preview` with ordinary Reply fields, empty pins. Require
+  an exact candidate and additional root `data.historicalProof` (64 lowercase
+  hex digits); the recipient must still be one external To, no Cc or files.
+- B9-2.3. A historical text-only create adds that exact `historicalProof`
+  to `/create/from-source` for mode `reply` only. The digest uses the ordinary
+  25 frames except the first literal becomes `flaremail-candidate-historical-v1`,
+  then appends the proof as frame 26. Independent UTF-8 vector with proof
+  `ab` repeated 32 bytes: SHA-256
+  `e2e6b2aeba0f39743492639d4d3a0b95659e54df44b049a8001c622fcbe47268`.
+  Normal Reply, Reply all and Forward frames are unchanged. Reverify the
+  same scope, capability, aliases and exact historical preview/proof before
+  creating. A changed or invalid proof cannot reserve or submit a write.
+  The shared ledger and explicit receipt recovery remain authoritative.
+- B9-2.4. Use progressive disclosure for server URL, source reference, thread
+  and receipt identifiers. Ordinary reader remains compact, independent of
+  actual provider delivery. Do not offer direct Send, infer recipients, add
+  automatic writes, or change archive/search/workspace reply capabilities.
+  Synthetic fixtures cover current and historical paths, malformed evidence,
+  revoked grant, changed row/page, invalid/changed proof, and explicit save.
+  Real provider, deployment and hardware acceptance are separate gates.

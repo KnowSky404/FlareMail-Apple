@@ -483,6 +483,14 @@ struct SelfHostedInboxView: View {
     @State private var browsingDrafts = false
     @State private var openingDraft = false
     @State private var draftStartUnavailable = false
+    private struct ReaderReplyEditor: Identifiable {
+        let id: UUID
+        let routeID: UUID
+        let model: SelfHostedInbox
+        let opening: CompositionOpening
+    }
+    @State private var readerReplyEditor: ReaderReplyEditor?
+    @State private var manualComposeAfterReply: SelfHostedInbox?
     #endif
 
     #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
@@ -560,6 +568,11 @@ struct SelfHostedInboxView: View {
     }
 
     private func closeReader() {
+        #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+        if let editor = readerReplyEditor { editor.model.closeComposition(windowID:editor.id) }
+        readerReplyEditor = nil
+        manualComposeAfterReply = nil
+        #endif
         readerRoute = nil
         readerOpeningID = nil
     }
@@ -626,12 +639,33 @@ struct SelfHostedInboxView: View {
         .onChange(of: model?.reader?.fixtureTriagePageToken) { _, token in
             if let summaryTarget, summaryTarget.pageToken != token { self.summaryTarget = nil }
             if case .messageLabel = drawerBrowser { drawerBrowser = nil }
+            if let editor = readerReplyEditor, editor.opening.readerReply?.page != token {
+                editor.model.closeComposition(windowID:editor.id)
+                readerReplyEditor = nil; manualComposeAfterReply = nil
+            }
+        }
+        .onChange(of: model?.mailboxSwipeConsentToken) { _, grant in
+            if let editor = readerReplyEditor, editor.opening.readerReply?.grant != grant {
+                editor.model.closeComposition(windowID:editor.id)
+                readerReplyEditor = nil; manualComposeAfterReply = nil
+            }
         }
         .sheet(item: $editingLabels, onDismiss: { browserPresentationActive = false }) { target in
             if let review = target.review {
                 MessageLabelEditor(model: target.model, review: review, sender: reviewedSubject(target.sender),
                                    subject: reviewedSubject(target.subject), closeReader: closeReader)
             }
+        }
+        .sheet(item: $readerReplyEditor, onDismiss: {
+            let fallback = manualComposeAfterReply
+            manualComposeAfterReply = nil
+            if let fallback, self.model === fallback, !signingOut, fallback.reader != nil { openInternalDraft(fallback) }
+        }) { editor in
+            CompositionPanel(model:editor.model,opening:editor.opening,manualCompose:{
+                guard readerRoute?.id == editor.routeID, self.model === editor.model, !signingOut,
+                      editor.model.reader != nil else { return }
+                manualComposeAfterReply = editor.model
+            }).presentationSizing(.page)
         }
         .sheet(item: $draftEditor) { editor in
             #if FLAREMAIL_INTERNAL_FEATURE_UI_TEST && DEBUG && targetEnvironment(simulator)
@@ -698,10 +732,22 @@ struct SelfHostedInboxView: View {
             updateMailLayout(width: mailAvailableWidth)
         }
         .onChange(of: workspaceTab) { _, tab in
-            if tab != .mail { searchFocused = false; folderDrawerOpen = false }
+            if tab != .mail {
+                searchFocused = false; folderDrawerOpen = false
+                #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                if let editor = readerReplyEditor { editor.model.closeComposition(windowID:editor.id) }
+                readerReplyEditor = nil; manualComposeAfterReply = nil
+                #endif
+            }
         }
         .onChange(of: readerRoute?.id) { _, id in
             if id == nil, readerRoute == nil { readerOpeningID = nil }
+            #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+            if let editor = readerReplyEditor, id != editor.routeID {
+                editor.model.closeComposition(windowID:editor.id)
+                readerReplyEditor = nil; manualComposeAfterReply = nil
+            }
+            #endif
             #if FLAREMAIL_INTERNAL_OUTBOUND && FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
             replyFailure = nil
             #endif
@@ -2377,6 +2423,23 @@ struct SelfHostedInboxView: View {
                 #endif
                 #if (FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED) || (FLAREMAIL_LOOPBACK_TRIAGE_TEST && DEBUG && !FLAREMAIL_SELF_HOSTED)
                 .toolbar {
+                    #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
+                    let replyPage = route.reader.fixtureTriagePageToken, grant = route.model.mailboxSwipeConsentToken
+                    if presentation.isReady, !editorPresentationBusy,
+                       route.model.canStartReaderReply(rowID:route.rowID,page:replyPage,grant:grant) {
+                        ToolbarItem(placement:.primaryAction) {
+                            Button {
+                                guard readerRoute?.id == route.id, scenePhase == .active, !editorPresentationBusy,
+                                      route.model.canStartReaderReply(rowID:route.rowID,page:replyPage,grant:grant) else { return }
+                                let window = route.model.composition.windowID
+                                let opening = CompositionOpening(id:window,row:nil,initialMode:.reply,
+                                    readerReply:.init(rowID:route.rowID,page:replyPage,grant:grant))
+                                readerReplyEditor = .init(id:window,routeID:route.id,model:route.model,opening:opening)
+                            } label: { Label("Reply",systemImage:"arrowshape.turn.up.left") }
+                            .accessibilityIdentifier("mail-reader-reply")
+                        }
+                    }
+                    #endif
                     if presentation.isReady, row.source == .inbound,
                        route.model.showsFixtureTriage || (route.model.showsArchiveRestore && row.starred != nil) {
                         ToolbarItem(placement: .primaryAction) {
@@ -2633,7 +2696,7 @@ struct SelfHostedInboxView: View {
     // One root-owned editor route or asynchronous preparation at a time,
     // even after the user switches tabs while preparing a draft or reply.
     private var editorPresentationBusy: Bool {
-        if drawerBrowser != nil || editingLabels != nil || summaryTarget != nil || browserPresentationActive { return true }
+        if drawerBrowser != nil || editingLabels != nil || summaryTarget != nil || browserPresentationActive || readerReplyEditor != nil || manualComposeAfterReply != nil { return true }
         let draftBusy = signingOut || openingDraft || draftEditor != nil
         #if FLAREMAIL_INTERNAL_OUTBOUND
         return draftBusy || preparingReply || outboundEditor != nil
@@ -3303,7 +3366,9 @@ private struct NewDraftSheet: View {
         case .priorCommitted:
             Text("A previous creation was confirmed. This window did not submit its text.")
                 .accessibilityIdentifier("create-prior")
-            if let id = state.receiptID { Text(verbatim:id).font(.caption.monospaced()) }
+            if let id = state.receiptID {
+                DisclosureGroup("Receipt details") { Text(verbatim:id).font(.caption.monospaced()) }
+            }
             refresh
         case .unavailable:
             Text("Cannot verify draft creation. Check the server and sender before reviewing again.")
@@ -5236,11 +5301,14 @@ private struct CompositionOpening: Identifiable {
     let row: IdentityMail.Row?
     var initialMode: Composition.Mode = .replyAll
     var swipeConsent: UUID?
+    struct ReaderReply { let rowID: String; let page, grant: UUID }
+    var readerReply: ReaderReply?
 }
 
 private struct CompositionPanel: View {
     let model: SelfHostedInbox
     let opening: CompositionOpening
+    let manualCompose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var task: Task<Void,Never>?
@@ -5250,9 +5318,10 @@ private struct CompositionPanel: View {
     @State private var quote = false
     @State private var files: [String] = []
     @State private var mode: Composition.Mode
-    init(model: SelfHostedInbox, opening: CompositionOpening) {
+    init(model: SelfHostedInbox, opening: CompositionOpening, manualCompose: (() -> Void)? = nil) {
         self.model = model
         self.opening = opening
+        self.manualCompose = manualCompose
         _mode = State(initialValue: opening.initialMode)
     }
     @State private var candidateAccepted = false
@@ -5266,12 +5335,17 @@ private struct CompositionPanel: View {
         NavigationStack {
             List {
                 if current && phase == .active {
-                    if let item = page.selection {
+                    if let item = page.selection, opening.readerReply == nil || page.state == .source {
                         Section("Selected message") {
-                            Text(verbatim:model.origin.url.absoluteString).font(.caption)
-                            Text(verbatim:item.reference).font(.caption)
                             Text(verbatim:item.subject).font(.headline)
-                            Text(verbatim:item.from.email)
+                            LabeledContent("Sending identity") { Text(verbatim:item.from.email) }
+                                .accessibilityIdentifier("dc-sending-identity")
+                            DisclosureGroup("Technical details") {
+                                Text(verbatim:model.origin.url.absoluteString).font(.caption)
+                                    .accessibilityIdentifier("dc-technical-origin")
+                                Text(verbatim:item.reference).font(.caption.monospaced())
+                                    .accessibilityIdentifier("dc-technical-reference")
+                            }
                         }
                     }
                     if let prior = page.pendingID {
@@ -5303,8 +5377,12 @@ private struct CompositionPanel: View {
                             .accessibilityIdentifier("dc-lookup")
                     case .expired: Text("Receipt expired. The change remains unconfirmed and saving is locked.")
                     case .changed, .unavailable:
-                        Text("Could not verify this version. Close and refresh before making another change.")
+                        Text(opening.readerReply != nil ? LocalizedStringKey("Could not verify a reply recipient. No draft was created.") : LocalizedStringKey("Could not verify this version. Close and refresh before making another change."))
                             .accessibilityIdentifier("dc-unavailable")
+                        if opening.readerReply != nil, let manualCompose {
+                            Button("New message instead") { manualCompose(); close() }
+                                .accessibilityIdentifier("dc-manual-compose")
+                        }
                     }
                     if [.changed,.unavailable,.expired,.unknown].contains(page.state), let edit {
                         Section("Unsaved local text") {
@@ -5316,7 +5394,7 @@ private struct CompositionPanel: View {
             }
             .privacySensitive()
             .id(page.state)
-            .navigationTitle(opening.row?.isDraft == true ? Text("Edit draft") : Text("Draft preparation"))
+            .navigationTitle(opening.readerReply != nil ? Text("Reply") : opening.row?.isDraft == true ? Text("Edit draft") : Text("Draft preparation"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
@@ -5335,7 +5413,9 @@ private struct CompositionPanel: View {
         .interactiveDismissDisabled()
         .task {
             guard current, phase == .active else { close(); return }
-            if let row = opening.row { await model.openComposition(row, swipeConsent: opening.swipeConsent) }
+            if let request = opening.readerReply {
+                await model.openReaderReply(rowID:request.rowID,page:request.page,grant:request.grant,windowID:opening.id)
+            } else if let row = opening.row { await model.openComposition(row, swipeConsent: opening.swipeConsent) }
             else { await model.lookupComposition() }
             guard current else { return }
             if page.state == .editing, let selection = page.selection { edit = .init(selection) }
@@ -5516,12 +5596,14 @@ private struct CompositionPanel: View {
 
     @ViewBuilder private func choose(_ source: Composition.Selection) -> some View {
         let singleReplyAvailable = model.canPrepareSingleReply(stamp:page.stamp)
-        Picker("Prepare",selection:$mode) {
-            if singleReplyAvailable { Text("Reply").tag(Composition.Mode.reply) }
-            Text("Reply all").tag(Composition.Mode.replyAll)
-            Text("Forward").tag(Composition.Mode.forward)
-        }.pickerStyle(.segmented)
-        .onChange(of:mode) { files = [] }
+        if opening.readerReply == nil {
+            Picker("Prepare",selection:$mode) {
+                if singleReplyAvailable { Text("Reply").tag(Composition.Mode.reply) }
+                Text("Reply all").tag(Composition.Mode.replyAll)
+                Text("Forward").tag(Composition.Mode.forward)
+            }.pickerStyle(.segmented)
+            .onChange(of:mode) { files = [] }
+        }
         Toggle("Include verified plain text",isOn:$quote).accessibilityIdentifier("dc-quote")
         if mode == .forward {
             #if FLAREMAIL_DRAFT_SIMULATION
@@ -5557,11 +5639,16 @@ private struct CompositionPanel: View {
         Text("Preview only. Nothing has been saved or sent.").accessibilityIdentifier("dc-local")
         Text(verbatim:result.subject).accessibilityIdentifier("dc-result")
         people("To",result.to)
-        people("Cc",result.cc)
+        if opening.readerReply == nil { people("Cc",result.cc) }
+        else { Text("One recipient. No copies or attachments.").font(.footnote).foregroundStyle(.secondary) }
         LabeledContent("From") { Text(verbatim:result.from.name + " <" + result.from.email + ">") }
-        if let thread = result.inReplyTo { LabeledContent("In reply to") { Text(verbatim:thread) } }
-        if let refs = result.references { LabeledContent("References") { Text(verbatim:refs) } }
-        attachments(result.attachments)
+        if result.inReplyTo != nil || result.references != nil {
+            DisclosureGroup("Thread details") {
+                if let thread = result.inReplyTo { LabeledContent("In reply to") { Text(verbatim:thread) } }
+                if let refs = result.references { LabeledContent("References") { Text(verbatim:refs) } }
+            }
+        }
+        if opening.readerReply == nil { attachments(result.attachments) }
         if candidateAccepted {
             TextEditor(text:$note).frame(minHeight:160).accessibilityLabel("Plain text")
         } else {
@@ -5612,7 +5699,12 @@ private struct CompositionPanel: View {
             }.accessibilityIdentifier("dc-create-check")
         case .committed:
             Text("Draft creation confirmed. No mail sent.").accessibilityIdentifier("dc-created")
-            if let id = state.receiptID { Text(verbatim:id).font(.caption.monospaced()) }
+            if let id = state.receiptID {
+                DisclosureGroup("Receipt details") {
+                    Text(verbatim:id).font(.caption.monospaced())
+                        .accessibilityIdentifier("dc-receipt-id")
+                }
+            }
             Text("Open Drafts with the original identity to review current contents.")
             Button("Check current draft version") {
                 task = Task {

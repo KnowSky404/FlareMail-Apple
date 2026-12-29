@@ -126,6 +126,25 @@ public actor ReadOnlyClient {
             return true
         }
 
+        // Fresh, strict mailbox + matching accepted detail. Plain legacy
+        // reading stays available even if this additional proof is absent.
+        func replyEvidence(_ detail: InboundDetail) -> Composition.ReaderEvidence? {
+            guard strictReplyProjection, detail.strictReplyProjection, let reading,
+                  !requiresSearchProof, pageFolder == .inbox, source == .inbound, folder == .inbox,
+                  archivedAt == nil, reading.entityKind == "inbound", reading.deletedAt == nil,
+                  reading.quarantinedAt == nil, id.wholeMatch(of: #/email:[A-Za-z0-9_-]{1,128}/#) != nil,
+                  let headers = detail.readingHeaders, MailSummaryTimestamp.parse(sentAt) != nil,
+                  headers.date.utf8.elementsEqual(sentAt.utf8),
+                  headers.messageId.map({ Array($0.utf8) }) == reading.messageId.map({ Array($0.utf8) }),
+                  let address = reading.recipientAddressId, ExportSource.token(address),
+                  detail.recipientAddressId?.utf8.elementsEqual(address.utf8) == true,
+                  let recipient = reading.envelopeRecipient,
+                  InboundRecipientMetadata.reviewedAddress(recipient) == recipient,
+                  recipient.utf8.elementsEqual(toEmail.utf8), recipient.utf8.elementsEqual(detail.envelopeRecipient.utf8)
+            else { return nil }
+            return .init(owner:reading.ownerUserId,id:id,address:address,recipient:recipient,subject:subject,date:sentAt,messageID:reading.messageId)
+        }
+
         var inlineSource: InlineSource? {
             guard let reading, let address = reading.recipientAddressId,
                   let recipient = reading.envelopeRecipient, let pageFolder,
@@ -135,6 +154,7 @@ public actor ReadOnlyClient {
         }
 
         fileprivate(set) var exportProjection = false
+        fileprivate(set) var strictReplyProjection = false
         fileprivate var requiresSearchProof = false
 
         public var canShowSentMetadata: Bool {
@@ -293,12 +313,14 @@ public actor ReadOnlyClient {
         fileprivate let readingHeaders: ReadingHeaders?
         let fileSet: InboundFileScope.Detail?
         let exportProjection: Bool
+        fileprivate let strictReplyProjection: Bool
         #endif
 
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             #if FLAREMAIL_SELF_HOSTED && FLAREMAIL_INTERNAL_FEATURE
             exportProjection = decoder.userInfo[exportEvidenceKey] as? Bool == true
+            strictReplyProjection = decoder.userInfo[strictReplyEvidenceKey] as? Bool == true
             readingHeaders = try? ReadingHeaders(from: decoder)
             #endif
             body = try fields.decode(String.self, forKey: .body)
@@ -785,6 +807,10 @@ public actor ReadOnlyClient {
         #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
         // Ambiguous input cannot enable formatting or file export. Plain reading is unchanged.
         decoder.userInfo[exportEvidenceKey] = (try? checkedWireObject(response.data,limit:2*1024*1024)) != nil
+        // Strict verification is private and must never change legacy reads.
+        if capability == .mailbox || capability == .inboundDetail {
+            decoder.userInfo[strictReplyEvidenceKey] = (try? strictWireObject(response.data,limit:2*1024*1024)) != nil
+        }
         #endif
         guard let envelope = try? decoder.decode(Envelope<T>.self, from: response.data),
               envelope.ok, let result = envelope.data else { throw Failure.invalidResponse }
@@ -794,6 +820,7 @@ public actor ReadOnlyClient {
 
 #if FLAREMAIL_INTERNAL_FEATURE && FLAREMAIL_SELF_HOSTED
 private let exportEvidenceKey = CodingUserInfoKey(rawValue:"FlareMail.exportEvidence")!
+private let strictReplyEvidenceKey = CodingUserInfoKey(rawValue:"FlareMail.strictReplyEvidence")!
 
 extension ReadOnlyClient.Page {
     private mutating func bindReadingScope(_ decoder: Decoder) throws {
@@ -834,6 +861,9 @@ extension ReadOnlyClient.Page {
         self.init(folder: fields.folder, messages: fields.messages, nextCursor: fields.nextCursor, hasMore: fields.hasMore)
         if decoder.userInfo[exportEvidenceKey] as? Bool == true {
             for i in messages.indices { messages[i].exportProjection = true }
+        }
+        if decoder.userInfo[strictReplyEvidenceKey] as? Bool == true {
+            for i in messages.indices { messages[i].strictReplyProjection = true }
         }
         if folder == .sent {
             typedSent = try TypedSentPage(decoder: decoder, page: self)
