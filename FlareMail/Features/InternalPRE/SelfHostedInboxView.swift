@@ -198,6 +198,8 @@ struct SelfHostedInboxView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var address = ""
+    private enum ConnectionField: Hashable { case address, username, password }
+    @FocusState private var connectionField: ConnectionField?
     @State private var instanceStore = SelfHostedConnectionStorage.shared
     @State private var selectedProfileID: UUID?
     @State private var selectedCredentialRevision: UUID?
@@ -734,8 +736,14 @@ struct SelfHostedInboxView: View {
                                 TextField("Username", text: $username)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
+                                    .focused($connectionField, equals: .username)
+                                    .submitLabel(.next)
+                                    .onSubmit { connectionField = .password }
                             }
                             SecureField("Password", text: $password)
+                                .focused($connectionField, equals: .password)
+                                .submitLabel(.done)
+                                .onSubmit { connectionField = nil }
                             if profilesEnabled {
                                 Toggle("Remember password on this device", isOn: $rememberPassword)
                                     .disabled(instanceStore.unavailable)
@@ -757,9 +765,15 @@ struct SelfHostedInboxView: View {
             }
             .scrollContentBackground(.hidden)
             .background(FlareMailDesign.canvas)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("FlareMail")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { connectionField = nil }
+                        .accessibilityIdentifier("connection-keyboard-done")
+                }
                 if model == nil, !isConnectionLibrary, !profiles.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Back to connections", systemImage: "chevron.backward") { returnToConnections() }
@@ -871,6 +885,7 @@ struct SelfHostedInboxView: View {
 
     private func returnToConnections() {
         guard model == nil else { return }
+        connectionField = nil
         selectedProfileID = nil
         selectedCredentialRevision = nil
         activeProfile = nil
@@ -1335,6 +1350,9 @@ struct SelfHostedInboxView: View {
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($connectionField, equals: .address)
+                    .submitLabel(.done)
+                    .onSubmit { connectionField = nil }
                 Button("Review server address") { reviewAddress() }
                     .disabled(address.isEmpty)
             }
@@ -2398,6 +2416,7 @@ struct SelfHostedInboxView: View {
     }
 
     private func reviewAddress() {
+        connectionField = nil
         password = ""
         rememberPassword = false
         badAddress = false
@@ -2424,6 +2443,7 @@ struct SelfHostedInboxView: View {
         }
         let enteredPassword = password
         let enteredUsername = username
+        connectionField = nil
         password = ""
         badAddress = false
         remoteLogoutUnconfirmed = false
