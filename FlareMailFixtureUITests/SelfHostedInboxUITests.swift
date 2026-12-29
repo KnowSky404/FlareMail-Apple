@@ -3387,7 +3387,7 @@ final class SelfHostedInboxUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["mailbox-account"].waitForExistence(timeout: 12))
             XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, origin)
             if origin.contains("second") {
-                XCTAssertEqual(app.staticTexts["mailbox-account"].label, "fixture · Connection 2")
+                XCTAssertEqual(app.staticTexts["mailbox-account"].label, "Connection 2 · fixture")
             }
             XCTAssertFalse(app.staticTexts[origin].exists)
         }
@@ -3420,7 +3420,7 @@ final class SelfHostedInboxUITests: XCTestCase {
         app.buttons["Connect"].tap()
         XCTAssertTrue(app.staticTexts["mailbox-account"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.staticTexts["mailbox-account"].value as? String, "https://first.synthetic.example")
-        XCTAssertEqual(app.staticTexts["mailbox-account"].label, "fixture · Connection 1")
+        XCTAssertEqual(app.staticTexts["mailbox-account"].label, "Connection 1 · fixture")
         app.buttons["open-mailbox-drawer"].tap()
         XCTAssertEqual(app.staticTexts["drawer-server-origin"].label, "https://first.synthetic.example")
         app.buttons["close-mailbox-drawer"].tap()
